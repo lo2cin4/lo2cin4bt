@@ -1,4 +1,5 @@
 """Market selection must survive CONFIG -> native ingress, without cash fallback."""
+import hashlib
 import pytest
 import json
 import os
@@ -34,6 +35,26 @@ def test_omitted_market_retains_existing_spot_default(tmp_path):
     raw = request()
     raw.pop("provider_options")
     assert _ProviderIngressMixin._native_provider_ingress_payload(raw, provider="binance", output_root=tmp_path)["market_type"] == "spot"
+
+
+def test_archived_contract_spec_pin_is_shared_by_request_and_native_ingress(monkeypatch, tmp_path):
+    from dataloader.binance_contract_spec import BUILTIN_SPEC_PATH
+
+    content = BUILTIN_SPEC_PATH.read_bytes()
+    override = tmp_path / "override.json"
+    override.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    monkeypatch.setenv("LO2CIN4BT_BINANCE_CONTRACT_SPEC_PATH", str(override))
+    monkeypatch.setenv("LO2CIN4BT_BINANCE_CONTRACT_SPEC_SHA256", digest)
+    monkeypatch.setattr("backtester.EngineRequest_backtester.validate_engine_request", lambda _request: None)
+    folder = Path("backtester/contracts/strategy/examples")
+    config = json.loads(next(folder.glob("strategy-run-btcusdt-binance-1m-sma-wide-*.json")).read_bytes())
+    compiled = build_engine_request(config)
+    assert compiled["data_requirements"]["provider_config"]["provider_options"]["archived_contract_spec_sha256"] == digest
+    ingress = _ProviderIngressMixin._native_provider_ingress_payload(request(), provider="binance", output_root=tmp_path)
+    assert ingress["archived_contract_spec_sha256"] == digest
+    spot = _ProviderIngressMixin._native_provider_ingress_payload(request("spot"), provider="binance", output_root=tmp_path)
+    assert "archived_contract_spec_sha256" not in spot
 
 
 def test_market_option_is_not_silently_accepted_by_other_native_provider(tmp_path):

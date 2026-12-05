@@ -209,9 +209,10 @@ def test_source_audit_failures_use_existing_detail_http_409(
         r.publish()
     api = SimpleNamespace(
         registry=r.reader.registry,
-        backtest_detail_initial=lambda run, candidate: r.reader.load_source_audit(run),
+        backtest_detail_initial=lambda run, candidate, *, summary_only: r.reader.load_source_audit(run),
     )
-    monkeypatch.setattr("app.api.app.AppAPIService", lambda root: api)
+    api.product_root = tmp_path
+    monkeypatch.setattr("app.api.app.AppAPIService", lambda root, *, product_root: api)
     client = TestClient(create_app(tmp_path), base_url="http://127.0.0.1")
     response = client.get("/api/app/backtests/lineage-run/candidate")
     assert (
@@ -295,8 +296,10 @@ def test_original_detail_endpoints_use_committed_perpetual_summary(tmp_path, met
     )
     api = object.__new__(AppAPIService)
     api.registry = SimpleNamespace(
-        resolve_run_paths=lambda run: {"snapshot_dir": tmp_path}
+        resolve_run_paths=lambda run: {"snapshot_dir": tmp_path, "chart_payload_dir": tmp_path},
+        load_registry_entry=lambda run: {},
     )
+    api.metrics_contract_payload = SimpleNamespace(_cached_summary=lambda run, path: None)
     api._canonical_backtest_id = lambda run, value: value
     metadata = {"schema_version": "shared_matrix_artifact_metadata.v2"}
     api.payloads = SimpleNamespace(

@@ -12,7 +12,6 @@ from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 from backtester.StrategyRunConfig_backtester import (
     is_strategy_run_schema_version,
     is_wfa_run_schema_version,
-    normalize_strategy_run_config,
 )
 from utils.path_resolver import (
     resolve_input_path,
@@ -31,20 +30,11 @@ from .run_orchestration import _RunOrchestrationMixin
 
 
 class _DataLineageMixin:
+    @staticmethod
     def _lineage_raw_config_with_embedded_strategy_run(
-        self,
-        raw_config: Dict[str, Any],
-        config_file: Path,
+        raw_config: Dict[str, Any], strategy_run_config: Dict[str, Any],
     ) -> Dict[str, Any]:
-        is_wfa_run = bool(is_wfa_run_schema_version(raw_config.get("schema_version")))
-        if not is_wfa_run:
-            return raw_config
         lineage_config = copy.deepcopy(raw_config)
-        strategy_run_config = self._lineage_resolve_embedded_strategy_run(
-            raw_config, config_file
-        )
-        if not isinstance(strategy_run_config, dict) or not strategy_run_config:
-            return lineage_config
         lineage_config["strategy_run_config"] = copy.deepcopy(strategy_run_config)
         for key in ("universe", "data", "fill_model"):
             value = strategy_run_config.get(key)
@@ -54,49 +44,6 @@ class _DataLineageMixin:
         if isinstance(computed_fields, list):
             lineage_config["computed_fields"] = copy.deepcopy(computed_fields)
         return lineage_config
-
-    def _lineage_resolve_embedded_strategy_run(
-        self,
-        raw_config: Dict[str, Any],
-        config_file: Path,
-    ) -> Dict[str, Any]:
-        strategy_run_path = self._workflow_strategy_run_path(
-            raw_config, config_file=config_file
-        )
-        if not strategy_run_path:
-            return {}
-        resolved = self._resolve_optional_config_path(
-            strategy_run_path, config_file=config_file
-        )
-        if resolved is None or not resolved.exists():
-            raise FileNotFoundError(
-                f"WFA strategy_run_path does not exist: {strategy_run_path}"
-            )
-        try:
-            payload = json.loads(resolved.read_text(encoding="utf-8-sig"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ValueError(
-                f"Unable to read WFA strategy config {resolved}: {exc}"
-            ) from exc
-        return self._lineage_normalize_strategy_config(
-            payload,
-            resolved,
-        )
-
-    def _lineage_normalize_strategy_config(
-        self,
-        payload: Dict[str, Any],
-        source_path: Path,
-    ) -> Dict[str, Any]:
-        if not isinstance(payload, dict):
-            raise ValueError(
-                f"Strategy config {source_path} must contain a JSON object"
-            )
-        return normalize_strategy_run_config(
-            payload,
-            source_path=source_path,
-            repo_root=self.repo_root,
-        )
 
     def _build_dataloader_health(
         self,
@@ -1455,8 +1402,9 @@ class _DataLineageMixin:
         wfa_config_path = paths["snapshot_dir"] / "wfa_run.json"
         raw_config_file = str(dataloader_config.get("__config_file_path") or "").strip()
         config_file = Path(raw_config_file) if raw_config_file else None
-        if config_file is not None and config_file.is_file():
-            run_config_path = config_file.resolve()
+        if not is_wfa_run_schema_version(raw_config.get("schema_version")):
+            if config_file is not None and config_file.is_file():
+                run_config_path = config_file.resolve()
         return {
             "run_config": self._lineage_file_ref(run_config_path),
             "strategy_run_config": self._lineage_file_ref(strategy_run_config_path),

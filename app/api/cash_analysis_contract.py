@@ -11,6 +11,7 @@ from app.runtime.result_package import ResultPackageError
 from runtime_contracts.windows_path_io import io_path, read_text
 from utils.filename_utils import artifact_run_id_from_canonical_id
 from .cash_financial_detail_contract import CashFinancialDetailError
+from .perpetual_detail_contract import validate_maximum_drawdown_segment
 
 
 class CashAnalysisContract:
@@ -123,6 +124,15 @@ class CashAnalysisContract:
                     or len(result["recovery_segments"]) > 20
                 ):
                     raise ValueError("Rust equity report count/budget differs")
+                if name == "equity":
+                    if result.get("available"):
+                        validate_maximum_drawdown_segment(
+                            result.get("maximum_drawdown_segment"),
+                            result["statistics"],
+                            inp["valuations"],
+                        )
+                    elif result.get("maximum_drawdown_segment") is not None:
+                        raise ValueError("Rust unavailable equity report carries maximum drawdown segment")
                 if name == "trade" and (
                     result["cycle_row_count"] != len(inp["cycles"])
                     or result.get("positive_lorenz")

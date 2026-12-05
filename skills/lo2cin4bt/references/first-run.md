@@ -48,9 +48,7 @@ ZIP fallback:
 2. Extract it to a simple path such as `D:\lo2cin4bt` or `~/lo2cin4bt`.
 3. Open Codex or the terminal with that folder as the working directory.
 
-The public repo does not track local `workspace/runs/*.json` or `workspace/wfa/*.json` files. A clean clone may therefore show an empty Run Center until the user asks an AI agent to initialize supported example configs from bundled contracts into those ignored workspace folders. WFA configs in `workspace/wfa/` must point to strategy configs with explicit repo-relative paths like `workspace/runs/my-strategy.json`; do not write only the filename.
-
-When initializing examples, inspect `backtester/contracts/strategy/examples/` first and copy the current supported examples. Do not hard-code old Binance or Coinbase filenames without checking the actual bundled files.
+Run Center reads built-in configs directly from `backtester/contracts/strategy/examples/`. Use the ignored `workspace/runs/` and `workspace/wfa/` folders for custom configs. Custom WFA configs use explicit repository-relative paths such as `workspace/runs/my-strategy.json`.
 
 For other examples, use the current bundled examples, add configs from the owner/community channel, or ask Codex to create a supported `strategy_run` config using `indicator-recipes.md`.
 

@@ -100,13 +100,15 @@ def test_reentry_future_open_changes_fill_not_submitted_quantity_or_prior_cycle(
     assert before_nav.iloc[:5].equals(after_nav.iloc[:5])
 
 
-def test_closed_cycles_commit_and_read_through_app_with_realized_pnl(tmp_path_factory):
+def test_closed_cycles_commit_and_read_through_app_with_realized_pnl_current(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("cycle_app")
     runtime = AppRuntimeService(tmp_path)
     run_id = "cycles"
     request, case = cycle_case(fee=100)
     snapshot = runtime.registry.build_run_paths(run_id)["snapshot_dir"]
-    result, _, _ = _run_cash(request=request, case=case, tmp_path=snapshot)
+    snapshot.mkdir(parents=True, exist_ok=True)
+    (snapshot / "strategy_run.json").write_text(json.dumps(case.config), encoding="utf8")
+    result, _, _ = _run_cash(request=request, case=case, tmp_path=snapshot / "managed_artifacts")
     ledger = result["cash_ledger_result"]
     runtime._run_result_validation_stage(
         run_id=run_id, stage_status=runtime._new_stage_status(run_id, "autorunner"),

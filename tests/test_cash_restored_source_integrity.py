@@ -64,7 +64,7 @@ def test_wfa_fold_binding_uses_each_built_request_without_mutating_source(monkey
     from backtester.EngineRequest_backtester import canonical_candidate_id, canonical_parameter_suffix
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
     from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
-    path=Path(__file__).resolve().parents[1]/"workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
+    path=Path(__file__).resolve().parents[1]/"backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
     strategy=ConfigLoader().load_config(str(path)).backtester_config["strategy_run_config"]
     runner=object.__new__(UnifiedPortfolioWFARunner)
     runner.strategy_config=strategy

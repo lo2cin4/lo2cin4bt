@@ -314,6 +314,11 @@ def test_command_center_is_no_store_and_restarted_app_has_no_stale_active_batche
         "completed_at": None,
         "error_count": 0,
     }
+    from app.runtime.process_owner import current_owner
+
+    registry_payload.update(current_owner())
+    registry_payload.update(owner_type="app_server", server_session_id=first_service.server_session_id)
+    registry_payload["owner_process_started_at"] -= 1  # Same PID, ended incarnation.
     first_service.registry.write_registry_entry(registry_payload)
     first_service.registry.write_stage_status(
         run_id,
@@ -366,6 +371,7 @@ def test_command_center_is_no_store_and_restarted_app_has_no_stale_active_batche
             restarted_client.app.state.app_service.registry.load_registry_entry(run_id)
         )
         assert failed_entry["status"] == "failed"
+        assert failed_entry["failure"]["error_code"] == "interrupted_orphan_session"
         assert failed_entry["errors"] == [
             "Interrupted because the app process stopped before this run completed."
         ]

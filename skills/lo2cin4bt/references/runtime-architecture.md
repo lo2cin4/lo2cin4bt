@@ -262,10 +262,16 @@ runner entry reuses
 `backtester.ExecutionCapabilityPreflight_backtester.preflight_execution_capability` before market
 data/network access or Rust submission. A config is not runnable until this gate passes.
 
-The Python gate validates declarations only. It does not calculate strategy results and does not
-classify runtime routes. `rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` remains
-the sole actual route authority. Full and summary materialization both require the same
-`candidate_detail_index.v1`, exactly one index per run; per-candidate JSON path arrays are forbidden.
+Python forwards the canonical request and maps native diagnostics. The Rust service accepts
+`prepare` with `request` and `rules_version` before acquisition. It returns the route,
+request digest, required evidence, capability summary and a deterministic plan hash.
+`rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` owns route selection.
+After acquisition, `bind_sealed` takes that plan hash, the original request and options,
+the sealed manifest and its bundle root. It checks request identity and reads the sealed
+evidence. Both commands use the existing local `engine_service_cli` transport. Failures
+carry a stable code, field path and message. Execution repeats the shared native admission
+checks for each concrete candidate, including candidates derived from a matrix template.
+Full and summary materialization each require one `candidate_detail_index.v1` per run.
 
 New active profiles, workflows, Strategy Building Block usage sites, actions or materializations
 must add the central declaration, canonical detail artifact contract, reader and writer evidence,

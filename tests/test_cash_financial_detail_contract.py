@@ -414,40 +414,6 @@ def test_missing_family_is_typed_without_hiding_available_fills(tmp_path: Path) 
     assert payload["family_availability"]["orders"]["reason"]
 
 
-def test_summary_artifact_has_no_false_full_detail(tmp_path: Path) -> None:
-    store = _write_cash_fixture(tmp_path, row_count=3, detail_available=False)
-    flagged_store = _DetailFlagStore(store, False)
-    service = CashFinancialDetailContractService(
-        type("Registry", (), {"result_packages": flagged_store})()
-    )
-
-    payload = service.load_page("run-cash", "candidate-a")
-    assert payload["detail_availability"] == "summary"
-    assert payload["rows"] == {"orders": [], "fills": [], "marks": []}
-    assert payload["pagination"]["next_cursor"] is None
-
-
-def test_legacy_artifact_is_typed_without_detail_rows(tmp_path: Path) -> None:
-    store = _write_cash_fixture(tmp_path, row_count=3)
-    legacy_store = _DetailFlagStore(
-        store,
-        True,
-        legacy=True,
-        schema_version="cash_financial_events.v0",
-    )
-    service = CashFinancialDetailContractService(
-        type("Registry", (), {"result_packages": legacy_store})()
-    )
-
-    payload = service.load_page("run-cash", "candidate-a")
-    assert payload["detail_availability"] == "legacy"
-    assert payload["unavailable_reason"] == "legacy_artifact_schema"
-    assert payload["rows"] == {"orders": [], "fills": [], "marks": []}
-    assert payload["retention"]["mode"] == "legacy"
-    assert payload["retention"]["event_count"] == "3"
-    assert payload["retention"]["artifact"]["relative_path"] == "managed/cash_financial_events.v1.parquet"
-
-
 def test_tampered_legacy_artifact_is_rejected_after_commit_verification(tmp_path: Path) -> None:
     store = _write_cash_fixture(tmp_path, row_count=3)
     artifact = tmp_path / "managed" / "cash_financial_events.v1.parquet"
@@ -524,32 +490,6 @@ def test_service_dispatches_cash_section_without_changing_legacy_page_sections()
     }
 
 
-def test_existing_section_route_passes_cash_cursor_to_service(tmp_path: Path) -> None:
-    calls: list[dict[str, object]] = []
-
-    class _FakeService:
-        registry = AppRegistry(tmp_path)
-
-        def backtest_detail_section(self, *args: object, **kwargs: object):
-            calls.append({"args": args, "kwargs": kwargs})
-            return {"schema_version": "cash_financial_detail.v1", "rows": {}}
-
-    fake = _FakeService()
-    with patch("app.api.app.AppAPIService", return_value=fake):
-        client = TestClient(create_app(tmp_path))
-        response = client.get(
-            "/api/app/backtests/run-cash/candidate-a/sections/cash_financial_events",
-            params={"cursor": "opaque", "page_size": 200},
-        )
-    assert response.status_code == 200
-    assert calls == [
-        {
-            "args": ("run-cash", "candidate-a", "cash_financial_events"),
-            "kwargs": {"page": 1, "page_size": 200, "cursor": "opaque"},
-        }
-    ]
-
-
 def test_public_cash_route_uses_real_service_and_preserves_legacy_page_contract(
     tmp_path: Path,
 ) -> None:
@@ -621,3 +561,65 @@ def test_public_cash_route_uses_real_service_and_preserves_legacy_page_contract(
         "total_pages": 2,
         "has_next": False,
     }
+
+
+def test_summary_artifact_has_no_false_full_detail_current(tmp_path: Path) -> None:
+    store = _write_cash_fixture(tmp_path, row_count=3, detail_available=False)
+    flagged_store = _DetailFlagStore(store, False)
+    service = CashFinancialDetailContractService(
+        type("Registry", (), {"result_packages": flagged_store})()
+    )
+
+    payload = service.load_page("run-cash", "candidate-a")
+    assert payload["detail_availability"] == "summary"
+    assert payload["rows"] == {"orders": [], "fills": [], "marks": [], "borrow_fees": []}
+    assert payload["pagination"]["next_cursor"] is None
+
+
+def test_legacy_artifact_is_typed_without_detail_rows_current(tmp_path: Path) -> None:
+    store = _write_cash_fixture(tmp_path, row_count=3)
+    legacy_store = _DetailFlagStore(
+        store,
+        True,
+        legacy=True,
+        schema_version="cash_financial_events.v0",
+    )
+    service = CashFinancialDetailContractService(
+        type("Registry", (), {"result_packages": legacy_store})()
+    )
+
+    payload = service.load_page("run-cash", "candidate-a")
+    assert payload["detail_availability"] == "legacy"
+    assert payload["unavailable_reason"] == "legacy_artifact_schema"
+    assert payload["rows"] == {"orders": [], "fills": [], "marks": [], "borrow_fees": []}
+    assert payload["retention"]["mode"] == "legacy"
+    assert payload["retention"]["event_count"] == "3"
+    assert payload["retention"]["artifact"]["relative_path"] == "managed/cash_financial_events.v1.parquet"
+
+
+def test_existing_section_route_passes_cash_cursor_to_service_current(tmp_path: Path) -> None:
+    calls: list[dict[str, object]] = []
+
+    class _FakeService:
+        product_root = tmp_path
+        perpetual_detail_contract = type("UnavailablePerpetual", (), {"SECTIONS": frozenset()})()
+        registry = AppRegistry(tmp_path)
+
+        def backtest_detail_section(self, *args: object, **kwargs: object):
+            calls.append({"args": args, "kwargs": kwargs})
+            return {"schema_version": "cash_financial_detail.v1", "rows": {}}
+
+    fake = _FakeService()
+    with patch("app.api.app.AppAPIService", return_value=fake):
+        client = TestClient(create_app(tmp_path))
+        response = client.get(
+            "/api/app/backtests/run-cash/candidate-a/sections/cash_financial_events",
+            params={"cursor": "opaque", "page_size": 200},
+        )
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "args": ("run-cash", "candidate-a", "cash_financial_events"),
+            "kwargs": {"page": 1, "page_size": 200, "cursor": "opaque"},
+        }
+    ]

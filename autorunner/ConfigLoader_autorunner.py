@@ -175,6 +175,7 @@ class ConfigLoader:
             Optional[ConfigData]: 配置數據對象，如果載入失敗則返回 None
         """
 
+        self.last_error = None
         try:
             # NOTE: translated to English.
             config_dict = self._read_config_file(config_file)
@@ -191,6 +192,7 @@ class ConfigLoader:
             return ConfigData(runtime_config, config_file)
 
         except Exception as e:
+            self.last_error = e
             print(f"❌ [ERROR] 載入配置文件失敗: {e}")
             self._display_load_error(f"載入失敗: {e}", Path(config_file).name)
             return None
@@ -351,7 +353,10 @@ if __name__ == "__main__":
     loader = ConfigLoader()
 
     # NOTE: translated to English.
-    test_config = "workspace/runs/config_template.json"
+    test_config = str(
+        Path(__file__).resolve().parents[1]
+        / "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )
     if Path(test_config).exists():
         config_data = loader.load_config(test_config)
         if config_data:

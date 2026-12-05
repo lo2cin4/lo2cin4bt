@@ -40,7 +40,7 @@ import pytest
 from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
 
 def _wfa_config(workflow):
-    path = Path(__file__).parents[1] / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
+    path = Path(__file__).parents[1] / "backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
     loaded = ConfigLoader().load_config(str(path))
     assert loaded is not None
     config = copy.deepcopy(loaded.backtester_config["strategy_run_config"])
@@ -95,7 +95,11 @@ def test_cash_wfa_batch_uses_verified_full_native_children(monkeypatch,tmp_path,
         if defect=="candidate":
             results[0]["candidate_id"]="wrong"
         return {"schema_version":"cash_engine_batch.v1","cash_results":results,"executed_count":len(requests),"source_content_hash":"seal"}
-    monkeypatch.setattr(rust_core_bridge,"_ENGINE_SERVICE_CLIENT",SimpleNamespace(execute_engine_request_batch=batch))
+    native_preflight = rust_core_bridge._ENGINE_SERVICE_CLIENT.request
+    monkeypatch.setattr(
+        rust_core_bridge, "_ENGINE_SERVICE_CLIENT",
+        SimpleNamespace(execute_engine_request_batch=batch, request=native_preflight),
+    )
     monkeypatch.setattr(runner,"_persist_replay_inputs",lambda requests,bundle,root:{"request_collection_path":str(root/"replay.json")})
     def projection(**kw):
         children=[]
@@ -166,45 +170,47 @@ def _checkpoint_test_setup(tmp_path, monkeypatch, *, long_artifact=False):
     replay = {"native_sha256": "nativehash", "immutable_inputs": [{"path": "sealed", "content_hash": "hash"}]}
     calls = []
     def execute(reqs, manifest, **kwargs):
-        request = reqs[0]
-        cid = request["strategy"]["strategy_id"]
-        calls.append(cid)
-        folder = tmp_path / "cash-runtime-v230" / cid
-        folder.mkdir(parents=True)
-        from runtime_contracts.windows_path_io import io_path
-        artifact = folder / (("long-" + "x" * 150 + ".bin") if long_artifact else "native.bin")
-        with open(io_path(artifact), "wb") as stream:
-            stream.write(cid.encode())
-        digest = hashlib.sha256(cid.encode()).hexdigest()
-        summary = {"cash_runtime": {"source": {"path": "outside-owned-output-is-not-an-artifact"}},
-                   "cash_native_validation": {"status": "valid", "result_hash": cid + "-result"},
-                   "cash_performance": {"candidate_id": cid, "request_hash": request["request_hash"],
-                     "source_bundle_id": "bundle", "source_content_hash": "sourcehash", "result_hash": cid + "-result",
-                     "equity_curve": {"path": str(artifact), "sha256": digest}, "metrics": {"Native_result_path": str(artifact)}}}
+        calls.append([request["strategy"]["strategy_id"] for request in reqs])
+        summaries = []
         if kwargs.get("progress_callback"):
-            kwargs["progress_callback"]({"candidate_completed": 0, "candidate_total": 1})
-        return {"schema_version": "cash_engine_batch.v1", "executed_count": 1,
-                "source_content_hash": "sourcehash", "cash_results": [summary]}
+            kwargs["progress_callback"]({"candidate_completed": 0, "candidate_total": len(reqs)})
+        for request in reqs:
+            cid = request["strategy"]["strategy_id"]
+            folder = tmp_path / "cash-runtime-v230" / cid
+            folder.mkdir(parents=True)
+            from runtime_contracts.windows_path_io import io_path
+            artifact = folder / (("long-" + "x" * 150 + ".bin") if long_artifact else "native.bin")
+            with open(io_path(artifact), "wb") as stream:
+                stream.write(cid.encode())
+            digest = hashlib.sha256(cid.encode()).hexdigest()
+            summary = {"cash_runtime": {"source": {"path": "outside-owned-output-is-not-an-artifact"}},
+                       "cash_native_validation": {"status": "valid", "result_hash": cid + "-result"},
+                       "cash_performance": {"candidate_id": cid, "request_hash": request["request_hash"],
+                         "source_bundle_id": "bundle", "source_content_hash": "sourcehash", "result_hash": cid + "-result",
+                         "equity_curve": {"path": str(artifact), "sha256": digest}, "metrics": {"Native_result_path": str(artifact)}}}
+            summaries.append(summary)
+        return {"schema_version": "cash_engine_batch.v1", "executed_count": len(reqs),
+                "source_content_hash": "sourcehash", "cash_results": summaries}
     monkeypatch.setattr(bridge._ENGINE_SERVICE_CLIENT, "execute_engine_request_batch", execute)
     return runner, requests, bundle, storage, replay, calls
 
 
 def test_cash_checkpoint_interrupted_reentry_reuses_verified_candidate(tmp_path, monkeypatch):
     runner, requests, bundle, storage, replay, calls = _checkpoint_test_setup(tmp_path, monkeypatch)
-    from runtime_transport import rust_core_bridge as bridge
-    execute = bridge._ENGINE_SERVICE_CLIENT.execute_engine_request_batch
-    def interrupt(reqs, manifest, **kwargs):
-        if reqs[0]["strategy"]["strategy_id"] == "two":
+    def interrupt(**kwargs):
+        if kwargs["request"]["strategy"]["strategy_id"] == "one":
             raise RuntimeError("interrupted")
-        return execute(reqs, manifest, **kwargs)
-    monkeypatch.setattr(bridge._ENGINE_SERVICE_CLIENT, "execute_engine_request_batch", interrupt)
+    monkeypatch.setattr(runner, "_cash_checkpoint_validate_summary", interrupt)
     args = dict(requests=requests, market_data_bundle=bundle, output_root=tmp_path.resolve(), storage=storage,
                 timeout=600, replay=replay, progress_callback=None)
     with pytest.raises(RuntimeError, match="interrupted"):
         runner._execute_cash_matrix_checkpointed(**args)
-    monkeypatch.setattr(bridge._ENGINE_SERVICE_CLIENT, "execute_engine_request_batch", execute)
+    root = tmp_path / "cash_matrix_checkpoints"
+    assert (root / "native_batch.v1.json").is_file()
+    assert not (root / "two.raw.json").exists()
+    monkeypatch.setattr(runner, "_cash_checkpoint_validate_summary", lambda **kwargs: None)
     assert len(runner._execute_cash_matrix_checkpointed(**args)) == 2
-    assert calls == ["one", "two"]
+    assert calls == [["one", "two"]]
 
 
 def test_cash_checkpoint_tampering_is_rejected_without_execution(tmp_path, monkeypatch):
@@ -217,7 +223,7 @@ def test_cash_checkpoint_tampering_is_rejected_without_execution(tmp_path, monke
     (tmp_path / "cash-runtime-v230" / "one" / "native.bin").write_bytes(b"tampered")
     with pytest.raises(ValueError, match="artifact hash differs|artifacts differ"):
         runner._execute_cash_matrix_checkpointed(**args)
-    assert calls == ["one"]
+    assert calls == [["one"]]
 
 
 def test_cash_checkpoint_exact_set_and_global_progress(tmp_path, monkeypatch):
@@ -231,9 +237,10 @@ def test_cash_checkpoint_exact_set_and_global_progress(tmp_path, monkeypatch):
         runner._execute_cash_matrix_checkpointed(**{**args, "requests": mismatched})
     events = []
     runner._execute_cash_matrix_checkpointed(**{**args, "progress_callback": events.append})
-    assert [event["candidate_completed"] for event in events] == [0, 1, 1, 2]
+    assert [event["candidate_completed"] for event in events] == [0, 2, 2]
+    assert [event["checkpoint_completed"] for event in events[1:]] == [1, 2]
     assert all(event["candidate_total"] == 2 for event in events)
-    assert calls == ["one", "two"]
+    assert calls == [["one", "two"]]
 
 
 def test_cash_checkpoint_raw_response_survives_post_native_validation_failure(tmp_path, monkeypatch):
@@ -248,7 +255,7 @@ def test_cash_checkpoint_raw_response_survives_post_native_validation_failure(tm
     assert not (tmp_path / "cash_matrix_checkpoints" / "one.verified.json").exists()
     monkeypatch.setattr(runner, "_cash_checkpoint_validate_summary", lambda **kwargs: None)
     assert len(runner._execute_cash_matrix_checkpointed(**args)) == 1
-    assert calls == ["one"]
+    assert calls == [["one"]]
     assert (tmp_path / "cash_matrix_checkpoints" / "one.verified.json").is_file()
 
 
@@ -262,4 +269,4 @@ def test_cash_checkpoint_windows_long_artifact_path(tmp_path, monkeypatch):
     assert len(artifact) > 260
     assert (tmp_path / "cash_matrix_checkpoints" / "one.verified.json").is_file()
     runner._execute_cash_matrix_checkpointed(**args)
-    assert calls == ["one"]
+    assert calls == [["one"]]

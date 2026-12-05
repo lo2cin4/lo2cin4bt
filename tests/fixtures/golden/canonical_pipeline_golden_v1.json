@@ -92,7 +92,7 @@
           "final_equity": 57.97118658312607,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "signal_rust_engine_request_batch",
-          "result_hash": "a50ba1de185f8f42649be1f7a874daeb2da30c3b4f8355f8664ff1853f96cb6c"
+          "result_hash": "c597f33afd21dc0054aafaa106b99b9ea8b966e39c829b4c95f1ca4693fac403"
         },
         {
           "strategy_id": "qqq_daily_sma_cross_yfinance_example:parameter_matrix:long_ma_130_short_ma_20",
@@ -106,7 +106,7 @@
           "final_equity": 58.941025827217146,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "signal_rust_engine_request_batch",
-          "result_hash": "21ebfb97ceff3d219143504a6b3e88e5c9f99838fbb0756d1c7a812aafc98c14"
+          "result_hash": "e55776940f429d13331a3cca20972e2668c8de80e74c9546436f641eb08a1a34"
         },
         {
           "strategy_id": "qqq_daily_sma_cross_yfinance_example:parameter_matrix:long_ma_120_short_ma_30",
@@ -120,7 +120,7 @@
           "final_equity": 62.192394068035476,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "signal_rust_engine_request_batch",
-          "result_hash": "a8db80942551d7735fdc49a2d7438540425bc5e9982bcc0c3e53374296a631ea"
+          "result_hash": "a487efc741385017e7560b237933aebce116400059ca0fa80042907302a568fc"
         },
         {
           "strategy_id": "qqq_daily_sma_cross_yfinance_example:parameter_matrix:long_ma_130_short_ma_30",
@@ -134,7 +134,7 @@
           "final_equity": 64.41991595618933,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "signal_rust_engine_request_batch",
-          "result_hash": "992a209f6a5a0eff3ff97ed31c187d9ae4fb405acd7fa3232a20c5333cc44d2e"
+          "result_hash": "e9e97a55d744cb5195f5650abfbca6ab093e254f21f3945f7e74959885ea004f"
         }
       ]
     },
@@ -154,7 +154,7 @@
           "final_equity": 102.85438395982402,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "calendar_rust_engine_request_batch",
-          "result_hash": "e9e557870b9da1491c37fa6cc45739889dc960dc6cb7daaa35003698715506a8"
+          "result_hash": "772a57d9e387a3e2b9dc9ddf4fa7aa3f7b41ab8f1c8fb201ed03e728f9a38519"
         },
         {
           "strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:month_week_1_weekday_tuesday",
@@ -168,7 +168,7 @@
           "final_equity": 102.85438395982405,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "calendar_rust_engine_request_batch",
-          "result_hash": "26ce2606703bf306d8b3b28558fec993563ac811c5757a652b3cc5c73a3bed9b"
+          "result_hash": "e82a246537e5781efc917aea1ff0db87d3fd1a50089c1323c1681707607c39b7"
         },
         {
           "strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:month_week_2_weekday_monday",
@@ -182,7 +182,7 @@
           "final_equity": 102.854383959824,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "calendar_rust_engine_request_batch",
-          "result_hash": "3a5189c7c048ba5c784641e2a966c82e883ea1b1d9dd9cddfe30ad2b6091d775"
+          "result_hash": "aab568beaef267123978361fac49689e415c51b11f354af3a7b7c024fb1be3ef"
         },
         {
           "strategy_id": "btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:month_week_2_weekday_tuesday",
@@ -196,7 +196,7 @@
           "final_equity": 102.85438395982399,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "calendar_rust_engine_request_batch",
-          "result_hash": "51a76dcbc74b02c86571a5238110d2bf1ee8d4898cf99dbee7beb9b0f21f1ebf"
+          "result_hash": "5fa15f4154931c4838fc1b1f946967d23aa2c9bb25b4c9f1acea5bfbd36c73dd"
         }
       ]
     },
@@ -213,7 +213,7 @@
           "final_equity": 106.89194642169022,
           "accounting_kernel": "rust_accounting_v1",
           "accounting_fast_path": "fixed_allocation_rust_engine_request_bundle",
-          "result_hash": "3ade01e20eaa6034fe2c1ab1b8bfeadc4507d463e61fbdd4d9671fb30d3a4e19"
+          "result_hash": "1e4569ac07dbd0c85abc406fcfe74f9187639fb0108c3cfd2b345fcf72d30a5c"
         }
       ]
     },
@@ -230,7 +230,7 @@
           "final_equity": 90.33248848400262,
           "accounting_kernel": "rust_daily_rank_v1",
           "accounting_fast_path": "daily_rank_rust_engine_request_bundle",
-          "result_hash": "bb7f29005391fe829a67f1a14bf7688d62e5bcebe5ca9a8b9074ec15a4e50da4"
+          "result_hash": "a8ca69575b139041cf6d5c900ee90dde768a682e099f5fd1124aa8ef267484e1"
         }
       ]
     },
@@ -247,7 +247,7 @@
           "final_equity": 87.87124975057723,
           "accounting_kernel": "rust_daily_rank_v1",
           "accounting_fast_path": "daily_rank_rust_engine_request_bundle",
-          "result_hash": "9977c7ba568c34df4da605e185a203fbb4d043c8a25dd7b55e032a6c2640286a"
+          "result_hash": "cce447cf4fdb8552df60a04bb4ab77c7ec64216b90b011314f99a4dff6dc3270"
         }
       ]
     },
@@ -264,7 +264,7 @@
           "final_equity": 89.72376618763364,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "timeline_rust_engine_request_bundle",
-          "result_hash": "d36a1f912eb1e587c7675d1ba52ff9c05bb39d1352249fe502219bd924add9a5"
+          "result_hash": "115d0819789ec6d98f66c270fa1e3eac122281c977539de9e86cef0a26ed2303"
         }
       ]
     },
@@ -281,7 +281,7 @@
           "final_equity": 105.54863636953442,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "timeline_rust_engine_request_bundle",
-          "result_hash": "252e80a7b5d051fe788da6d81adcad6c86d18d071c64771544865a6730266dfd"
+          "result_hash": "f268b4e9e38b3844436d216a65a33feeff1b79ec567540a056c1d9a5944e892a"
         }
       ]
     },
@@ -298,7 +298,7 @@
           "final_equity": 98.93195031087456,
           "accounting_kernel": "rust_timeline_v1",
           "accounting_fast_path": "timeline_rust_engine_request_bundle",
-          "result_hash": "a9bf91930b0d7f6bfe78202a13a080b5cddc69c6dd6ec563a0eec62d499a530b"
+          "result_hash": "cc55f1b6efc97b6c1a59561bb30aaf40d7c8be697cb2263df7d1ee8040cfa4fe"
         }
       ]
     }
@@ -568,7 +568,7 @@
     "strategy_key": "fixed_allocation",
     "result_schema_version": "result_validation_report.v1",
     "result_status": "valid",
-    "result_hash": "3ade01e20eaa6034fe2c1ab1b8bfeadc4507d463e61fbdd4d9671fb30d3a4e19",
+    "result_hash": "1e4569ac07dbd0c85abc406fcfe74f9187639fb0108c3cfd2b345fcf72d30a5c",
     "table_row_counts": {
       "asset_fill_ledger": 5,
       "asset_ledger_summary": 1,

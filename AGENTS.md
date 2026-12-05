@@ -26,11 +26,11 @@ is helping with this repository.
 ## Useful Entry Points
 
 - App launcher: `uv run --locked --exact python main.py`
-- Run Center Backtests and Parameter Matrix read only top-level `*.json`
-  files in `workspace/runs/`. Put validated, selectable `strategy_run`
-  configs directly there. Discovery does not scan subdirectories.
-- Run Center WFA reads top-level `wfa_run` wrappers in `workspace/wfa/`.
-  Give each wrapper an explicit repo-relative `strategy_run_path`.
+- Run Center loads built-in strategy and WFA examples directly from
+  `backtester/contracts/strategy/examples/`. Do not copy built-ins into the workspace.
+- Put custom `strategy_run` and `wfa_run` files directly in `workspace/runs/`
+  and `workspace/wfa/` respectively. Give each WFA wrapper an explicit
+  repo-relative `strategy_run_path`.
 - `workspace/strategies/` holds strategy definitions and historical drafts,
   outside Run Center discovery. Use `workspace/runs/_execution/<task-id>/`
   for validation drafts and temporary strategy copies. Keep them out of the

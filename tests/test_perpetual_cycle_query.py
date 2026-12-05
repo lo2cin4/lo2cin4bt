@@ -253,7 +253,8 @@ def test_http_query_forwarding_and_cross_section_errors(reader, tmp_path, monkey
         load_committed_candidate_index_metadata=lambda run: reader.metadata
     )
     api.perpetual_detail_contract = reader.service
-    monkeypatch.setattr("app.api.app.AppAPIService", lambda root: api)
+    api.product_root = tmp_path
+    monkeypatch.setattr("app.api.app.AppAPIService", lambda root, *, product_root: api)
     client = TestClient(create_app(tmp_path), base_url="http://127.0.0.1")
     url = "/api/app/backtests/run/candidate/sections/"
     response = client.get(

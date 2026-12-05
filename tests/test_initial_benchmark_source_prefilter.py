@@ -53,4 +53,4 @@ def test_explicit_source_keeps_original_package_checks_even_when_mismatched(tmp_
     registry = Registry(tmp_path, [])
     with pytest.raises(ValueError, match="explicit source invalid: corrupt package explicit"):
         lookup(registry, source_run_id="explicit")
-    assert registry.loaded == ["primary", "explicit"]
+    assert registry.loaded == ["explicit"]

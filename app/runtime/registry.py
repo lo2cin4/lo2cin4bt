@@ -16,6 +16,7 @@ from utils.path_resolver import (
     ensure_app_outputs_structure,
 )
 from .module_identity import canonical_module_id, module_matches
+from .process_owner import current_boot_time, current_owner, interruption_code
 from .result_package import ResultPackageStore
 from .result_dependencies import ResultDependencies
 
@@ -76,6 +77,12 @@ class AppRegistry:
     def write_registry_entry(self, payload: Dict[str, Any]) -> Path:
         run_id = str(payload["run_id"])
         paths = self.build_run_paths(run_id)
+        if "owner_pid" not in payload and "owner_process_started_at" not in payload:
+            if is_file(paths["run_registry"]):
+                previous = self.load_registry_entry(run_id)
+                payload.update({key: previous[key] for key in ("owner_pid", "owner_process_started_at") if key in previous})
+            else:
+                payload.update(current_owner())
         self._write_json(paths["run_registry"], payload)
         self._update_latest_runs(payload, paths["run_registry"])
         return paths["run_registry"]
@@ -259,25 +266,6 @@ class AppRegistry:
             raise OSError("Run cleanup incomplete; dependencies retained: " + ", ".join(failures))
         return removed
 
-    @staticmethod
-    def _is_cleanup_candidate(
-        registry_payload: Dict[str, Any],
-        *,
-        current_server_session_id: Optional[str],
-    ) -> bool:
-        entrypoint = str(registry_payload.get("entrypoint", "") or "").strip().lower()
-        owner_type = str(registry_payload.get("owner_type", "") or "").strip().lower()
-        run_server_session_id = str(
-            registry_payload.get("server_session_id", "") or ""
-        ).strip()
-        if owner_type == "direct_runtime" or entrypoint == "runtime-direct":
-            return False
-        if owner_type == "app_server":
-            return bool(run_server_session_id) and run_server_session_id != str(
-                current_server_session_id or ""
-            )
-        return entrypoint == "app-run-center"
-
     def fail_interrupted_runs(
         self,
         *,
@@ -286,7 +274,8 @@ class AppRegistry:
         current_server_session_id: Optional[str] = None,
     ) -> int:
         closed = 0
-        for item in self.list_runs():
+        boot_time = current_boot_time()
+        for item in self._registry_summaries():
             if not isinstance(item, dict):
                 continue
             status = str(item.get("status", "")).lower()
@@ -304,10 +293,8 @@ class AppRegistry:
                 "running",
             }:
                 continue
-            if not self._is_cleanup_candidate(
-                registry_payload,
-                current_server_session_id=current_server_session_id,
-            ):
+            reason = interruption_code(registry_payload, current_server_session_id, boot_time)
+            if reason is None:
                 continue
 
             registry_payload["status"] = "failed"
@@ -325,7 +312,16 @@ class AppRegistry:
             registry_payload["errors"] = errors
 
             stage_status = self.load_stage_status(run_id)
-            if isinstance(stage_status, dict) and stage_status:
+            stage_name = registry_payload.get("current_stage") or "config_validation"
+            failure = {
+                "schema_version": "run_failure.v1",
+                "error_code": reason,
+                "stage": stage_name,
+                "message": message,
+            }
+            if not isinstance(stage_status, dict) or not stage_status:
+                stage_status = {"run_id": run_id, "stages": []}
+            if isinstance(stage_status, dict):
                 stage_status["status"] = "failed"
                 stages = stage_status.get("stages")
                 if isinstance(stages, list):
@@ -350,11 +346,19 @@ class AppRegistry:
                     if isinstance(failed_stage, dict):
                         failed_stage["status"] = "failed"
                         failed_stage["message"] = message
+                        failed_stage["failure"] = failure
                         stage_status["current_stage"] = failed_stage.get(
                             "stage", stage_status.get("current_stage")
                         )
+                stage_name = stage_status.get("current_stage") or stage_name
+                failure["stage"] = stage_name
+                stage_status["current_stage"] = stage_name
+                stage_status["failure"] = failure
                 self.write_stage_status(run_id, stage_status)
 
+            registry_payload["current_stage"] = stage_name
+            registry_payload["current_stage_message"] = message
+            registry_payload["failure"] = failure
             self.write_registry_entry(registry_payload)
             closed += 1
         return closed
@@ -375,6 +379,8 @@ class AppRegistry:
             "entrypoint": registry_payload.get("entrypoint"),
             "owner_type": registry_payload.get("owner_type"),
             "server_session_id": registry_payload.get("server_session_id"),
+            "owner_pid": registry_payload.get("owner_pid"),
+            "owner_process_started_at": registry_payload.get("owner_process_started_at"),
             "status": registry_payload.get("status"),
             "created_at": registry_payload.get("created_at"),
             "completed_at": registry_payload.get("completed_at"),

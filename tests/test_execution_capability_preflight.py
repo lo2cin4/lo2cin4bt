@@ -40,6 +40,34 @@ def _requests() -> dict[str, dict[str, Any]]:
     }
 
 
+def _weight_request(profile: str) -> dict[str, Any]:
+    from backtester.EngineRequest_backtester import build_engine_request
+    from tests.support.weight_baseline_fixtures import load_weight_config
+
+    fixture = {
+        "selection_timing_portfolio": "selection_timing",
+        "calendar_event_portfolio": "btc_calendar",
+        "pair_spread_portfolio": "pair_spread",
+    }[profile]
+    return build_engine_request(load_weight_config(fixture))
+
+
+def _archetype_request(profile: str, workflow: str) -> dict[str, Any]:
+    if profile != "selection_timing_portfolio":
+        return _weight_request(profile)
+    from backtester.EngineRequest_backtester import build_engine_request
+    from tests.support.weight_baseline_fixtures import load_weight_config
+
+    config = load_weight_config("qqq_sma_cross")
+    if workflow == "single_backtest":
+        config["platform"]["workflow_id"] = workflow
+        config["parameter_domains"] = {}
+        config.pop("combo_limits", None)
+        for field, period in zip(config["computed_fields"], (20, 120), strict=True):
+            field["period"] = period
+    return build_engine_request(config)
+
+
 def _preflight(**kwargs: Any) -> Any:
     from backtester.ExecutionCapabilityPreflight_backtester import (
         preflight_execution_capability,
@@ -53,7 +81,7 @@ def test_cash_wfa_admission_uses_bounded_full_and_rejects_unsupported():
     from validation_workflow.WalkForwardEngine_validation_workflow import WalkForwardEngine
     from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
 
-    loaded = ConfigLoader().load_config(str(REPO_ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
+    loaded = ConfigLoader().load_config(str(REPO_ROOT / "backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
     assert loaded is not None
     from backtester.EngineRequest_backtester import build_engine_request
 
@@ -159,24 +187,8 @@ def test_existing_archetype_fixtures_are_accepted(
     candidate_count: int,
     expected: str,
 ) -> None:
-    request = deepcopy(_requests()[profile])
-    if profile == "selection_timing_portfolio":
-        request["data_requirements"]["symbols"] = ["FIXTURE"]
-        request["strategy"]["decision_plan"]["allocation"]["method"] = (
-            "position_state"
-        )
-        request["strategy"]["decision_plan"]["signals"] = {
-            "entry": {"op": "gt", "field": "close", "value": 0},
-            "exit": {"op": "gt", "field": "close", "value": 1},
-        }
-        request["strategy"]["decision_plan"]["required_operations"] = sorted(
-            set(
-                request["strategy"]["decision_plan"]["required_operations"]
-                + ["gt"]
-            )
-        )
-        if candidate_count > 1:
-            request["workflow"]["workflow_id"] = "parameter_matrix"
+    workflow = "parameter_matrix" if candidate_count > 1 else "single_backtest"
+    request = _archetype_request(profile, workflow)
 
     result = _preflight(
         engine_request=request,
@@ -243,7 +255,7 @@ def test_operation_usage_authority_exactly_matches_current_registry_support() ->
 
     assert len(declared) == len(set(declared))
     assert set(declared) == supported
-    assert len(declared) == 71
+    assert len(declared) == 75
 
 
 @pytest.mark.parametrize(
@@ -276,6 +288,9 @@ def test_representative_non_default_current_blocks_pass_preflight(
         set(decision["required_operations"] + [op])
     )
 
+    from backtester.EngineRequest_backtester import engine_request_hash
+
+    request["request_hash"] = engine_request_hash(request)
     result = _preflight(engine_request=request, candidate_count=1)
 
     assert {item["op"] for item in result.building_block_usages} >= {op}
@@ -376,7 +391,7 @@ def test_future_capabilities_fail_closed(
         ExecutionCapabilityPreflightError,
     )
 
-    request = deepcopy(_requests()["selection_timing_portfolio"])
+    request = _weight_request("selection_timing_portfolio")
     mutation(request)
     with pytest.raises(ExecutionCapabilityPreflightError) as caught:
         _preflight(engine_request=request, candidate_count=1)
@@ -390,7 +405,7 @@ def test_unsupported_materialization_combination_fails_closed() -> None:
         ExecutionCapabilityPreflightError,
     )
 
-    request = deepcopy(_requests()["calendar_event_portfolio"])
+    request = _weight_request("calendar_event_portfolio")
     with pytest.raises(ExecutionCapabilityPreflightError) as caught:
         _preflight(
             engine_request=request,
@@ -499,7 +514,7 @@ def test_selected_output_combination_requires_bound_evidence(
 
     with pytest.raises(ExecutionCapabilityPreflightError) as caught:
         _preflight(
-            engine_request=deepcopy(_requests()["pair_spread_portfolio"]),
+            engine_request=_weight_request("pair_spread_portfolio"),
             candidate_count=1,
             authority_path=changed,
         )
@@ -559,16 +574,7 @@ def test_admitted_archetype_output_combination_round_trips_canonical_index(
         UnifiedBacktestRunnerBacktester,
     )
 
-    request = deepcopy(_requests()[profile])
-    request["workflow"]["workflow_id"] = workflow_id
-    if profile == "selection_timing_portfolio":
-        request["data_requirements"]["symbols"] = ["FIXTURE"]
-        decision = request["strategy"]["decision_plan"]
-        decision["allocation"]["method"] = "position_state"
-        decision["signals"] = {
-            "entry": {"op": "gt", "field": "close", "value": 0},
-            "exit": {"op": "gt", "field": "close", "value": 1},
-        }
+    request = _archetype_request(profile, workflow_id)
     preflight = _preflight(
         engine_request=request,
         candidate_count=candidate_count,
@@ -709,7 +715,7 @@ def test_app_preflight_rejection_preserves_code_and_skips_dataloader(
             nonlocal dataloader_called
             dataloader_called = True
 
-    monkeypatch.setattr(orchestration, "preflight_execution_capability", reject)
+    monkeypatch.setattr("autorunner.StrategyPreparation_autorunner.preflight_execution_capability", reject)
     runtime = AppRuntimeService(tmp_path)
 
     def prepare_probe(*_args: Any, **_kwargs: Any) -> None:

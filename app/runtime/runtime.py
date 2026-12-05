@@ -58,8 +58,10 @@ class AppRuntimeService(
         *,
         close_interrupted_runs: bool = False,
         app_server_session_id: Optional[str] = None,
+        product_root: Path | None = None,
     ):
         self.repo_root = Path(repo_root).resolve()
+        self.product_root = Path(product_root).resolve() if product_root is not None else self.repo_root
         self.logger = logger or logging.getLogger("lo2cin4bt.app.runtime")
         self.registry = AppRegistry(self.repo_root)
         self.workspace = ensure_workspace_structure(self.repo_root)
@@ -74,4 +76,3 @@ class AppRuntimeService(
                 self.logger.info(
                     "Closed %s interrupted app run(s) from a previous process", closed
                 )
-        self._ensure_included_example_configs()

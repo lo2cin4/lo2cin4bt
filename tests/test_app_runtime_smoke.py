@@ -2400,13 +2400,14 @@ def test_app_registry_closes_interrupted_runs(tmp_path: Path) -> None:
         ],
     }
     registry.write_stage_status(run_id, stage_status)
-    registry.write_registry_entry(
+    registry._write_json(
+        registry.resolve_run_paths(run_id)["run_registry"],
         {
             "run_id": run_id,
             "module": VALIDATION_WORKFLOW_CANONICAL,
             "entrypoint": "app-run-center",
             "status": "running",
-            "created_at": "2026-06-24T12:00:00+08:00",
+            "created_at": "2000-06-24T12:00:00+08:00",
             "completed_at": None,
             "error_count": 0,
         }
@@ -3486,9 +3487,11 @@ def test_data_lineage_manifest_wfa_uses_referenced_strategy_universe(
         "platform": {"workflow_id": "rolling_validation"},
     }
     wfa_path.write_text(json.dumps(raw_wfa), encoding="utf-8")
+    from backtester.StrategyRunConfig_backtester import normalize_strategy_run_config
+    frozen_strategy = normalize_strategy_run_config(json.loads(strategy_path.read_bytes()))
     lineage_raw_config = runtime._lineage_raw_config_with_embedded_strategy_run(  # pylint: disable=protected-access
         raw_wfa,
-        wfa_path,
+        frozen_strategy,
     )
     selected = pd.DataFrame(
         [
@@ -4704,34 +4707,35 @@ def test_sealed_reuse_stock_authoring_binds_existing_receipt(tmp_path, monkeypat
         assert len(calls) == (case == "binder_reject")
         assert not (dest.parent / "stock_source_binding.json").exists()
 
-@pytest.mark.parametrize('case', ['loader_none', 'validator_exception', 'admission_reject'])
+@pytest.mark.parametrize('case', ['loader_error', 'admission_reject'])
 def test_wfa_config_failure_closes_registry_with_identity(tmp_path, monkeypatch, case):
     from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
     runtime = AppRuntimeService(tmp_path)
     path = tmp_path / 'input-wfa.json'
     path.write_text(json.dumps({'schema_version': 'wfa_run'}))
     monkeypatch.setattr(runtime, '_new_run_id', lambda: 'wfa-fail')
-    class Validator:
-        def validate_config(self, _):
-            if case == 'validator_exception':
-                raise ValueError('validator original failure')
-            return True
     class Loader:
-        last_error = 'loader original failure'
-        def load_config(self, _):
-            return None if case == 'loader_none' else SimpleNamespace(backtester_config={'strategy_run_config': {}}, wfa_config={})
+        def __init__(self, *, repo_root): pass
+        def load_required(self, _):
+            if case == 'loader_error':
+                raise ValueError('loader original failure')
+            return SimpleNamespace(
+                frozen=SimpleNamespace(wrapper=SimpleNamespace(raw=lambda: {})),
+                backtester_config={'strategy_run_config': {}},
+                wfa_config={},
+            )
     class Engine:
         @staticmethod
         def admission_request(*args, **kwargs):
             raise ExecutionCapabilityPreflightError('cash_output_not_admitted', 'admission original failure', details={})
-    monkeypatch.setattr(runtime, '_wfa_dependencies', lambda: (Loader, Validator, object, Engine))
+    monkeypatch.setattr(runtime, '_wfa_dependencies', lambda: (Loader, object, Engine))
     result = runtime.run_wfa_config(str(path), lambda *_: None)
     assert result['status'] == 'failed'
     registry = runtime.registry.load_registry_entry('wfa-fail')
     stage = runtime.registry.load_stage_status('wfa-fail')
     assert registry['status'] == 'failed' and registry['config_filename'] == path.name
     assert next(x for x in stage['stages'] if x['stage'] == 'config_validation')['status'] == 'failed'
-    expected = {'loader_none':'loader original failure','validator_exception':'validator original failure','admission_reject':'admission original failure'}[case]
+    expected = {'loader_error':'loader original failure','admission_reject':'admission original failure'}[case]
     assert expected in json.dumps(result)
     if case == 'admission_reject':
         assert result['failure']['error_code'] == 'cash_output_not_admitted'
@@ -4743,9 +4747,9 @@ def test_wfa_loader_resets_last_error_per_call(tmp_path, monkeypatch):
     path.write_text(json.dumps({'schema_version':'wfa_run'}))
     loader = ConfigLoader()
     def fail(*_): raise ValueError('specific source failure')
-    monkeypatch.setattr(loader, '_runtime_shell_from_wfa_run', fail)
+    monkeypatch.setattr(loader, 'load_required', fail)
     assert loader.load_config(str(path)) is None and 'specific source failure' in loader.last_error
-    monkeypatch.setattr(loader, '_runtime_shell_from_wfa_run', lambda *_: {})
+    monkeypatch.setattr(loader, 'load_required', lambda *_: SimpleNamespace())
     assert loader.load_config(str(path)) is not None and loader.last_error is None
 
 @pytest.mark.parametrize("case", ["extended", "escape", "symlink"])
@@ -4766,36 +4770,42 @@ def test_wfa_publisher_checks_extended_source_ownership(tmp_path, monkeypatch, c
     payload = {"metadata": {"cash_train_batches": [{"owner": {}, "children": []}],
         "market_data_bundle_manifest": io_path(manifest), "market_data_bundle_id": "bundle", "market_data_bundle_hash": "hash"}}
     if case == "extended":
-        runtime._publish_wfa_native_children("parent", payload)
+        runtime._stage_wfa_native_children("parent", payload)
         assert calls and calls[0][-1]["manifest_relative_path"] == "manifest.json"
     else:
         with pytest.raises(ValueError):
-            runtime._publish_wfa_native_children("parent", payload)
+            runtime._stage_wfa_native_children("parent", payload)
         assert not calls
 
 def test_wfa_post_native_publication_failure_closes_parent(tmp_path, monkeypatch):
     runtime = AppRuntimeService(tmp_path)
-    config = tmp_path / "wfa.json"
-    config.write_text('{"schema_version":"wfa_run"}')
+    from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+
+    config = (
+        Path(__file__).resolve().parents[1] / "backtester/contracts/strategy/examples"
+        / "wfa-run-qqq-yfinance-daily-sma-cross-example.json"
+    )
     monkeypatch.setattr(runtime, "_new_run_id", lambda: "wfa-publish-failure")
-    class Validator:
-        def validate_config(self, _): return True
-    class Loader:
-        def load_config(self, _): return SimpleNamespace(backtester_config={"strategy_run_config": {}}, wfa_config={})
     class Engine:
         def __init__(self, *args, **kwargs): pass
         @staticmethod
         def admission_request(*args, **kwargs): return {}
         def run(self): return {"market_data_bundle": {"manifest_path": "fixture"}}
-    bundle = SimpleNamespace(manifest_path=Path("fixture"), content_hash="hash", read_manifest=lambda: {"schema_version":"v3", "bundle_id":"bundle"}, primary_frame=lambda: pd.DataFrame())
-    monkeypatch.setattr(runtime, "_wfa_dependencies", lambda: (Loader, Validator, object, Engine))
-    monkeypatch.setattr(runtime, "_write_run_snapshot", lambda *args, **kwargs: None)
+    bundle = SimpleNamespace(
+        manifest_path=Path("fixture"),
+        content_hash="hash",
+        read_manifest=lambda: {"schema_version": "v3", "bundle_id": "bundle"},
+        primary_frame=lambda **kwargs: pd.DataFrame(),
+        artifact_paths=lambda: [],
+    )
+    monkeypatch.setattr(runtime, "_wfa_dependencies", lambda: (ConfigLoader, object, Engine))
     monkeypatch.setattr(runtime, "_wfa_results_have_successful_windows", lambda results: True)
     monkeypatch.setattr(runtime, "_is_unified_wfa_payload", lambda results: True)
+    monkeypatch.setattr(runtime, "_export_unified_wfa_payload", lambda *args, **kwargs: None)
     monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", lambda path: bundle)
-    monkeypatch.setattr(runtime, "_publish_wfa_native_children", lambda *args: (_ for _ in ()).throw(ValueError("publication source mismatch")))
+    monkeypatch.setattr(runtime, "_stage_wfa_native_children", lambda *args: (_ for _ in ()).throw(ValueError("publication source mismatch")))
     result = runtime.run_wfa_config(str(config), lambda *_: None)
-    assert result["status"] == "failed" and "publication source mismatch" in json.dumps(result)
+    assert result["status"] == "failed" and "publication source mismatch" in json.dumps(result), result
     assert runtime.registry.load_registry_entry("wfa-publish-failure")["status"] == "failed"
     stage = runtime.registry.load_stage_status("wfa-publish-failure")
     assert next(item for item in stage["stages"] if item["stage"] == "app_export")["status"] == "failed"

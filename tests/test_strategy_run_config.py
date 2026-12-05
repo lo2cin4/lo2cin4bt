@@ -1873,7 +1873,7 @@ def test_wfa_config_accepts_strategy_run_path_as_primary_reference_field() -> No
     normalized = mod.normalize_wfa_run_config(
         {
             "schema_version": "wfa_run",
-            "strategy_run_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+            "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
             "platform": {"workflow_id": "walk_forward_analysis"},
             "windowing": {
                 "mode": "rolling",
@@ -1893,7 +1893,7 @@ def test_wfa_config_accepts_strategy_run_path_as_primary_reference_field() -> No
 
     assert (
         normalized["strategy_run_path"]
-        == "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+        == "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
     )
 
 
@@ -1904,7 +1904,7 @@ def test_wfa_config_requires_an_explicit_validation_workflow_id() -> None:
         mod.normalize_wfa_run_config(
             {
                 "schema_version": "wfa_run",
-                "strategy_run_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+                "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
                 "windowing": {"mode": "rolling"},
                 "optimizer": {},
                 "acceptance": {},
@@ -1920,7 +1920,7 @@ def test_wfa_normalizer_rejects_retired_runtime_shell() -> None:
         mod.normalize_wfa_run_config(
             {
                 "wfa_config": {
-                    "strategy_run_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+                    "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
                     "mode": "rolling",
                 }
             }
@@ -1933,14 +1933,14 @@ def test_resolve_wfa_strategy_run_path_uses_strategy_run_path_only() -> None:
     resolved = mod.resolve_wfa_strategy_run_path(
         {
             "schema_version": "wfa_run",
-            "strategy_run_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+            "strategy_run_path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
             "platform": {"workflow_id": "walk_forward_analysis"},
         }
     )
 
     assert (
         resolved
-        == "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+        == "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
     )
 
 
@@ -1951,7 +1951,7 @@ def test_wfa_config_rejects_legacy_strategy_config_path_alias() -> None:
         mod.normalize_wfa_run_config(
             {
                 "schema_version": "wfa_run",
-                "strategy_config_path": "workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+                "strategy_config_path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
                 "platform": {"workflow_id": "walk_forward_analysis"},
                 "windowing": {"mode": "rolling"},
                 "optimizer": {},
@@ -2392,7 +2392,7 @@ def test_unspecified_simultaneous_signal_policy_is_not_materialized():
 def test_wfa_full_grid_projection_preserves_validated_source(name, count):
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
     from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import expand_parameter_combinations
-    path=_REPO_ROOT / "workspace" / "wfa" / name
+    path=_REPO_ROOT / "backtester/contracts/strategy/examples" / name
     loaded=ConfigLoader().load_config(str(path))
     assert loaded is not None
     effective=loaded.backtester_config["strategy_run_config"]
@@ -2411,7 +2411,7 @@ def test_wfa_full_grid_projection_preserves_validated_source(name, count):
 @pytest.mark.parametrize("invalid", ["selection", "domain", "benchmark"])
 def test_wfa_projection_rejects_invalid_original_source(tmp_path, monkeypatch, invalid):
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
-    wfa=_REPO_ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
+    wfa=_REPO_ROOT / "backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json"
     workflow=json.loads(wfa.read_text(encoding="utf-8-sig"))
     source=_REPO_ROOT / workflow["strategy_run_path"]
     config=json.loads(source.read_text(encoding="utf-8-sig"))
@@ -2424,6 +2424,6 @@ def test_wfa_projection_rejects_invalid_original_source(tmp_path, monkeypatch, i
     bad=tmp_path / "bad.json"
     bad.write_text(json.dumps(config),encoding="utf-8")
     loader=ConfigLoader()
-    monkeypatch.setattr(loader,"_resolve_wfa_strategy_run_path",lambda *_: bad)
+    monkeypatch.setattr(loader,"_resolve_wfa_strategy_run_path",lambda *_, **_kw: bad)
     assert loader.load_config(str(wfa)) is None
     assert loader.last_error

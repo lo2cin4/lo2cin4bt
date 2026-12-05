@@ -500,7 +500,8 @@ def build_atomic_request(
                 },
             )
         )
-    return build_v3_atomic_ingress_seal_request(execution, references)
+    from dataloader.market_data_loader_support import _V3_HANDOFF_METADATA_MAX_ROWS
+    return build_v3_atomic_ingress_seal_request(execution, references, max_rows=_V3_HANDOFF_METADATA_MAX_ROWS)
 
 
 def build_draft_manifest(

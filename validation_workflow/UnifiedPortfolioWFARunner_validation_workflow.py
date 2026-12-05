@@ -529,6 +529,7 @@ class UnifiedPortfolioWFARunner:
         raw_results: List[Any],
         fold_id: str,
         require_batch_plan: bool,
+        independently_planned: bool = False,
     ) -> WFAFoldEffectiveContextValidation:
         if len(raw_results) != len(candidates):
             raise ValueError(
@@ -549,6 +550,7 @@ class UnifiedPortfolioWFARunner:
             expected_requests=requests,
             expected_candidate_order=[record["candidate_id"] for record in records],
             require_batch_plan=require_batch_plan,
+            independently_planned=independently_planned,
         )
         payload = asdict(evidence)
         for raw_result in raw_results:
@@ -633,9 +635,10 @@ class UnifiedPortfolioWFARunner:
         if "perpetual_execution_spec" in requests[0].get("simulation", {}):
             self._validate_perpetual_consumer_requirements(supported_effective_context=supported)
         if "cash_quantity_capability" in requests[0].get("simulation", {}):
-            if supported:
-                raise ValueError("cash WFA as-of effective context is not yet supported")
-            return self._run_cash_train_candidates(candidates, train_data, train_size, window_id, evaluation_start, evaluation_end, prepared_requests=requests)
+            return self._run_cash_train_candidates(
+                candidates, train_data, train_size, window_id, evaluation_start, evaluation_end,
+                prepared_requests=requests, verify_effective_context=supported,
+            )
         capability = preflight_execution_capability(
             requests[0],
             candidate_count=len(candidates),
@@ -807,7 +810,10 @@ class UnifiedPortfolioWFARunner:
                      "activity_semantics": evidence["activity_semantics"]}
         return {"candidate": candidate, "train_result": None, "cash_child": child, "metrics": metrics, "viability": viability}
 
-    def _run_cash_train_candidates(self, candidates, train_data, train_size, window_id, evaluation_start, evaluation_end, prepared_requests=None):
+    def _run_cash_train_candidates(
+        self, candidates, train_data, train_size, window_id, evaluation_start, evaluation_end,
+        prepared_requests=None, *, verify_effective_context=False,
+    ):
         if self.artifact_output_dir is None:
             raise RuntimeError("cash WFA requires managed artifact output")
         requests = prepared_requests if prepared_requests is not None else [self._candidate_engine_request(c, run_scope="validation_train_window", market_data=train_data, evaluation_start=evaluation_start, evaluation_end=evaluation_end) for c in candidates]
@@ -817,6 +823,10 @@ class UnifiedPortfolioWFARunner:
         size = self._rust_batch_chunk_size(candidate_count=len(candidates), portfolio_config=first)
         bridge = UnifiedBacktestRunnerBacktester()
         items = []
+        if verify_effective_context:
+            self._ensure_supported_effective_context_capacity(
+                supported=True, candidate_count=len(candidates), chunk_size=size,
+            )
         for index, start in enumerate(range(0, len(candidates), size)):
             chunk = candidates[start:start + size]
             chunk_requests = requests[start:start + len(chunk)]
@@ -829,6 +839,14 @@ class UnifiedPortfolioWFARunner:
                 portfolio_config=variants[0]["config"], cache_dir=None, export_config={"output_dir":str(root), "rust_direct_artifacts":True}, result_materialization="full")
             if batch is None or len(batch[0]) != len(chunk) or len(batch[1]) != len(chunk):
                 raise RuntimeError("cash WFA full train candidate execution incomplete")
+            if verify_effective_context:
+                # The cash coordinator executes proven candidates independently.
+                # Compare true Rust contexts across every child before ranking.
+                self._validate_effective_context_results(
+                    candidates=chunk, requests=chunk_requests, raw_results=batch[0],
+                    fold_id=f"train-fold-{window_id}", require_batch_plan=False,
+                    independently_planned=True,
+                )
             saved_children = []
             for candidate, child, expected in zip(chunk, batch[0], chunk_requests, strict=True):
                 request = copy.deepcopy(expected)
@@ -860,9 +878,18 @@ class UnifiedPortfolioWFARunner:
         performance = child["cash_performance"]
         config = copy.deepcopy(child["config"])
         config["strategy_id"] = child["Backtest_id"]
+        validation_report = {
+            "result_validation": child["cash_native_validation"],
+            **{
+                field: child[field]
+                for field in ("execution_identity", "effective_scoring_context.v1", "projection_admission",
+                              "score_grid", "wfa_effective_context_validation")
+                if field in child
+            },
+        }
         return SimpleNamespace(strategy_id=child["Backtest_id"], config=config, account_model="cash_spot",
             equity_curve=pd.read_parquet(io_path(Path(performance["equity_curve"]["path"]))),
-            cash_child=child, native_request=child.get("native_request"), validation_report={"result_validation":child["cash_native_validation"]})
+            cash_child=child, native_request=child.get("native_request"), validation_report=validation_report)
 
     def _materialize_selected_train_result(
         self,

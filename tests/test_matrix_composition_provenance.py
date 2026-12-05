@@ -9,7 +9,7 @@ import pytest
 
 from app.runtime.composition_sources import CompositionSources
 from app.runtime.runtime import AppRuntimeService
-from tests.test_strategy_run_examples_runtime import _load_example, _run_example
+from tests.support.weight_baseline_fixtures import load_weight_config, run_weight_config
 from runtime_contracts.windows_path_io import is_file as io_is_file
 
 
@@ -18,14 +18,13 @@ def save_matrix(tmp_path, short_values=(5, 10)):
     run_id = "r"
     snapshot = runtime.registry.build_run_paths(run_id)["snapshot_dir"]
     managed = snapshot / "managed_artifacts"
-    config = _load_example(
-        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
-    )
+    config = load_weight_config("qqq_sma_cross")
+    config["combo_limits"] = {"warn_combos": len(short_values), "hard_cap_combos": len(short_values)}
     config["parameter_domains"] = {
         "short_ma": {"type": "set", "values": list(short_values)},
         "long_ma": {"type": "set", "values": [max(20, max(short_values) + 1)]},
     }
-    result = _run_example(
+    result = run_weight_config(
         config, managed, export_config={"output_dir": str(managed)},
     )
     reports = [row["result_validation"] for row in result["portfolio_matrix_summary"]["rows"]]

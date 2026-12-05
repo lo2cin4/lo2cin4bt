@@ -7,6 +7,9 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from backtester.StrategyRunConfig_backtester import expand_parameter_combinations
+from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
+
 
 ROOT = Path(__file__).resolve().parents[1]
 STRATEGY_SCHEMA = json.loads(
@@ -59,33 +62,27 @@ def test_btcusdt_1m_matrix_example_freezes_requested_domains() -> None:
     assert config["metadata"]["strategy_id"] == "btcusdt_binance_1m_sma_wide_matrix_example"
 
 
-def test_btcusdt_1m_wfa_example_reuses_same_strategy_and_is_not_default() -> None:
-    workflow = _load("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
+def test_btcusdt_1m_wfa_example_resolves_its_authoritative_nine_candidate_source() -> None:
+    path = ROOT / "backtester/contracts/strategy/examples/wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json"
+    loaded = ConfigLoader(repo_root=ROOT).load_required(str(path))
+    workflow = loaded.frozen.wrapper.normalized()
     assert workflow["platform"]["workflow_id"] == "walk_forward_analysis"
     assert workflow["platform"]["is_default"] is False
-    assert workflow["strategy_run_path"].endswith(
-        "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json"
-    )
-    assert workflow["optimizer"]["candidate_limit"] == 110
-    assert workflow["metadata"]["strategy_id"] == (
-        "btcusdt_binance_1m_sma_wide_matrix_wfa_example"
-    )
+    assert loaded.frozen.strategy.path == path.parent / "wfa-support/btc-1m-sma-nine-candidates.json"
+    assert workflow["optimizer"]["type"] == "grid"
+    assert "candidate_limit" not in workflow["optimizer"]
+    assert workflow["metadata"]["strategy_id"] == "btcusdt_binance_1m_sma_wide_matrix_wfa_example"
 
 
-def test_btcusdt_matrix_and_wfa_share_exactly_110_candidates() -> None:
-    strategy = _load("strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
-    domains = strategy["parameter_domains"]
-
-    def _inclusive_range_count(domain: dict) -> int:
-        start = int(domain["start"])
-        end = int(domain["end"])
-        step = int(domain["step"])
-        assert domain["inclusive_end"] is True
-        return ((end - start) // step) + 1
-
-    candidate_count = _inclusive_range_count(
-        domains["short_ma"]
-    ) * _inclusive_range_count(domains["long_ma"])
-    assert candidate_count == 110
-    workflow = _load("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
-    assert workflow["optimizer"]["candidate_limit"] == candidate_count
+def test_btcusdt_matrix_and_wfa_keep_their_distinct_full_grids() -> None:
+    matrix = _load("strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
+    matrix_grid = expand_parameter_combinations(matrix["parameter_domains"])
+    wrapper = _load("wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json")
+    wfa = _load("wfa-support/btc-1m-sma-nine-candidates.json")
+    wfa_grid = expand_parameter_combinations(wfa["parameter_domains"])
+    assert len(matrix_grid) == 110
+    assert len(wfa_grid) == 9
+    assert {entry["short_ma"] for entry in wfa_grid} == {10, 20, 30}
+    assert {entry["long_ma"] for entry in wfa_grid} == {200, 250, 300}
+    assert all(entry in matrix_grid for entry in wfa_grid)
+    assert wrapper["strategy_run_path"] == "backtester/contracts/strategy/examples/wfa-support/btc-1m-sma-nine-candidates.json"

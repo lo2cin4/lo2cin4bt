@@ -583,3 +583,226 @@ def test_formal_v3_loader_handoff_preserves_cash_parent_row_reservation(
         assert evidence["close_source_f64_bits"] == f"{struct.unpack('!Q', struct.pack('!d', float(parent['close'])))[0]:016x}"
     assert bundle.bundle_id == f"mdbv3-sha256-{bundle.content_hash}"
     assert len(manifest["lineage"]["execution"]["source_hash"]) == 64
+
+
+def test_yfinance_tee_handles_exact_pre_decimalization_spy_ticks_and_rejects_corrupt_off_tick(
+    tmp_path: Path,
+) -> None:
+    from runtime_contracts.provider_authority import MarketDataContractError
+
+    connector = importlib.import_module("dataloader.connectors.yfinance_connector")
+    output_root = tmp_path / "cash-spy-predec"
+    output_root.mkdir()
+    req = _request(output_root)
+    req["symbols"] = ["SPY"]
+    req["instrument_terms"] = [
+        {
+            "symbol": "SPY",
+            "instrument_id": "SPY",
+            "settlement_currency": "USD",
+            "corporate_action_status": "none",
+        }
+    ]
+    req["cash_quantity_capability"]["price_scale"] = 3
+    req["cash_quantity_capability"]["money_scale"] = 9
+
+    def spy_frame(open_prices: list[float], close_prices: list[float]) -> pd.DataFrame:
+        index = pd.DatetimeIndex(
+            [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-04")]
+        )
+        rows = [
+            [open_prices[i], max(open_prices[i], close_prices[i]) + 0.5, min(open_prices[i], close_prices[i]) - 0.5, close_prices[i], 1000.0 + i * 100.0]
+            for i in range(3)
+        ]
+        return pd.DataFrame(
+            rows,
+            index=index,
+            columns=pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume"], ["SPY"]]),
+        )
+
+    class PreDecSpyClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            return spy_frame([43.96875, 44.40625, 133.453125], [43.9375, 44.8125, 134.015625])
+
+    result = connector.produce_transport(
+        req,
+        scratch_root=tmp_path / "scratch-ok",
+        output_root=output_root,
+        client=PreDecSpyClient(),
+        cancellation_check=lambda: False,
+    )
+    table = pq.read_table(output_root / result["cash_execution_evidence_artifact"]["artifact_relative_path"])
+    rows = table.to_pylist()
+    assert [row["open_price_atoms"] for row in rows] == ["43969", "44406", "133453"]
+    assert [row["close_price_atoms"] for row in rows] == ["43938", "44812", "134016"]
+    assert all(row["open_source_precision"] == "exact_fractional_sixtyfourth_float64" for row in rows)
+    assert all(
+        row["open_normalization_method"] == "nearest_tick_round_half_even_from_exact_sixtyfourth"
+        for row in rows
+    )
+
+    bad_root = tmp_path / "cash-spy-bad"
+    bad_root.mkdir()
+    bad_req = _request(bad_root)
+    bad_req["symbols"] = ["SPY"]
+    bad_req["instrument_terms"] = req["instrument_terms"]
+    bad_req["cash_quantity_capability"]["price_scale"] = 3
+    bad_req["cash_quantity_capability"]["money_scale"] = 9
+
+    class CorruptSpyClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            return spy_frame([43.9688, 44.40625, 133.453125], [43.9375, 44.8125, 134.015625])
+
+    with pytest.raises(MarketDataContractError) as exc_info:
+        connector.produce_transport(
+            bad_req,
+            scratch_root=tmp_path / "scratch-bad",
+            output_root=bad_root,
+            client=CorruptSpyClient(),
+            cancellation_check=lambda: False,
+        )
+    assert exc_info.value.error_code == "cash_execution_evidence_materialization_failed"
+
+
+def test_formal_v3_loader_handoff_seals_pre_decimalization_spy_sixtyfourth_ticks(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    verified = explicit_engine_binary()
+    if verified is None:
+        pytest.skip(
+            "requires a PM-provided engine_service_cli path and matching SHA-256; "
+            "test will not invoke Cargo"
+        )
+    binary, _binary_sha256 = verified
+    client = EngineServiceClient(
+        lambda: subprocess.Popen(
+            [str(binary)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        ),
+        availability_check=lambda: True,
+        readiness_timeout=60,
+    )
+    monkeypatch.setattr(rust_core_bridge, "_ENGINE_SERVICE_CLIENT", client)
+
+    connector = importlib.import_module("dataloader.connectors.yfinance_connector")
+    arrow_ingress = importlib.import_module("dataloader.connectors.arrow_ingress")
+
+    class PreDecSpyClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            index = pd.DatetimeIndex(
+                [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-04")]
+            )
+            rows = [
+                [43.96875, 44.0, 43.75, 43.9375, 1003200.0],
+                [44.40625, 44.84375, 44.375, 44.8125, 529400.0],
+                [133.453125, 136.25, 133.0, 134.015625, 9000000.0],
+            ]
+            return pd.DataFrame(
+                rows,
+                index=index,
+                columns=pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume"], ["SPY"]]),
+            )
+
+    class Adapter:
+        @staticmethod
+        def produce_transport(payload: Any, **kwargs: Any) -> dict[str, Any]:
+            kwargs.setdefault(
+                "output_root", Path(payload["cash_evidence_output_root"])
+            )
+            return connector.produce_transport(
+                payload,
+                client=PreDecSpyClient(),
+                **kwargs,
+            )
+
+    def fake_run_ingress(request: Any, **kwargs: Any) -> dict[str, Any]:
+        return arrow_ingress.run_python_arrow_ingress(
+            request,
+            adapter=Adapter(),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(connector, "run_ingress", fake_run_ingress)
+    req = _request(tmp_path)
+    capability = req["cash_quantity_capability"]
+    capability["price_scale"] = 3
+    capability["money_scale"] = 9
+    capability["execution_timing"] = {"mode": "next_bar_open_proxy"}
+    spec = {
+        "bundle_schema_version": "market_data_bundle.v3",
+        "provider": "yfinance",
+        "symbols": ["SPY"],
+        "start": "2024-01-02T00:00:00Z",
+        "end": "2024-01-05T00:00:00Z",
+        "adjustment_policy": "raw",
+        "session_model": {
+            "calendar_id": "XNYS",
+            "timezone": "America/New_York",
+            "session_scope": "regular",
+        },
+        "execution_stream": {
+            "stream_id": "execution_daily",
+            "role": "execution",
+            "source": {"kind": "external", "provider_id": "yfinance"},
+            "session_scope": "regular",
+            "row_key_kind": "session_label",
+            "bar_spec": {
+                "aggregation": "time",
+                "step": 1,
+                "unit": "day",
+                "price_type": "last",
+                "alignment": "session_open",
+            },
+            "timestamp_semantics": {
+                "timestamp_convention": "bar_close",
+                "interval_boundary": "left_open_right_closed",
+                "availability_policy": "bar_close",
+                "external_execution_sequence_column": "external_execution_sequence",
+                "bar_open_time_column": "bar_open_timestamp",
+                "bar_close_time_column": "bar_close_timestamp",
+                "available_time_column": "available_timestamp",
+                "session_label_column": "session_label",
+            },
+            "timeline_table": "execution_timeline",
+            "ohlcv_tables": {
+                "open": "open",
+                "high": "high",
+                "low": "low",
+                "close": "close",
+                "volume": "volume",
+            },
+        },
+        "cash_quantity_capability": capability,
+        "instrument_terms": [
+            {
+                "symbol": "SPY",
+                "instrument_id": "SPY",
+                "settlement_currency": "USD",
+                "corporate_action_status": "none",
+            }
+        ],
+        "external_features": [],
+    }
+    loader = MultiAssetMarketDataLoader(repo_root=tmp_path / "repo")
+    bundle = loader.load_bundle(spec, output_root=tmp_path / "sealed-predec")
+    manifest = json.loads(bundle.manifest_path.read_text(encoding="utf-8"))
+    bundle_root = bundle.manifest_path.parent
+    cash_table = pq.read_table(
+        bundle_root / manifest["tables"]["cash_execution_evidence"]["path"]
+    )
+    rows = cash_table.to_pylist()
+    assert [row["open_price_atoms"] for row in rows] == ["43969", "44406", "133453"]
+    assert [row["close_price_atoms"] for row in rows] == ["43938", "44812", "134016"]
+    assert all(row["open_source_precision"] == "exact_fractional_sixtyfourth_float64" for row in rows)
+    assert all(
+        row["close_normalization_method"] == "nearest_tick_round_half_even_from_exact_sixtyfourth"
+        for row in rows
+    )

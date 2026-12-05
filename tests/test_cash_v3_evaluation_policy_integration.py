@@ -29,7 +29,10 @@ from runtime_transport import rust_core_bridge
 from runtime_contracts.windows_path_io import io_path
 from tests.support.v230_calendar_chain_fixture import (
     build_atomic_request,
-    build_calendar_chain_case,
+    CalendarChainCase,
+    _synthetic_rows,
+    _vix_config,
+    resolve_calendar_window,
     session_window_records,
     stage_synthetic_ingress,
 )
@@ -48,16 +51,20 @@ def _cash_request_and_case(
     first_close: int,
     future_close_override: int | None = None,
 ) -> tuple[dict[str, Any], Any]:
-    case = build_calendar_chain_case(
-        start_label=history_start,
-        end_exclusive=scoring_end_exclusive,
+    resolution = resolve_calendar_window(
+        "XNYS", f"{history_start}T00:00:00Z", f"{scoring_end_exclusive}T00:00:00Z",
     )
-    labels = [str(row["session_label"]) for row in case.execution_rows]
+    reference_config = _vix_config(
+        history_start, scoring_end_exclusive, calendar_timezone=resolution.timezone,
+    )
+    external_features = reference_config["data"]["external_features"]
+    source_rows, reference_rows = _synthetic_rows(resolution, reference_features=external_features)
+    labels = [str(row["session_label"]) for row in source_rows]
     closes = list(range(first_close, first_close + len(labels)))
     if future_close_override is not None:
         closes[-1] = future_close_override
     execution_rows = []
-    for row, close in zip(case.execution_rows, closes, strict=True):
+    for row, close in zip(source_rows, closes, strict=True):
         execution_rows.append(
             {
                 **row,
@@ -79,7 +86,7 @@ def _cash_request_and_case(
         "contract_version": "evaluation-policy.v1",
         "start_mode": start_mode,
     }
-    config["data"]["external_features"] = case.config["data"]["external_features"]
+    config["data"]["external_features"] = external_features
     config["universe"]["symbols"] = ["SNDK"]
     config["computed_fields"] = [
         {"name": "sma3", "op": "indicator.sma", "source": "close", "period": 3}
@@ -110,11 +117,15 @@ def _cash_request_and_case(
             "end": labels[-1],
         },
     )
-    request_case = replace(
-        case,
+    request_case = CalendarChainCase(
+        start_label=history_start,
+        end_exclusive=scoring_end_exclusive,
         config=config,
         request=request,
+        resolution=resolution,
+        feature_spec=request["data_requirements"]["external_features"][0],
         execution_rows=tuple(execution_rows),
+        reference_rows=reference_rows,
     )
     return request, request_case
 
@@ -441,7 +452,7 @@ def test_cash_v3_cold_start_earlier_nav_is_invariant_to_future_price_mutation(
         ),
     ],
 )
-def test_cash_v3_matrix_and_wfa_batches_fail_closed_before_legacy_execution(
+def test_cash_v3_matrix_and_wfa_batches_without_storage_ids_fail_closed(
     tmp_path: Path,
     workflow_id: str,
     run_scope: str,
@@ -470,10 +481,23 @@ def test_cash_v3_matrix_and_wfa_batches_fail_closed_before_legacy_execution(
         request=request, case=case, tmp_path=tmp_path
     )
 
-    with pytest.raises(RuntimeError, match="cash_quantity_runtime_adapter_unavailable"):
+    with pytest.raises(RuntimeError, match=r"cash_batch_storage_ids_required$"):
         rust_core_bridge._ENGINE_SERVICE_CLIENT.execute_engine_request_batch(
             [request],
             bundle.read_manifest(),
             market_data_bundle_root=str(bundle.manifest_path.parent),
             timeout=20,
         )
+
+
+def test_full_ordinary_no_entry_publishes_verified_flat_performance(tmp_path):
+    _, case = _cash_request_and_case(start_mode="cold_start", history_start="2024-01-02",
+                                     scoring_start="2024-01-02", scoring_end_exclusive="2024-01-10",
+                                     first_close=100)
+    case.config["signals"]["entry"] = {"field": "close", "op": "lt", "right": 0}
+    request = build_engine_request(case.config)
+    result, events, nav = _run_cash(request=request, case=replace(case, request=request), tmp_path=tmp_path)
+    assert not events.event_kind.eq("fill").any()
+    assert nav.nav_atoms.nunique() == 1
+    assert result["cash_native_validation"]["status"] == "valid"
+    assert result["cash_performance"]["result_hash"] == result["cash_native_validation"]["result_hash"]

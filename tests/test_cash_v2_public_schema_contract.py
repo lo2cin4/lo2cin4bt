@@ -198,45 +198,6 @@ def _quote_descriptor() -> dict[str, Any]:
     }
 
 
-def test_engine_request_cash_capability_preserves_v1_and_requires_closed_v2_timing() -> None:
-    validator = _validator("engine-request-v2.schema.json")
-    base = _engine_request()
-
-    v1 = copy.deepcopy(base)
-    v1["simulation"]["cash_quantity_capability"] = _cash_capability(
-        "cash_quantity_execution.v1"
-    )
-    assert list(validator.iter_errors(v1)) == []
-
-    v1_with_timing = copy.deepcopy(v1)
-    v1_with_timing["simulation"]["cash_quantity_capability"]["execution_timing"] = {
-        "mode": "strict_next_execution_open_quote"
-    }
-    assert list(validator.iter_errors(v1_with_timing))
-
-    v2 = copy.deepcopy(base)
-    v2["simulation"]["cash_quantity_capability"] = _cash_capability(
-        "cash_quantity_execution.v2"
-    )
-    assert list(validator.iter_errors(v2)) == []
-
-    for invalid_timing in (
-        None,
-        {},
-        {"mode": "other"},
-        {"mode": "strict_next_execution_open_quote", "fallback": "open"},
-    ):
-        invalid = copy.deepcopy(v2)
-        invalid["simulation"]["cash_quantity_capability"][
-            "execution_timing"
-        ] = invalid_timing
-        assert list(validator.iter_errors(invalid)), invalid_timing
-
-    missing_timing = copy.deepcopy(v2)
-    del missing_timing["simulation"]["cash_quantity_capability"]["execution_timing"]
-    assert list(validator.iter_errors(missing_timing))
-
-
 def test_bundle_schema_accepts_optional_quote_table_with_rust_role_and_ordered_fields() -> None:
     validator = _validator("market-data-bundle-v3.schema.json")
     manifest = _load(RUNTIME / "examples" / "market-data-bundle-v3.example.json")
@@ -264,7 +225,31 @@ def test_bundle_schema_accepts_optional_quote_table_with_rust_role_and_ordered_f
     assert list(validator.iter_errors(empty_quote))
 
 
-def test_atomic_handoff_schema_accepts_optional_non_null_quote_descriptor() -> None:
+def test_engine_request_rejects_retired_cash_versions_and_requires_closed_v3_timing() -> None:
+    validator = _validator("engine-request-v2.schema.json")
+    request = _engine_request()
+    capability = _cash_capability("cash_quantity_execution.v3")
+    capability["execution_timing"] = {"mode": "next_bar_open_proxy"}
+    request["simulation"]["cash_quantity_capability"] = capability
+    assert not list(validator.iter_errors(request))
+
+    for version in ("cash_quantity_execution.v1", "cash_quantity_execution.v2"):
+        obsolete = copy.deepcopy(request)
+        obsolete["simulation"]["cash_quantity_capability"] = _cash_capability(version)
+        errors = list(validator.iter_errors(obsolete))
+        assert any("schema_version" in error.absolute_path for error in errors)
+
+    for timing in (None, {}, {"mode": "other"}, {"mode": "next_bar_open_proxy", "fallback": "open"}):
+        invalid = copy.deepcopy(request)
+        invalid["simulation"]["cash_quantity_capability"]["execution_timing"] = timing
+        assert list(validator.iter_errors(invalid)), timing
+
+    no_timing = copy.deepcopy(request)
+    del no_timing["simulation"]["cash_quantity_capability"]["execution_timing"]
+    assert list(validator.iter_errors(no_timing))
+
+
+def test_atomic_handoff_schema_accepts_optional_non_null_quote_descriptor_current() -> None:
     schema = _load(
         RUNTIME / "market-data-loader-v3-reference-handoff-v1.schema.json"
     )
@@ -284,7 +269,7 @@ def test_atomic_handoff_schema_accepts_optional_non_null_quote_descriptor() -> N
         "schema_version": "market_data_loader_v3_atomic_ingress_seal_request.v1",
         "execution_artifact": handoff["happy_path"]["execution_artifact"],
         "reference_artifacts": [],
-        "aggregate_metadata": handoff["happy_path"]["aggregate_metadata"],
+        "aggregate_metadata": {**handoff["happy_path"]["aggregate_metadata"], "max_rows": 65_536},
     }
     assert list(validator.iter_errors(payload)) == []
 

@@ -61,7 +61,7 @@ def test_wfa_builder_preserves_saved_search_and_primary_artifact(tmp_path, monke
     service.registry.write_registry_entry({'run_id':run, 'module':VALIDATION_WORKFLOW_CANONICAL, 'status':'completed'})
     publish_test_result_package(service.registry, run, artifacts + [{'artifact_type':'audit_sidecar','path':str(sidecar)}], workflow=VALIDATION_WORKFLOW_CANONICAL)
     payload=json.loads(service.payloads.ensure_wfa_dashboard_payload(run).read_text(encoding='utf8'))
-    assert payload['projection_revision'] == 'saved_window_verdict.v3'
+    assert payload['projection_revision'] == 'saved_window_verdict.v4'
     assert payload['batch_metadata']['candidate_count'] == 2
     assert payload['batch_metadata']['search_candidate_count'] == 20
     assert payload['batch_metadata']['selected_parameter_set_count'] == 2

@@ -89,6 +89,9 @@ class AppBatchScheduler:
 
                 composition = read_composition_job(resolved_config_path)
                 metadata = {"display_label": composition["name"], "badges": []}
+            elif job_module == "wfa":
+                # Admission owns the one read of the WFA wrapper and strategy.
+                metadata = {"display_label": resolved_config_path.name}
             else:
                 metadata = load_app_config_metadata(str(resolved_config_path), job_module)
             weight = self._job_weight(job_module, resolved_config_path)
@@ -561,6 +564,8 @@ class AppBatchScheduler:
                     self._record_stage_duration(live_job, now)
                     live_job["status"] = status
                     live_job["stage"] = registry_entry.get("status", status)
+                    if module == "wfa" and registry_entry.get("display_label"):
+                        live_job["display_label"] = registry_entry["display_label"]
                     terminal_message = self._terminal_status_message(status, failure)
                     live_job["stage_message"] = terminal_message
                     if status in {"failed", "partial"} and isinstance(
@@ -912,10 +917,24 @@ class AppBatchScheduler:
         if raw_path.suffix.lower() != ".json":
             raise ValueError(f"Batch config must be a .json file: {config_path}")
         self._reject_legacy_config_alias(raw_path.name)
-        resolved = raw_path.resolve()
-        repo_root = Path(getattr(self.runtime, "repo_root", Path.cwd())).resolve()
+        if module in {"wfa", "mixed"}:
+            from validation_workflow.strategy_source import REPO_ROOT, resolve_wfa_wrapper_path
+
+            repo_root = resolve_wfa_wrapper_path(getattr(self.runtime, "repo_root", REPO_ROOT))
+            resolved = resolve_wfa_wrapper_path(raw_path, repo_root=repo_root)
+        else:
+            resolved = raw_path.resolve()
+            repo_root = Path(getattr(self.runtime, "repo_root", Path.cwd())).resolve()
         if not resolved.exists():
             raise ValueError(f"Batch config file does not exist: {config_path}")
+        from app.runtime.builtin_configs import builtin_configs
+
+        product_root = Path(getattr(self.runtime, "product_root", repo_root)).resolve()
+        for builtin_module in ("autorunner", "wfa"):
+            if resolved == builtin_configs(product_root, builtin_module).get(resolved.name):
+                if module not in {builtin_module, "mixed"}:
+                    raise ValueError("Builtin CONFIG module differs from requested batch module")
+                return builtin_module, resolved
         try:
             resolved.relative_to(repo_root)
         except ValueError as exc:

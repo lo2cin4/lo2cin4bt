@@ -32,7 +32,7 @@ def test_initial_hold_strips_strategy_and_allows_zero_weights():
 
 def test_perpetual_initial_target_is_not_timer():
     from backtester.InitialHoldBenchmark_backtester import derive_hold_config
-    from backtester.PerpetualConfig_backtester import validate_fill
+    from backtester.EngineRequest_backtester import build_engine_request
 
     config = json.loads(
         Path(
@@ -47,7 +47,7 @@ def test_perpetual_initial_target_is_not_timer():
             execution_policy="first_eligible_open.v1",
         ),
     )
-    validate_fill(result["fill_model"])
+    build_engine_request(result)
     assert (
         result["fill_model"]["position_policy"]["on_entry_signal_while_holding"]
         == "ignore_new_signal"
@@ -62,10 +62,10 @@ def test_perpetual_initial_target_is_not_timer():
         )
     ]
     assert "target_net_exposure" not in result["risk"]
-    bad = copy.deepcopy(result["fill_model"])
-    bad["actions"][0]["weights"] = {"BTCUSDT": -1}
+    bad = copy.deepcopy(result)
+    bad["fill_model"]["actions"][0]["weights"] = {"BTCUSDT": -1}
     with pytest.raises(ValueError):
-        validate_fill(bad)
+        build_engine_request(bad)
 
 
 def test_same_session_close_exit_instructions_are_removed():
@@ -305,6 +305,7 @@ def test_cash_nonfinancial_opening_anchor_normalization_preserves_strict_nav():
 def test_prepare_initial_source_policies_are_authoritative(monkeypatch, policy_case):
     from backtester import InitialHoldBenchmark_backtester as initial
     from backtester import EngineRequest_backtester as engine
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
 
     root = Path("backtester/contracts/strategy/examples")
     def read(p):
@@ -334,10 +335,12 @@ def test_prepare_initial_source_policies_are_authoritative(monkeypatch, policy_c
         cap = config["simulation"]["cash_quantity_capability"]
         try:
             actual_build(config, **kwargs)
-        except ValueError as exc:
-            if policy_case == "invalid" and "instrument_policies contains unknown symbol" in str(exc):
-                raise ReachedBuild()
-            raise
+        except ExecutionCapabilityPreflightError as exc:
+            if policy_case != "invalid":
+                raise
+            assert exc.code == "unknown_instrument_policy"
+            assert exc.details["field_path"] == "simulation.cash_quantity_capability.instrument_policies"
+            raise ReachedBuild() from exc
         if policy_case == "invalid":
             pytest.fail("invalid source policy was accepted")
         if policy_case == "absent":
@@ -388,14 +391,14 @@ def test_benchmark_source_search_does_not_use_ui_latest_100(tmp_path):
     from app.runtime.registry import AppRegistry
     from backtester.InitialHoldBenchmark_backtester import resolve_source
 
-    registry = object.__new__(AppRegistry)
-    registry.app_paths = {"run_registry": tmp_path}
+    registry = AppRegistry(tmp_path)
+    registry_path = registry.app_paths["run_registry"]
     for i in range(101):
-        (tmp_path / f"new{i}.json").write_text(json.dumps({
+        (registry_path / f"new{i}.json").write_text(json.dumps({
             "run_id": f"new{i}", "status": "completed", "created_at": f"2026-11-12T{i:03d}",
             "provider": "unrelated", "symbols": ["OTHER"],
         }))
-    (tmp_path / "old.json").write_text(json.dumps({
+    (registry_path / "old.json").write_text(json.dumps({
         "run_id": "old", "status": "completed", "created_at": "2026-11-01T00:00:00",
     }))
     assert [x["run_id"] for x in registry.list_benchmark_source_runs(provider="yfinance", symbols={"SPY"})] == ["old"]
@@ -408,3 +411,42 @@ def test_benchmark_source_search_does_not_use_ui_latest_100(tmp_path):
     primary = {"data_requirements": {"provider_config": {"provider": "yfinance"}}}
     with pytest.raises(ValueError, match="no committed same-provider source for SPY"):
         resolve_source(registry, "current", primary, {"weights": {"SPY": 1}}, tmp_path / "manifest.json")
+
+
+def test_perpetual_calendar_profile_binds_explicit_short_consent():
+    from backtester.EngineRequest_backtester import build_engine_request
+    from backtester.InitialHoldBenchmark_backtester import derive_hold_config
+
+    example = Path("backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json")
+    config = json.loads(example.read_text(encoding="utf-8"))
+    symbol, = config["universe"]["symbols"]
+    hold = derive_hold_config(config, dict(kind="buy_and_hold", weights={symbol: 1}, execution_policy="first_eligible_open.v1"))
+    hold["allocation"]["weights"] = {symbol: -0.5}
+    hold["fill_model"]["actions"][0]["weights"] = {symbol: -0.5}
+    hold["risk"].update(allow_short=True, long_short="long_short")
+    request = build_engine_request(hold)
+    assert request["strategy"]["profile_contract"]["allow_short"] is True
+    hold["risk"].update(allow_short=False, long_short="long_only")
+    with pytest.raises(ValueError, match="allow_short"):
+        build_engine_request(hold)
+
+def test_cash_first_eligible_open_benchmark_keeps_economics_and_uses_no_signal():
+    from backtester.InitialHoldBenchmark_backtester import derive_hold_config
+
+    source = Path(
+        "backtester/contracts/strategy/examples/strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json"
+    )
+    config = json.loads(source.read_text(encoding="utf-8-sig"))
+    config["risk"]["requires_previous_source_session_proof"] = True
+    decl = {"kind": "buy_and_hold", "weights": {"QQQ": 1}, "execution_policy": "first_eligible_open.v1"}
+    derived = derive_hold_config(config, decl, initial_offset=1)
+    assert derived["fill_model"]["actions"] == [
+        {"signal": "rebalance", "action": "set_target_weights", "offset_bars": 1, "price": "open"}
+    ]
+    assert derived["simulation"]["cash_quantity_capability"]["raw_price_source"]["execution_price_field"] == "close"
+    assert "requires_previous_source_session_proof" not in derived["risk"]
+    assert derived["simulation"]["cash_quantity_capability"]["fee_model"] == config["simulation"]["cash_quantity_capability"]["fee_model"]
+    assert derived["simulation"]["cash_quantity_capability"]["slippage_model"] == config["simulation"]["cash_quantity_capability"]["slippage_model"]
+    assert derived["signals"] == {} and derived["computed_fields"] == []
+    with pytest.raises(ValueError):
+        derive_hold_config(config, dict(decl, weights={"QQQ": 1, "TLT": -0.5, "GLD": 0.5}))

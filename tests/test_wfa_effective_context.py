@@ -180,3 +180,33 @@ def test_one_fold_adapter_does_not_silently_union_different_folds() -> None:
         validate_wfa_fold_effective_contexts(
             candidates, fold_id="fold-1", expected_requests=_requests(candidates)
         )
+
+
+
+def test_independent_native_plans_require_the_same_roles_and_scoring_bounds() -> None:
+    candidates = [_candidate(1), _candidate(2)]
+    for index, candidate in enumerate(candidates):
+        context = candidate["effective_scoring_context.v1"]
+        context.update(dict.fromkeys((
+            "batch_plan_hash", "common_effective_score_start", "common_effective_score_end",
+            "candidate_proposed_score_start", "candidate_proposed_score_end",
+        )))
+        context["planner_identity_hash"] = str(index + 3) * 64
+        context["roles_identity_hash"] = str(index + 5) * 64
+        candidate["projection_admission"] = {
+            **context, "proposed_projection_start": context["effective_score_start"],
+            "proposed_projection_end": context["effective_score_end"],
+        }
+    options = dict(fold_id="cash-fold", expected_requests=_requests(candidates), require_batch_plan=False)
+    with pytest.raises(WFAEffectiveContextValidationError, match="common effective"):
+        validate_wfa_fold_effective_contexts(candidates, **options)
+    result = validate_wfa_fold_effective_contexts(candidates, independently_planned=True, **options)
+    assert result.common_score_grid == ("2024-03-11", "2024-07-05")
+    assert result.observation_status == "verified"
+    candidates[1]["effective_scoring_context.v1"]["roles_identity_hash"] = "8" * 64
+    with pytest.raises(WFAEffectiveContextValidationError, match="projection proof"):
+        validate_wfa_fold_effective_contexts(candidates, independently_planned=True, **options)
+    candidates[1]["projection_admission"]["roles_identity_hash"] = "8" * 64
+    candidates[1]["execution_identity"]["stream_graph_hash"] = "9" * 64
+    with pytest.raises(WFAEffectiveContextValidationError, match="common effective"):
+        validate_wfa_fold_effective_contexts(candidates, independently_planned=True, **options)

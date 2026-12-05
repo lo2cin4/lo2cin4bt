@@ -502,7 +502,7 @@ def test_legacy_candidate_without_cash_summary_has_no_weight_fallback(
     assert exc.value.code == "detail_unavailable"
 
 
-def test_public_valuation_route_uses_committed_reader_and_returns_exact_page(
+def test_public_valuation_route_uses_committed_reader_and_returns_exact_page_current(
     tmp_path: Path,
 ) -> None:
     registry = AppRegistry(tmp_path)
@@ -511,6 +511,9 @@ def test_public_valuation_route_uses_committed_reader_and_returns_exact_page(
 
     api_service = AppAPIService.__new__(AppAPIService)
     api_service.registry = registry
+    api_service.product_root = tmp_path
+    api_service.perpetual_detail_contract = type("UnavailablePerpetual", (), {"SECTIONS": frozenset()})()
+    api_service._cash_policy_detail_metadata = lambda *_: {}
     api_service.cash_valuation_detail_contract = _service(registry.result_packages)
     with patch("app.api.app.AppAPIService", return_value=api_service):
         client = TestClient(create_app(tmp_path))
@@ -527,7 +530,7 @@ def test_public_valuation_route_uses_committed_reader_and_returns_exact_page(
     assert payload["pagination"]["next_cursor"]
 
 
-def test_service_dispatches_valuation_section_without_changing_other_sections(
+def test_service_dispatches_valuation_section_without_changing_other_sections_current(
     tmp_path: Path,
 ) -> None:
     class _FakeValuation:
@@ -550,6 +553,7 @@ def test_service_dispatches_valuation_section_without_changing_other_sections(
 
     service = AppAPIService.__new__(AppAPIService)
     service.cash_valuation_detail_contract = _FakeValuation()
+    service._cash_policy_detail_metadata = lambda *_: {}
     payload = service.backtest_detail_section(
         RUN_ID,
         CANDIDATE_ID,

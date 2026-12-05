@@ -85,7 +85,7 @@ def test_cash_wfa_canonical_writer_uses_each_validated_request(tmp_path):
         artifacts: dict = None
 
     root = Path(__file__).resolve().parents[1]
-    base = primary_config(json.loads((root / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8")))
+    base = primary_config(json.loads((root / "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8")))
     search = {"target": "allocation", "candidates": [
         {"id": "baseline", "weights": {"VTI": .3, "AVUV": .1, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
         {"id": "equal", "weights": {"VTI": .2, "AVUV": .2, "VXUS": .2, "SGOL": .2, "DBMF": .2}}]}
@@ -1081,6 +1081,7 @@ def test_wfa_window_keeps_original_sealed_v3_bundle_and_window_for_rust(
     )
     runner = object.__new__(UnifiedPortfolioWFARunner)
     runner.market_data_bundle = sealed_v3
+    runner.artifact_output_dir = None
     candidate_id = canonical_candidate_id(
         "wfa_v3_contract_probe",
         "walk_forward_analysis",
@@ -1154,8 +1155,10 @@ def test_app_bundle_protocol_reads_v3_seal_hash_and_all_nested_table_paths(
         "tables/session_windows_xkrx.parquet",
         "tables/session_windows_xnys.parquet",
     }
-    autorunner_source = inspect.getsource(AppRuntimeService.run_autorunner_config)
-    wfa_source = inspect.getsource(AppRuntimeService.run_wfa_config)
+    autorunner_worker = inspect.getsource(AppRuntimeService._execute_registered_autorunner)
+    assert "self._finalize_autorunner_outputs(" in autorunner_worker
+    autorunner_source = inspect.getsource(AppRuntimeService._finalize_autorunner_outputs)
+    wfa_source = inspect.getsource(AppRuntimeService._execute_registered_wfa)
     for source in (autorunner_source, wfa_source):
         assert "market_data_bundle.content_hash" in source
         assert "market_data_bundle.artifact_paths()" in source
@@ -1306,7 +1309,7 @@ def test_selected_perpetual_child_saves_actual_strategy_config(tmp_path):
             },
         }
         with pytest.raises(RuntimeError, match="native publication sentinel"):
-            runtime._publish_wfa_native_children(
+            runtime._stage_wfa_native_children(
                 parent,
                 {
                     "selected_optimum": pd.DataFrame(),
@@ -1411,7 +1414,7 @@ def test_cash_wfa_publication_keeps_native_identity_and_rejects_mismatch(monkeyp
     monkeypatch.setattr(runtime,"_build_artifact_manifest",lambda *_:{"artifacts":[]},raising=False)
     monkeypatch.setattr(runtime,"_write_backtest_chart_payloads",lambda *a: events.append(("chart",a[0])) or [],raising=False)
     monkeypatch.setattr(runtime,"_completion_backtest_detail_artifacts",lambda *a: events.append(("detail",a[0])) or [],raising=False)
-    monkeypatch.setattr(runtime,"_publish_result_package",lambda **kw:events.append(("package",kw["run_id"])),raising=False)
+    monkeypatch.setattr(runtime,"_publish_result_package",lambda **kw:events.append(("stage_package",kw["run_id"],kw["stage_only"])),raising=False)
     monkeypatch.setattr(runtime,"_now_iso",lambda:"now",raising=False)
     request={"request_id":"request","request_hash":"hash","strategy":{"strategy_id":"cash:walk_forward_analysis:base"},"workflow":{"workflow_id":"walk_forward_analysis","run_scope":"validation_test_window","window":{"start":"a","end":"b"},"combo_guard":{"domain_count":1}}}
     native=SimpleNamespace(strategy_id=request["strategy"]["strategy_id"],request_id="request",request_hash="hash",source_bundle_id="bundle",source_content_hash="seal",realized_pnl_atoms=None)
@@ -1419,10 +1422,11 @@ def test_cash_wfa_publication_keeps_native_identity_and_rejects_mismatch(monkeyp
     record["replay_inputs"]={"request_collection_path":str(tmp_path/"requests.json"),"native_sha256":"native","source_bundle_id":"bundle","source_content_hash":"seal"}
     ref={"schema_version":"wfa_parent_source.v1","parent_run_id":"parent","manifest_relative_path":"manifest.json","bundle_id":"bundle","content_hash":"seal"}
     runtime._publish_cash_wfa_child("parent",owner,[record],{"tradable_benchmark":{"kind":"buy_and_hold"}},ref)
-    assert ("canonical","child") in events and ("package","child") in events and ("snapshot","wfa_source_context.json") in events
+    assert ("canonical","child") in events and ("stage_package","child",True) in events and ("snapshot","wfa_source_context.json") in events
     assert ("snapshot", "cash_matrix_validation.json") in events
-    assert events.index(("chart","child")) < events.index(("package","child"))
-    assert events.index(("detail","child")) < events.index(("package","child"))
+    assert ("registry", "child") not in events
+    assert events.index(("chart","child")) < events.index(("stage_package","child",True))
+    assert events.index(("detail","child")) < events.index(("stage_package","child",True))
     request["workflow"].update(workflow_id="rolling_validation", parameter_domains={}, resolved_parameters={},
         combo_guard={"domain_count":0,"selected_count":0,"estimated_total_combos":0})
     fixed_context={"normalized_strategy_run":{"platform":{"workflow_id":"single_backtest"},"parameter_domains":{}}}
@@ -1482,7 +1486,7 @@ def test_perpetual_wfa_two_objectives_publish_once_and_reject_collision(monkeypa
     monkeypatch.setattr(orchestration, "strategy_run_from_engine_request", lambda _: {"metadata": {}})
     monkeypatch.setattr(perpetual, "matrix_row", lambda *_: {})
     monkeypatch.setattr(MarketDataBundleV3, "open", lambda _: SimpleNamespace(bundle_id="bundle", content_hash="seal"))
-    monkeypatch.setattr(saved, "prepare_saved_benchmark", lambda *a: events.append(("prepare", a[1])) or {})
+    monkeypatch.setattr(saved, "prepare_saved_benchmark", lambda *a, **_kw: events.append(("prepare", a[1])) or {})
     monkeypatch.setattr(saved, "produce_prepared", lambda *a: events.append(("baseline", "child")) or {})
     def check_index(run_id, payload):
         assert payload["replay_inputs"]["request_collection_path"] == str(tmp_path / "resolved_engine_requests.json")
@@ -1490,7 +1494,14 @@ def test_perpetual_wfa_two_objectives_publish_once_and_reject_collision(monkeypa
     monkeypatch.setattr(runtime, "_write_portfolio_matrix_summary", lambda *a: None, raising=False)
     monkeypatch.setattr(runtime, "_collect_directory_artifacts", lambda *_: [], raising=False)
     monkeypatch.setattr(runtime, "_build_artifact_manifest", lambda *_: {}, raising=False)
-    monkeypatch.setattr(runtime, "_publish_result_package", lambda **kw: events.append(("package", kw["run_id"])), raising=False)
+    def stage_package(**kwargs):
+        assert kwargs["stage_only"] is True
+        return {"run_id": kwargs["run_id"]}
+
+    runtime.registry.result_packages = SimpleNamespace(
+        commit_prepared=lambda *, run_id, prepared: events.append(("package", run_id)),
+    )
+    monkeypatch.setattr(runtime, "_publish_result_package", stage_package, raising=False)
     monkeypatch.setattr(runtime, "_now_iso", lambda: "now", raising=False)
     (tmp_path / "manifest.json").write_text("{}")
     (tmp_path / "canonical_result_bundle.json").write_text('{"run_id":"batch"}')
@@ -1503,7 +1514,12 @@ def test_perpetual_wfa_two_objectives_publish_once_and_reject_collision(monkeypa
     items = [{"window_id":1,"objective":x,"oos_result":result} for x in ("a", "b")]
     metadata = {"source_context":{"normalized_strategy_run":{},"tradable_benchmark":{"kind":"buy_and_hold"}},
         "market_data_bundle_manifest":str(tmp_path / "manifest.json"),"market_data_bundle_id":"bundle","market_data_bundle_hash":"seal"}
-    runtime._publish_wfa_native_children("parent", {"selected_optimum":rows,"window_backtests":items,"metadata":metadata})
+    result_packet = {"selected_optimum": rows, "window_backtests": items, "metadata": metadata}
+    runtime._link_wfa_perpetual_windows(result_packet)
+    staged, benchmarks = runtime._stage_wfa_native_children("parent", result_packet)
+    assert len(staged) == 1
+    assert not any(kind in {"package", "registry", "baseline"} for kind, _ in events)
+    runtime._commit_wfa_native_children(staged, benchmarks)
     assert events.count(("package","child")) == events.count(("baseline","child")) == 1
     assert list(rows.linked_backtest_run_id) == ["child", "child"]
     assert list(rows.linked_backtest_id) == ["candidate", "candidate"]
@@ -1512,4 +1528,4 @@ def test_perpetual_wfa_two_objectives_publish_once_and_reject_collision(monkeypa
     other.native_request = {**request, "request_hash":"different"}
     items[1]["oos_result"] = other
     with pytest.raises(ValueError, match="duplicate child identity"):
-        runtime._publish_wfa_native_children("parent", {"selected_optimum":rows,"window_backtests":items,"metadata":metadata})
+        runtime._stage_wfa_native_children("parent", {"selected_optimum":rows,"window_backtests":items,"metadata":metadata})

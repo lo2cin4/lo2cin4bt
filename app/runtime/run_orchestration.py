@@ -7,6 +7,8 @@ import re
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -35,7 +37,6 @@ from autorunner.StrategyPreparation_autorunner import preflight_loaded_strategy,
 from backtester.StrategyRunConfig_backtester import (
     is_strategy_run_schema_version,
     parameter_domain_values,
-    resolve_wfa_strategy_run_path,
 )
 from utils.path_resolver import (
     resolve_input_path,
@@ -48,6 +49,7 @@ from app.api.labels import (
 
 from .artifact_coordination import serialized_projection
 from .module_identity import VALIDATION_WORKFLOW_CANONICAL, module_matches
+from .result_package import PreparedResultPackage
 from runtime_contracts.candidate_detail_locator import (
     ALL_ASSET_LEDGER_TABLES,
     CandidateDetailLocatorError,
@@ -61,7 +63,6 @@ from runtime_contracts.windows_path_io import (
 )
 from .run_progress import ProgressTracker, build_progress_event, publish_progress
 from .runtime_support import (
-    INCLUDED_STRATEGY_EXAMPLE_FILENAMES,
     _autorunner_backtest_runner_cls,
     _autorunner_config_loader_cls,
     _autorunner_config_validator_cls,
@@ -121,6 +122,18 @@ def _same_resolved_registry_path(registry_value: Any, expected_path: Path) -> bo
         return False
 
 
+@dataclass(frozen=True)
+class _StagedWfaChild:
+    package: PreparedResultPackage
+    registry_entry: Dict[str, Any]
+
+
+class WfaFrozenConfigMismatch(ValueError):
+    """The WFA publication no longer matches its admitted settings."""
+
+    error_code = "wfa_frozen_config_mismatch"
+
+
 class _RunOrchestrationMixin:
     @staticmethod
     def _dict_or_empty(value: Any) -> Dict[str, Any]:
@@ -166,35 +179,6 @@ class _RunOrchestrationMixin:
         if len(seen) != len(by_id) or any(policy != policies[0] for policy in policies[1:]):
             raise ValueError("stock producer source policy ambiguous")
         return dict(policies[0])
-
-    def _ensure_included_example_configs(self) -> None:
-        examples_dir = (
-            self.repo_root / "backtester" / "contracts" / "strategy" / "examples"
-        )
-        if not examples_dir.exists():
-            return
-
-        copy_plan = [
-            (
-                [
-                    examples_dir / name
-                    for name in sorted(INCLUDED_STRATEGY_EXAMPLE_FILENAMES)
-                ],
-                self.workspace["runs"],
-            ),
-            (sorted(examples_dir.glob("wfa-run-*.json")), self.workspace["wfa"]),
-        ]
-        for source_paths, target_dir in copy_plan:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            for source_path in source_paths:
-                if not source_path.is_file():
-                    raise FileNotFoundError(
-                        f"included example config is missing: {source_path}"
-                    )
-                target_path = target_dir / source_path.name
-                if target_path.exists():
-                    continue
-                shutil.copy2(source_path, target_path)
 
     def _reuse_sealed_market_data_bundle(
         self,
@@ -466,9 +450,6 @@ class _RunOrchestrationMixin:
         from validation_workflow.ConfigLoader_validation_workflow import (
             ConfigLoader as WFAConfigLoader,
         )
-        from validation_workflow.ConfigValidator_validation_workflow import (
-            ConfigValidator as WFAConfigValidator,
-        )
         from validation_workflow.ResultsExporter_validation_workflow import (
             ResultsExporter,
         )
@@ -476,7 +457,7 @@ class _RunOrchestrationMixin:
             WalkForwardEngine,
         )
 
-        return WFAConfigLoader, WFAConfigValidator, ResultsExporter, WalkForwardEngine
+        return WFAConfigLoader, ResultsExporter, WalkForwardEngine
 
     def _preflight_source_continuation(
         self,
@@ -586,6 +567,31 @@ class _RunOrchestrationMixin:
             },
         }
 
+    def _run_registered_workflow(self, registry_payload, stage_status, execute):
+        run_id = registry_payload["run_id"]
+        try:
+            self.registry.write_registry_entry(registry_payload)
+            self.registry.write_stage_status(run_id, stage_status)
+            return execute()
+        except Exception as exc:
+            self.logger.exception("Unhandled workflow error for run %s", run_id)
+            recorded = self.registry.load_registry_entry(run_id) or {}
+            if recorded.get("completed_at") and recorded.get("status") in {
+                "completed", "failed", "partial", "cancelled",
+            }:
+                return {
+                    "run_id": run_id,
+                    "status": recorded["status"],
+                    **({"failure": recorded["failure"]} if "failure" in recorded else {}),
+                }
+            return self._fail_run(
+                run_id=run_id,
+                registry_payload=registry_payload,
+                stage_status=stage_status,
+                stage_name=stage_status.get("current_stage") or "config_validation",
+                message=str(exc) or type(exc).__name__,
+            )
+
     def run_autorunner_config(
         self,
         config_path: str,
@@ -601,7 +607,6 @@ class _RunOrchestrationMixin:
         run_id = self._new_run_id()
         run_paths = self.registry.build_run_paths(run_id)
         config_file = Path(config_path).resolve()
-        config_meta = self._load_app_config_metadata(config_file)
         stage_status = self._new_stage_status(run_id, "autorunner")
         registry_payload = self._base_registry(
             run_id=run_id,
@@ -616,15 +621,25 @@ class _RunOrchestrationMixin:
             run_paths["data_lineage_manifest"]
         )
         registry_payload["config_filename"] = config_file.name
-        registry_payload["display_label"] = (
-            config_meta.get("display_label") or config_file.name
-        )
-        registry_payload["run_type"] = config_meta.get("run_type")
-        registry_payload["is_default"] = config_meta.get("is_default") is True
+        registry_payload["display_label"] = config_file.name
         registry_payload["current_stage"] = stage_status["current_stage"]
         registry_payload["current_stage_message"] = None
-        self.registry.write_registry_entry(registry_payload)
-        self.registry.write_stage_status(run_id, stage_status)
+        return self._run_registered_workflow(
+            registry_payload, stage_status,
+            lambda: self._execute_registered_autorunner(
+                run_id, run_paths, config_file, continued,
+                stage_status, registry_payload, emit,
+            ),
+        )
+
+    def _execute_registered_autorunner(
+        self, run_id, run_paths, config_file, continued,
+        stage_status, registry_payload, emit,
+    ) -> Dict[str, Any]:
+        config_meta = self._load_app_config_metadata(config_file)
+        registry_payload["display_label"] = config_meta.get("display_label") or config_file.name
+        registry_payload["run_type"] = config_meta.get("run_type")
+        registry_payload["is_default"] = config_meta.get("is_default") is True
 
         def sync_live_state(stage_message: Optional[str] = None) -> None:
             registry_payload["status"] = stage_status.get(
@@ -761,6 +776,9 @@ class _RunOrchestrationMixin:
         loader = _autorunner_config_loader_cls()()
         config_data = loader.load_config(str(config_file))
         if config_data is None:
+            cause = getattr(loader, "last_error", None)
+            if cause is not None:
+                raise RuntimeError(f"Unable to compile {config_file.name}: {cause}") from cause
             raise RuntimeError(f"Unable to load autorunner config: {config_file}")
         is_strategy_run = self._is_strategy_run_config(raw_config)
         if not is_strategy_run:
@@ -2594,7 +2612,8 @@ class _RunOrchestrationMixin:
 
             from backtester.SavedBenchmark_backtester import produce_config_benchmarks
 
-            produce_config_benchmarks(self.registry, run_id, raw_config)
+            produce_config_benchmarks(self.registry, run_id, raw_config,
+                                      acquire_source=self._acquire_benchmark_execution_source)
             emit("app_export", "Finalizing app registry")
             self._mark_stage(
                 stage_status,
@@ -2695,18 +2714,6 @@ class _RunOrchestrationMixin:
         if not isinstance(payload, dict):
             raise ValueError(f"Config {config_file} must contain a JSON object")
         return payload
-
-    def _workflow_strategy_run_path(
-        self,
-        raw_config: Dict[str, Any],
-        *,
-        config_file: Path,
-    ) -> str:
-        return resolve_wfa_strategy_run_path(
-            raw_config,
-            source_path=config_file,
-            repo_root=self.repo_root,
-        )
 
     @staticmethod
     def _is_strategy_run_config(config: Dict[str, Any]) -> bool:
@@ -3249,16 +3256,11 @@ class _RunOrchestrationMixin:
         config_path: str,
         emit: Callable[[str, str], None],
     ) -> Dict[str, Any]:
-        (
-            WFAConfigLoader,
-            WFAConfigValidator,
-            ResultsExporter,
-            WalkForwardEngine,
-        ) = self._wfa_dependencies()
+        from validation_workflow.strategy_source import resolve_wfa_wrapper_path
+
+        config_file = resolve_wfa_wrapper_path(config_path, repo_root=self.repo_root)
         run_id = self._new_run_id()
         run_paths = self.registry.build_run_paths(run_id)
-        config_file = Path(config_path).resolve()
-        config_meta = self._load_app_config_metadata(config_file)
         stage_status = self._new_stage_status(run_id, VALIDATION_WORKFLOW_CANONICAL)
         registry_payload = self._base_registry(
             run_id=run_id,
@@ -3273,29 +3275,25 @@ class _RunOrchestrationMixin:
         registry_payload["data_lineage_manifest_path"] = str(
             run_paths["data_lineage_manifest"]
         )
-        self.registry.write_registry_entry(registry_payload)
-        self.registry.write_stage_status(run_id, stage_status)
+        return self._run_registered_workflow(
+            registry_payload, stage_status,
+            lambda: self._execute_registered_wfa(
+                run_id, run_paths, config_file,
+                stage_status, registry_payload, emit,
+            ),
+        )
 
+    def _execute_registered_wfa(
+        self, run_id, run_paths, config_file,
+        stage_status, registry_payload, emit,
+    ) -> Dict[str, Any]:
+        WFAConfigLoader, ResultsExporter, WalkForwardEngine = self._wfa_dependencies()
         emit("config_validation", f"Validating {config_file.name}")
         try:
-            validator = WFAConfigValidator()
-            if not validator.validate_config(str(config_file)):
-                validation_errors = validator.get_validation_errors(str(config_file))
-                message = (
-                    f"Validation failed for {config_file.name}: "
-                    + "; ".join(validation_errors)
-                    if validation_errors
-                    else f"Validation failed for {config_file.name}"
-                )
-                return self._fail_run(
-                    run_id=run_id, registry_payload=registry_payload,
-                    stage_status=stage_status, stage_name="config_validation", message=message,
-                )
-            loader = WFAConfigLoader()
-            config_data = loader.load_config(str(config_file))
-            if config_data is None:
-                reason = getattr(loader, "last_error", None) or "unknown loader failure"
-                raise ValueError(f"Unable to load WFA config {config_file.name}: {reason}")
+            loader = WFAConfigLoader(repo_root=self.repo_root)
+            config_data = loader.load_required(str(config_file))
+            raw_config = config_data.frozen.wrapper.raw()
+            config_meta = self._app_config_metadata(raw_config, config_file)
         except Exception as exc:
             return self._fail_run(
                 run_id=run_id, registry_payload=registry_payload,
@@ -3427,7 +3425,7 @@ class _RunOrchestrationMixin:
                 },
             )
             if self._is_unified_wfa_payload(results):
-                self._publish_wfa_native_children(run_id, results)
+                self._link_wfa_perpetual_windows(results)
                 self._export_unified_wfa_payload(results, managed_root, run_id=run_id)
             else:
                 exporter = ResultsExporter(
@@ -3464,10 +3462,9 @@ class _RunOrchestrationMixin:
             self.registry.write_snapshot_file(
                 run_id, "dataloader_health.json", dataloader_health
             )
-            raw_config = self._load_json_config(config_file)
             lineage_raw_config = self._lineage_raw_config_with_embedded_strategy_run(
-                raw_config,
-                config_file,
+                config_data.frozen.wrapper.normalized(),
+                config_data.frozen.strategy.normalized(),
             )
             data_lineage_manifest = self._write_data_lineage_manifest(
                 run_id=run_id,
@@ -3480,7 +3477,9 @@ class _RunOrchestrationMixin:
                 wfa_engine=engine,
                 dataloader_health=dataloader_health,
             )
-            lineage_path = self.registry.build_run_paths(run_id)["data_lineage_manifest"]
+            self._verify_frozen_wfa_publication(run_id, config_data, data_lineage_manifest)
+            data_lineage_manifest = self._finalize_data_lineage_manifest_links(run_id, data_lineage_manifest)
+            lineage_path = run_paths["data_lineage_manifest"]
             artifacts.append(lineage_path)
             artifacts.extend(
                 [
@@ -3494,6 +3493,7 @@ class _RunOrchestrationMixin:
                 artifacts,
                 results,
                 data_lineage_manifest,
+                config_data=config_data,
             )
 
             emit("app_export", "Finalizing app registry")
@@ -3546,11 +3546,49 @@ class _RunOrchestrationMixin:
             self.registry.write_registry_entry(registry_payload)
             return {"run_id": run_id, "status": "completed"}
         except Exception as exc:
+            message = f"WFA publication failed: {exc}"
+            failure = None
+            if isinstance(exc, WfaFrozenConfigMismatch):
+                failure = {
+                    "schema_version": "run_failure.v1",
+                    "error_code": exc.error_code,
+                    "stage": "app_export",
+                    "message": message,
+                }
             return self._fail_run(
                 run_id=run_id, registry_payload=registry_payload,
                 stage_status=stage_status, stage_name="app_export",
-                message=f"WFA publication failed: {exc}",
+                message=message, failure=failure,
             )
+
+    def _acquire_benchmark_execution_source(self, config, declaration, primary):
+        from backtester.InitialHoldBenchmark_backtester import author_missing_benchmark_source
+        from backtester.SavedBenchmark_backtester import identity_hash
+        from dataloader.connectors.yfinance_connector import verify_benchmark_stock_identity
+
+        timezone = config["data"]["bar_time"]["session_model"]["timezone"]
+        def verify(provider, symbol, currency):
+            if provider != "yfinance":
+                raise ValueError("initial benchmark: provider instrument verification unavailable")
+            verify_benchmark_stock_identity(symbol, currency, timezone)
+
+        source = author_missing_benchmark_source(config, declaration, primary, verify)
+        folder = self.registry.app_paths["root"] / "benchmark_source_configs"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{identity_hash(source)}.json"
+        content = json.dumps(source, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        try:
+            with path.open("xb") as stream:
+                stream.write(content)
+        except FileExistsError:
+            if path.read_bytes() != content:
+                raise ValueError("initial benchmark: source configuration identity mismatch") from None
+        result = self.run_autorunner_config(str(path), lambda stage, message: self.logger.info(
+            "Benchmark execution source %s: %s", stage, message,
+        ))
+        if result.get("status") != "completed":
+            raise ValueError(f"initial benchmark: source run failed: {result.get('failure')}")
+        return result["run_id"]
 
     def _wfa_oos_artifact_owner(self, parent_run_id, request):
         from utils.filename_utils import artifact_run_id_from_canonical_id
@@ -3576,6 +3614,7 @@ class _RunOrchestrationMixin:
         }
 
     def _publish_cash_wfa_child(self, parent_run_id, owner, records, source_context, source_ref):
+        """Prepare cash publication using the contract-bound writer entry point."""
         import copy
         from backtester.BacktestResult_backtester import CashLedgerOnlyResult, CashValuationResult
         from backtester.EngineRequest_backtester import validate_engine_request
@@ -3717,18 +3756,25 @@ class _RunOrchestrationMixin:
         )
         mark_phase("child_detail")
         manifest["artifacts"].extend([*chart_artifacts, *detail_artifacts])
-        self._publish_result_package(run_id=child_id, workflow=first["workflow"]["workflow_id"], artifacts=artifacts, backtest_results=payload, artifact_manifest=manifest)
-        self.registry.write_registry_entry({"run_id":child_id, "module":"backtester", "status":"completed", "parent_run_id":parent_run_id,
-            "completed_at":self._now_iso(), "result_type":"cash_spot"})
-        mark_phase("child_package")
+        package = self._publish_result_package(
+            run_id=child_id, workflow=first["workflow"]["workflow_id"], artifacts=artifacts,
+            backtest_results=payload, artifact_manifest=manifest, stage_only=True,
+        )
+        mark_phase("child_package_stage")
+        return _StagedWfaChild(package, {
+            "run_id": child_id, "module": "backtester", "parent_run_id": parent_run_id,
+            "result_type": "cash_spot",
+        })
 
-    def _publish_wfa_native_children(self, parent_run_id, results):
+    def _stage_wfa_native_children(self, parent_run_id, results):
         from runtime_contracts.windows_path_io import read_text as read_native_text
         from backtester.PerpetualResult_backtester import matrix_row
         from runtime_contracts.windows_path_io import read_text
 
         source_context = results.get("metadata", {}).get("source_context") or {}
         metadata = results.get("metadata", {})
+        staged = []
+        benchmarks = []
         has_cash = bool(metadata.get("cash_train_batches")) or any(
             getattr(item.get("oos_result"), "account_model", None) == "cash_spot"
             for item in results.get("window_backtests", []) if isinstance(item, dict))
@@ -3750,7 +3796,9 @@ class _RunOrchestrationMixin:
             source_ref = {"schema_version":"wfa_parent_source.v1", "parent_run_id":parent_run_id,
                           "manifest_relative_path":relative.as_posix(), "bundle_id":bundle.bundle_id, "content_hash":bundle.content_hash}
         for batch in results.get("metadata", {}).get("cash_train_batches", []):
-            self._publish_cash_wfa_child(parent_run_id, batch.get("owner"), batch.get("children") or [], source_context, source_ref)
+            staged.append(self._publish_cash_wfa_child(
+                parent_run_id, batch.get("owner"), batch.get("children") or [], source_context, source_ref,
+            ))
         cash_oos_published = {}
         for item in results.get("window_backtests", []):
             result = item.get("oos_result") if isinstance(item, dict) else None
@@ -3764,25 +3812,17 @@ class _RunOrchestrationMixin:
                     continue
                 cash_oos_published[owner_id] = request_hash
                 child = result.cash_child
-                self._publish_cash_wfa_child(parent_run_id, getattr(result, "app_artifact_owner", None), [{
+                staged.append(self._publish_cash_wfa_child(parent_run_id, owner, [{
                     "request":result.native_request, "cash_ledger_result":child["cash_ledger_result"],
                     "cash_valuation_result":child["cash_valuation_result"], "cash_performance":child["cash_performance"],
                     "cash_native_validation":child["cash_native_validation"], "exported_files":child.get("exported_files", []),
                     "metrics_artifacts":child.get("metrics_artifacts", []), "replay_inputs":child.get("replay_inputs"),
-                    "cash_runtime_reason":child.get("_cash_runtime_reason"), "market_data_bundle_hash":child.get("_market_data_bundle_hash")}], source_context, source_ref)
+                    "cash_runtime_reason":child.get("_cash_runtime_reason"), "market_data_bundle_hash":child.get("_market_data_bundle_hash")}], source_context, source_ref))
                 declaration = source_context.get("tradable_benchmark")
                 if declaration is not None:
-                    from backtester.SavedBenchmark_backtester import prepare_saved_benchmark, produce_prepared
-                    timing = os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1"
-                    benchmark_started = time.perf_counter() if timing else 0.0
-                    plan = prepare_saved_benchmark(self.registry, owner_id, result.strategy_id, declaration)
-                    if timing:
-                        now = time.perf_counter()
-                        self.logger.info("WFA_TASK_TIMING phase=benchmark_prepare scope=validation_test_window candidates=1 seconds=%.6f", now - benchmark_started)
-                        benchmark_started = now
-                    child["benchmark_relation"] = produce_prepared(self.registry, plan)
-                    if timing:
-                        self.logger.info("WFA_TASK_TIMING phase=benchmark_produce scope=validation_test_window candidates=1 seconds=%.6f", time.perf_counter() - benchmark_started)
+                    benchmarks.append(partial(
+                        self._produce_wfa_child_benchmark, owner_id, result.strategy_id, declaration, child,
+                    ))
         for batch in results.get("metadata", {}).get("native_train_batches", []):
             owner = batch["owner"]
             child_id = owner["run_id"]
@@ -3842,25 +3882,21 @@ class _RunOrchestrationMixin:
             self._write_portfolio_matrix_summary(child_id, payload)
             artifacts = self._collect_directory_artifacts(Path(owner["managed_root"]))
             manifest = self._build_artifact_manifest(child_id, artifacts)
-            self._publish_result_package(
+            package = self._publish_result_package(
                 run_id=child_id,
                 workflow="walk_forward_analysis",
                 artifacts=artifacts,
                 backtest_results=payload,
                 artifact_manifest=manifest,
+                stage_only=True,
             )
-            self.registry.write_registry_entry(
-                {
-                    "run_id": child_id,
-                    "module": "backtester",
-                    "status": "completed",
-                    "parent_run_id": parent_run_id,
-                    "completed_at": self._now_iso(),
-                    "result_type": "usdt_perpetual",
-                    **self._replay_registry_metadata(replay),
-                }
-            )
-        rows = results.get("selected_optimum")
+            staged.append(_StagedWfaChild(package, {
+                "run_id": child_id,
+                "module": "backtester",
+                "parent_run_id": parent_run_id,
+                "result_type": "usdt_perpetual",
+                **self._replay_registry_metadata(replay),
+            }))
         perpetual_oos_published = {}
         for item in results.get("window_backtests", []):
             result = item.get("oos_result")
@@ -3946,43 +3982,97 @@ class _RunOrchestrationMixin:
                 self._write_portfolio_matrix_summary(child_id, payload)
                 artifacts = self._collect_directory_artifacts(self.registry.build_run_paths(child_id)["snapshot_dir"])
                 manifest = self._build_artifact_manifest(child_id, artifacts)
-                self._publish_result_package(
+                package = self._publish_result_package(
                     run_id=child_id,
                     workflow="backtester",
                     artifacts=artifacts,
                     backtest_results=payload,
                     artifact_manifest=manifest,
+                    stage_only=True,
                 )
-                self.registry.write_registry_entry(
-                    {
-                        "run_id": child_id,
-                        "module": "backtester",
-                        "status": "completed",
-                        "parent_run_id": parent_run_id,
-                        "completed_at": self._now_iso(),
-                        "result_type": "usdt_perpetual",
-                    }
-                )
+                staged.append(_StagedWfaChild(package, {
+                    "run_id": child_id,
+                    "module": "backtester",
+                    "parent_run_id": parent_run_id,
+                    "result_type": "usdt_perpetual",
+                }))
                 if source_ref is not None and source_context.get("tradable_benchmark") is not None:
-                    from backtester.SavedBenchmark_backtester import prepare_saved_benchmark, produce_prepared
-                    plan = prepare_saved_benchmark(self.registry, child_id, native["candidate_id"], source_context["tradable_benchmark"])
-                    result.benchmark_relation = produce_prepared(self.registry, plan)
+                    benchmarks.append(partial(
+                        self._produce_wfa_child_benchmark, child_id, native["candidate_id"],
+                        source_context["tradable_benchmark"], result,
+                    ))
+        return staged, benchmarks
+
+    def _publish_wfa_native_children(self, parent_run_id, results):
+        """Replay missing child packages for an already committed parent."""
+        self.registry.result_packages.load_committed(parent_run_id)
+        self._commit_wfa_native_children(*self._stage_wfa_native_children(parent_run_id, results))
+
+    def _commit_wfa_native_children(self, staged, benchmarks):
+        for child in staged:
+            self.registry.result_packages.commit_prepared(
+                run_id=child.registry_entry["run_id"], prepared=child.package,
+            )
+            self.registry.write_registry_entry({
+                **child.registry_entry, "status": "completed", "completed_at": self._now_iso(),
+            })
+        for produce_benchmark in benchmarks:
+            produce_benchmark()
+
+    def _produce_wfa_child_benchmark(self, run_id, candidate_id, declaration, target):
+        from backtester.SavedBenchmark_backtester import prepare_saved_benchmark, produce_prepared
+
+        timing = os.environ.get("LO2CIN4BT_WFA_TASK_TIMING") == "1"
+        start = time.perf_counter()
+        plan = prepare_saved_benchmark(
+            self.registry, run_id, candidate_id, declaration,
+            acquire_source=self._acquire_benchmark_execution_source,
+        )
+        prepared_at = time.perf_counter()
+        relation = produce_prepared(self.registry, plan)
+        if isinstance(target, dict):
+            target["benchmark_relation"] = relation
+        else:
+            target.benchmark_relation = relation
+        if timing:
+            self.logger.info("WFA_TASK_TIMING phase=benchmark_prepare scope=validation_test_window candidates=1 seconds=%.6f", prepared_at - start)
+            self.logger.info("WFA_TASK_TIMING phase=benchmark_produce scope=validation_test_window candidates=1 seconds=%.6f", time.perf_counter() - prepared_at)
+
+    @staticmethod
+    def _link_wfa_perpetual_windows(results):
+        rows = results.get("selected_optimum")
+        for item in results.get("window_backtests", []):
+            result = item.get("oos_result")
+            if getattr(result, "account_model", None) != "usdt_perpetual":
+                continue
+            child_id = result.app_artifact_owner["run_id"]
             mask = (rows["window_id"] == item["window_id"]) & (
                 rows["objective"] == item["objective"]
             )
             rows.loc[mask, "linked_backtest_run_id"] = child_id
             rows.loc[mask, "linked_backtest_id"] = result.native_result["candidate_id"]
 
+    def _verify_frozen_wfa_publication(self, run_id, config_data, expected_lineage):
+        """Verify the saved publication input without rebuilding or overwriting it."""
+        try:
+            self._verify_wfa_snapshot(run_id, config_data)
+            paths = self.registry.resolve_run_paths(run_id)
+            saved = self._load_json_config(paths["data_lineage_manifest"])
+            expected_config = self._lineage_config_refs(
+                run_id=run_id, raw_config=config_data.frozen.wrapper.normalized(),
+                dataloader_config=config_data.dataloader_config,
+            )
+            snapshot_ref = self._lineage_artifact_ref("run_snapshot", paths["snapshot_dir"] / "run_snapshot.json")
+            if (saved != expected_lineage or saved.get("config") != expected_config
+                    or snapshot_ref not in saved.get("linked_artifacts", [])):
+                raise ValueError("data_lineage_manifest.json: contents or configuration references differ")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            message = str(exc).removeprefix("wfa_frozen_config_mismatch: ")
+            raise WfaFrozenConfigMismatch(f"wfa_frozen_config_mismatch: {message}") from exc
+
     @serialized_projection("metrics")
     @serialized_projection("projection")
-    def _publish_wfa_projection(
-        self,
-        run_id,
-        artifacts,
-        results,
-        data_lineage_manifest,
-    ):
-        """Bind WFA projection assembly and publication to one generation."""
+    def _prepare_wfa_artifact_manifest(self, run_id, artifacts):
         artifact_manifest = self._build_artifact_manifest(run_id, artifacts)
         chart_artifacts = self._write_wfa_chart_payloads(
             run_id, [Path(io_path(path)) for path in artifacts]
@@ -3990,18 +4080,58 @@ class _RunOrchestrationMixin:
         if chart_artifacts:
             artifact_manifest["artifacts"].extend(chart_artifacts)
         self.registry.write_artifact_manifest(run_id, artifact_manifest)
-        data_lineage_manifest = self._finalize_data_lineage_manifest_links(
-            run_id,
-            data_lineage_manifest,
+        return artifact_manifest
+
+    def _publish_wfa_projection(
+        self, run_id, artifacts, results, data_lineage_manifest, *, config_data,
+    ):
+        if not self._is_unified_wfa_payload(results):
+            return self._publish_wfa_parent_only(
+                run_id, artifacts, results, data_lineage_manifest, config_data=config_data,
+            )
+
+        # Stage both levels before the gate. Each child owns independent locks.
+        manifest, parent = self._stage_wfa_parent(
+            run_id, artifacts, results, data_lineage_manifest, config_data=config_data,
         )
-        self._publish_result_package(
+        children, benchmarks = self._stage_wfa_native_children(run_id, results)
+        self._wfa_final_frozen_gate(run_id, config_data, data_lineage_manifest)
+        self._commit_wfa_native_children(children, benchmarks)
+        self.registry.result_packages.commit_prepared(run_id=run_id, prepared=parent)
+        return manifest, data_lineage_manifest
+
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
+    def _stage_wfa_parent(self, run_id, artifacts, results, data_lineage_manifest, *, config_data):
+        manifest = self._prepare_wfa_artifact_manifest(run_id, artifacts)
+        self._verify_frozen_wfa_publication(run_id, config_data, data_lineage_manifest)
+        package = self._publish_result_package(
             run_id=run_id,
             workflow="wfa",
             artifacts=artifacts,
             backtest_results=results if isinstance(results, dict) else {},
-            artifact_manifest=artifact_manifest,
+            artifact_manifest=manifest,
+            stage_only=True,
         )
-        return artifact_manifest, data_lineage_manifest
+        return manifest, package
+
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
+    def _wfa_final_frozen_gate(self, run_id, config_data, data_lineage_manifest):
+        self._verify_frozen_wfa_publication(run_id, config_data, data_lineage_manifest)
+
+    @serialized_projection("metrics")
+    @serialized_projection("projection")
+    def _publish_wfa_parent_only(
+        self, run_id, artifacts, results, data_lineage_manifest, *, config_data,
+    ):
+        """Keep the parent-only chart and package in the same generation."""
+        manifest, parent = self._stage_wfa_parent(
+            run_id, artifacts, results, data_lineage_manifest, config_data=config_data,
+        )
+        self._wfa_final_frozen_gate(run_id, config_data, data_lineage_manifest)
+        self.registry.result_packages.commit_prepared(run_id=run_id, prepared=parent)
+        return manifest, data_lineage_manifest
 
     @staticmethod
     def _wfa_results_have_successful_windows(results: Any) -> bool:

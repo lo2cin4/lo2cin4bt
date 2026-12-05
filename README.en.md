@@ -6,7 +6,7 @@
 
 ![lo2cin4bt neon platform preview](assets/readme/lo2cin4btneon.jpg)
 
-> You are the PM for lo2cin4bt. Check the local environment, initialize the built-in strategy examples, and run a QQQ daily SMA Cross backtest. Keep everything local; do not run live trading or place orders.
+> You are the PM for lo2cin4bt. Check the local environment, locate the built-in strategy examples, and run a QQQ daily SMA Cross backtest. Keep everything local; do not run live trading or place orders.
 
 ## 🧭 What Is lo2cin4bt
 
@@ -42,7 +42,7 @@ Strategy composition is an implemented research mode in the unreleased 2.3.0 can
 ```text
 You are the PM for lo2cin4bt. Read AGENTS.md, README.en.md, agents/lo2cin4bt_PM.agent.md, and the required skills/docs first.
 Use only the AGENTS.md, README.en.md, agents/lo2cin4bt_PM.agent.md, skills/, and docs/ inside the current lo2cin4bt project folder as authority. Do not rely on parent folders or other agent settings from my local machine.
-Check my Python, Node.js, Rust, frontend build, and workspace status. If required components are missing, list what is missing, the recommended install method, and which local paths would change, then wait for my confirmation before installing. If Run Center has no strategies yet, initialize the currently supported built-in examples into workspace/runs/.
+Check my Python, Node.js, Rust, frontend build, and workspace status. If required components are missing, list what is missing, the recommended install method, and which local paths would change, then wait for my confirmation before installing. If Run Center has no built-in strategies, check its access to backtester/contracts/strategy/examples/.
 Tell me which agents and skills are available, what each one does, and what I can ask you to do as a beginner. Keep everything local for research, backtesting, and learning only. Do not run live trading, place orders, or ask for broker passwords.
 ```
 
@@ -87,7 +87,7 @@ If a strategy uses external data, such as IPO dates, earnings releases, index me
 
 ```text
 You are lo2cin4bt/agents/lo2cin4bt_PM.agent.md. Read agents/lo2cin4bt_PM.agent.md first, then load the required skills and docs.
-Check the environment first. If workspace/runs has no built-in strategies yet, initialize the currently supported examples from backtester/contracts/strategy/examples/.
+Check the environment first. Run Center reads built-in examples directly from backtester/contracts/strategy/examples/.
 Create or select a QQQ daily dual-moving-average cross strategy config with beginner-safe defaults. Run local backtests only; do not trade live.
 Launch the local app and open or reuse one http://127.0.0.1:2424/ browser tab. In Run Center, select the QQQ daily SMA Cross config, run the backtest, then open Metrics Overview and briefly report whether it succeeded.
 ```
@@ -175,8 +175,7 @@ wheel.
 
 ## 📈 QQQ Daily SMA Cross Demo
 
-After downloading the project, if Run Center has no strategies yet, ask your AI agent
-to inspect `backtester/contracts/strategy/examples/` and initialize the current supported examples into `workspace/runs/`.
+Run Center reads built-in strategies directly from `backtester/contracts/strategy/examples/`. Save custom settings under `workspace/runs/`.
 
 This example uses daily QQQ data. It enters when the short moving average crosses above the long moving average and exits when it crosses below. Beginner-safe assumptions include:
 
@@ -192,19 +191,7 @@ This example uses daily QQQ data. It enters when the short moving average crosse
 backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json
 ```
 
-Windows:
-
-```powershell
-New-Item -ItemType Directory -Force workspace\runs
-Copy-Item backtester\contracts\strategy\examples\strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json workspace\runs\strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json
-```
-
-macOS / Linux:
-
-```bash
-mkdir -p workspace/runs
-cp backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json
-```
+Select this example under Built-in in Run Center.
 
 ## 🖥️ Platform Screenshots And Walkthrough
 
@@ -220,7 +207,7 @@ Full English walkthrough: <https://youtu.be/03CduKFc4sg?si=GE7Y2EFKnsiF3HFV>
 
 ## 🧩 Supported Strategies and Research Workflows
 
-The public version includes eleven backtest examples that can be initialized locally. They are not eleven separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
+The public version includes eleven selectable built-in backtest examples. They are not eleven separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
 
 | Public example | Strategy capability demonstrated |
 | --- | --- |

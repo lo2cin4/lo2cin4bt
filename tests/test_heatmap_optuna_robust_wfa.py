@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import pytest
 
@@ -17,121 +19,31 @@ from validation_workflow.WFAAcceptanceEvaluator_validation_workflow import (
 )
 
 
-def test_wfa_validator_accepts_optuna_blocks(tmp_path) -> None:
-    strategy_path = tmp_path / "strategy_run.json"
-    config_path = tmp_path / "wfa_optuna.json"
-    strategy_path.write_text(
-        """
-        {
-          "schema_version": "strategy_run",
-          "platform": {
-            "strategy_mode_id": "multi_asset_portfolio",
-            "workflow_id": "walk_forward_analysis"
-          },
-          "data": {
-            "provider": "yfinance",
-            "bar_time": {
-              "schema_version": "bar_time_contract.v1",
-              "contract_id": "lo2cin4bt.bar_time_contract.v1",
-              "session_model": {
-                "calendar_id": "XNYS",
-                "timezone": "America/New_York",
-                "session_scope": "regular",
-                "session_label_policy": "exchange_local_date",
-                "non_session_bar_policy": "reject"
-              },
-              "timestamp_model": {
-                "time_standard": "UTC",
-                "precision": "nanosecond",
-                "clock": "historical_available_time",
-                "ordering": "available_time_then_event_time_then_external_execution_sequence_then_lifecycle_stage_then_stream_id_then_source_sequence"
-              },
-              "price_model": {
-                "price_basis": "split_dividend_adjusted",
-                "corporate_action_policy": "provider_applied"
-              },
-              "streams": [
-                {
-                  "stream_id": "execution_daily",
-                  "role": "execution",
-                  "source": {"kind": "external", "provider_id": "yfinance"},
-                  "bar_spec": {
-                    "aggregation": "time",
-                    "step": 1,
-                    "unit": "day",
-                    "price_type": "last",
-                    "alignment": "session_open"
-                  },
-                  "timestamp_semantics": {
-                    "timestamp_convention": "bar_close",
-                    "interval_boundary": "left_open_right_closed",
-                    "bar_open_time_column": "bar_open_timestamp",
-                    "bar_close_time_column": "bar_close_timestamp",
-                    "available_time_column": "available_timestamp",
-                    "session_label_column": "session_label",
-                    "availability_policy": "bar_close"
-                  }
-                }
-              ]
-            },
-            "stream_binding": {
-              "execution_stream_id": "execution_daily",
-              "decision_stream_id": "execution_daily"
-            },
-            "start_date": "2024-01-01"
-          },
-          "universe": {"symbols": ["QQQ"]},
-          "computed_fields": [],
-          "selection": {},
-          "allocation": {"method": "equal_weight", "position_limit": 1.0},
-          "rebalance": {"trigger": {"op": "calendar.every_session"}},
-          "fill_model": {"timing": "signal_close_for_next_bar", "price": "close_to_close"},
-          "risk": {"max_positions": 1, "max_gross_exposure": 1.0, "long_short": "long_only"},
-              "parameter_domains": {"lookback": [10, 20]},
-          "outputs": {"equity_curve": true},
-          "metadata": {"strategy_id": "wfa-optuna-validator-smoke"}
-        }
-        """,
-        encoding="utf-8",
-    )
-    config_path.write_text(
-        """
-            {
-              "schema_version": "wfa_run",
-              "platform": {"workflow_id": "walk_forward_analysis"},
-              "strategy_run_path": "strategy_run.json",
-          "windowing": {
-            "mode": "rolling",
-            "train_ratio": 0.6,
-            "test_ratio": 0.2,
-            "step_size": 30
-          },
-          "optimizer": {
-            "type": "optuna",
-            "mode": "single_objective",
-            "sampler": "tpe",
-            "multivariate": true,
-            "n_trials": 24,
-            "n_startup_trials": 8,
-            "timeout_seconds": 300,
-            "pruner": "hyperband",
-            "objectives": ["sharpe", "calmar"]
-          },
-          "acceptance": {
-            "min_oos_is_ratio": 0.7,
-            "min_trade_count": 3
-          },
-          "outputs": {
-            "selected_optimum": true,
-            "candidate_diagnostics": true,
-            "window_backtests": false
-          }
-        }
-        """,
-        encoding="utf-8",
-    )
-    validator = ConfigValidator()
-    assert validator.validate_config(str(config_path)) is True
+def test_wfa_validator_accepts_grid_and_rejects_unsupported_optimizer_and_gate(tmp_path) -> None:
+    examples = Path(__file__).resolve().parents[1] / "backtester/contracts/strategy/examples"
+    workflow = json.loads((examples / "wfa-run-qqq-yfinance-daily-sma-cross-example.json").read_bytes())
+    strategy = Path(__file__).resolve().parents[1] / workflow["strategy_run_path"]
+    # Keep the fixture local while retaining the authoritative strategy bytes.
+    (tmp_path / "strategy.json").write_bytes(strategy.read_bytes())
+    workflow["strategy_run_path"] = "strategy.json"
+    config = tmp_path / "wfa.json"
+    validator = ConfigValidator(repo_root=tmp_path)
+
+    config.write_text(json.dumps(workflow), encoding="utf-8")
+    assert validator.validate_config(str(config))
+
+    workflow["optimizer"]["type"] = "optuna"
+    config.write_text(json.dumps(workflow), encoding="utf-8")
+    assert validator.get_validation_errors(str(config)) == [
+        "unsupported unified WFA optimizer type: optuna"
+    ]
+
+    workflow["optimizer"]["type"] = "grid"
+    workflow["acceptance"]["min_trade_count"] = 3
+    config.write_text(json.dumps(workflow), encoding="utf-8")
+    assert validator.get_validation_errors(str(config)) == [
+        "unified WFA does not support acceptance gates: min_trade_count"
+    ]
 
 
 def test_heatmap_matrix_builder_builds_payload() -> None:

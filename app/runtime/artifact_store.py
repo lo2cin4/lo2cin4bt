@@ -13,9 +13,7 @@ from backtester.EngineRequest_backtester import validate_canonical_candidate_id
 
 from backtester.StrategyRunConfig_backtester import (
     normalize_strategy_run_config,
-    normalize_wfa_run_config,
     plan_strategy_execution,
-    validate_repo_relative_json_path,
 )
 from app.api.labels import (
     build_trading_identity,
@@ -640,14 +638,22 @@ class _ArtifactStoreMixin:
         module: str,
         execution_plan_path: Optional[str],
     ) -> None:
-        config_file = Path(config_data.file_path).resolve()
-        raw_config = json.loads(config_file.read_text(encoding="utf-8-sig"))
+        is_wfa = module_matches(module, VALIDATION_WORKFLOW_CANONICAL)
+        frozen = config_data.frozen if is_wfa else None
+        if frozen is not None:
+            config_data.frozen_execution_configs()
+            config_file = frozen.wrapper.path
+            raw_config = frozen.wrapper.raw()
+        else:
+            config_file = Path(config_data.file_path).resolve()
+            raw_config = json.loads(config_file.read_text(encoding="utf-8-sig"))
         self.registry.write_snapshot_file(run_id, "run_config.json", raw_config)
         normalized_contract = self._write_normalized_contract_snapshot(
             run_id=run_id,
             module=module,
             raw_config=raw_config,
             config_file=config_file,
+            frozen_wfa=frozen,
         )
         if hasattr(config_data, "dataloader_config"):
             self.registry.write_snapshot_file(
@@ -713,7 +719,49 @@ class _ArtifactStoreMixin:
                 "module": module,
             },
         }
+        if frozen is not None:
+            snapshot_payload["resolved_configs"]["run_config"]["frozen_wfa"] = config_data.config_fingerprints()
         self.registry.write_snapshot_file(run_id, "run_snapshot.json", snapshot_payload)
+
+    def _verify_wfa_snapshot(self, run_id: str, config_data: Any) -> None:
+        from validation_workflow.ConfigLoader_validation_workflow import config_bytes
+
+        paths = self.registry.resolve_run_paths(run_id)
+        folder = paths["snapshot_dir"]
+        frozen = config_data.frozen
+        execution = config_data.frozen_execution_configs()
+        expected = {
+            "run_config.json": frozen.wrapper.raw(),
+            "wfa_run.json": frozen.wrapper.normalized(),
+            "strategy_run.json": frozen.strategy.normalized(),
+            "dataloader_config.json": execution["dataloader_config"],
+            "backtester_config.json": execution["backtester_config"],
+            # This plan describes the original strategy, not its WFA projection.
+            "execution_plan.json": plan_strategy_execution(frozen.strategy.normalized()),
+        }
+        try:
+            for name, content in expected.items():
+                saved = self._load_json_config(folder / name)
+                if config_bytes(saved) != config_bytes(content):
+                    raise ValueError(name)
+            saved_snapshot = self._load_json_config(folder / "run_snapshot.json")
+            resolved = saved_snapshot["resolved_configs"]
+            if saved_snapshot["run_id"] != run_id or config_bytes({
+                key: resolved[key] for key in execution
+            }) != config_bytes(execution):
+                raise ValueError("run_snapshot.json execution config")
+            expected_run_ref = {
+                "config_path": str(frozen.wrapper.path),
+                "frozen_wfa": config_data.config_fingerprints(),
+            }
+            if resolved["run_config"] != expected_run_ref:
+                raise ValueError("run_snapshot.json frozen input fingerprints")
+            if resolved["strategy_run"]["config_path"] != str(folder / "strategy_run.json"):
+                raise ValueError("run_snapshot.json strategy reference")
+            if resolved["wfa_run"]["config_path"] != str(folder / "wfa_run.json"):
+                raise ValueError("run_snapshot.json WFA reference")
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            raise ValueError(f"wfa_frozen_config_mismatch: {exc}") from exc
 
     def _write_normalized_contract_snapshot(
         self,
@@ -722,6 +770,7 @@ class _ArtifactStoreMixin:
         module: str,
         raw_config: Dict[str, Any],
         config_file: Path,
+        frozen_wfa=None,
     ) -> Dict[str, Any]:
         result: Dict[str, Any] = {
             "strategy_run": None,
@@ -729,93 +778,37 @@ class _ArtifactStoreMixin:
             "execution_plan": None,
         }
         if module_matches(module, VALIDATION_WORKFLOW_CANONICAL):
-            wfa_contract = normalize_wfa_run_config(
-                raw_config,
-                source_path=config_file,
-                repo_root=self.repo_root,
-            )
+            if frozen_wfa is None:
+                raise ValueError("WFA snapshot requires frozen config")
             wfa_path = self.registry.write_snapshot_file(
-                run_id, "wfa_run.json", wfa_contract
+                run_id, "wfa_run.json", frozen_wfa.wrapper.normalized()
             )
             result["wfa_run"] = {
                 "config_path": str(wfa_path),
                 "schema_version": "wfa_run",
             }
-            strategy_contract = None
-            source = ""
-            strategy_run_path = str(wfa_contract.get("strategy_run_path") or "").strip()
-            if strategy_run_path:
-                resolved_strategy = self._resolve_optional_config_path(
-                    strategy_run_path,
-                    config_file=config_file,
-                )
-                if resolved_strategy is None or not resolved_strategy.exists():
-                    raise FileNotFoundError(
-                        f"WFA strategy_run_path does not exist: {strategy_run_path}"
-                    )
-                strategy_contract = normalize_strategy_run_config(
-                    self._load_json_config(resolved_strategy),
-                    source_path=resolved_strategy,
-                    repo_root=self.repo_root,
-                )
-                source = "workflow_strategy_run_path"
-            if isinstance(strategy_contract, dict):
-                strategy_path = self.registry.write_snapshot_file(
-                    run_id,
-                    "strategy_run.json",
-                    strategy_contract,
-                )
-                result["strategy_run"] = {
-                    "config_path": str(strategy_path),
-                    "schema_version": "strategy_run",
-                    "source": source,
-                }
-                plan_path = self.registry.write_snapshot_file(
-                    run_id,
-                    "execution_plan.json",
-                    plan_strategy_execution(strategy_contract),
-                )
-                result["execution_plan"] = {
-                    "path": str(plan_path),
-                    "schema_version": "execution_plan.v1",
-                }
+            strategy_contract = frozen_wfa.strategy.normalized()
         else:
             strategy_contract = normalize_strategy_run_config(
                 raw_config,
                 source_path=config_file,
                 repo_root=self.repo_root,
             )
-            strategy_path = self.registry.write_snapshot_file(
-                run_id,
-                "strategy_run.json",
-                strategy_contract,
-            )
-            result["strategy_run"] = {
-                "config_path": str(strategy_path),
-                "schema_version": "strategy_run",
-            }
-            plan_path = self.registry.write_snapshot_file(
-                run_id,
-                "execution_plan.json",
-                plan_strategy_execution(strategy_contract),
-            )
-            result["execution_plan"] = {
-                "path": str(plan_path),
-                "schema_version": "execution_plan.v1",
-            }
+        strategy_path = self.registry.write_snapshot_file(run_id, "strategy_run.json", strategy_contract)
+        result["strategy_run"] = {
+            "config_path": str(strategy_path),
+            "schema_version": "strategy_run",
+        }
+        if frozen_wfa is not None:
+            result["strategy_run"]["source"] = "workflow_strategy_run_path"
+        plan_path = self.registry.write_snapshot_file(
+            run_id, "execution_plan.json", plan_strategy_execution(strategy_contract),
+        )
+        result["execution_plan"] = {
+            "path": str(plan_path),
+            "schema_version": "execution_plan.v1",
+        }
         return result
-
-    def _resolve_optional_config_path(
-        self, path_text: str, *, config_file: Path
-    ) -> Optional[Path]:
-        validate_repo_relative_json_path(path_text, field_name="strategy_run_path")
-        candidates = []
-        candidates.append(config_file.parent / path_text)
-        candidates.append(self.repo_root / path_text)
-        for candidate in candidates:
-            if candidate.exists():
-                return candidate.resolve()
-        return None
 
     def _write_backtest_result_index(
         self,
@@ -1240,8 +1233,9 @@ class _ArtifactStoreMixin:
         artifacts: List[Path],
         backtest_results: Dict[str, Any],
         artifact_manifest: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """Commit one bounded locator after every output has been closed."""
+        stage_only: bool = False,
+    ):
+        """Build one bounded locator after every output has been closed."""
 
         candidates: List[Dict[str, str]] = []
         seen: set[str] = set()
@@ -1502,7 +1496,8 @@ class _ArtifactStoreMixin:
                     **({"candidate_id": candidate_id} if candidate_id else {}),
                 }
             )
-        return self.registry.publish_result_package(
+        publish = store.prepare_publication if stage_only else self.registry.publish_result_package
+        return publish(
             run_id=run_id,
             workflow=workflow,
             candidates=candidates,

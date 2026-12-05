@@ -229,7 +229,12 @@ def _typed_error_response(status_code: int, code: str, message: str) -> JSONResp
     )
 
 
-def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
+def create_app(
+    repo_root: Path,
+    *,
+    product_root: Path | None = None,
+    frontend_dist: Path | None = None,
+) -> FastAPI:
     repo_root = Path(repo_root).resolve()
     mimetypes.add_type("font/ttf", ".ttf")
     mimetypes.add_type("font/woff2", ".woff2")
@@ -335,7 +340,13 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
         import hashlib
         from scripts.strategy_config import _target
         try:
-            path = _target(Path(config_path), runs_root=Path(repo_root) / "workspace" / "runs")
+            from app.runtime.builtin_configs import builtin_configs
+
+            requested = Path(config_path).resolve()
+            if requested == builtin_configs(service.product_root, "autorunner").get(requested.name):
+                path = requested
+            else:
+                path = _target(Path(config_path), runs_root=Path(repo_root) / "workspace" / "runs")
             content = path.read_bytes()
             return {"config_path": str(path), "content": content.decode("utf-8"), "content_sha256": hashlib.sha256(content).hexdigest()}
         except (OSError, UnicodeError, ValueError) as exc:
@@ -918,7 +929,7 @@ def create_app(repo_root: Path, *, product_root: Path | None = None) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    dist_dir = service.product_root / "plotter" / "web" / "dist"
+    dist_dir = frontend_dist or service.product_root / "plotter" / "web" / "dist"
     assets_dir = dist_dir / "assets"
     app.mount(
         "/assets",

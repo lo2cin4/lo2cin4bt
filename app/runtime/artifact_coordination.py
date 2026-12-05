@@ -271,7 +271,7 @@ def serialized_package(method):
         run_id = kwargs.get('run_id', args[0] if args else None)
         self._require_managed_root()
         families = set()
-        if method.__name__ in {'publish', 'append_artifacts'}:
+        if method.__name__ in {'publish', 'prepare_publication', 'append_artifacts'}:
             # Snapshot input iterables before taking package rank. Only mutable
             # projections require lower tiers; closed shared blobs remain lock-free.
             kwargs['artifacts'] = list(kwargs['artifacts'])

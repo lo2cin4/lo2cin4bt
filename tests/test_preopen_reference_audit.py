@@ -24,8 +24,11 @@ def test_preopen_audit_shared_rows_reconcile_source_and_fill():
     Service._validate_preopen_reference_audit(decoded, candidate, {"request_hash": "request"}, validation, tables)
     for mode in ("late", "wrong_fill", "wrong_candidate"):
         bad = deepcopy(decoded)
-        if mode == "late": bad["actions"][0]["reference_mappings"][0]["source_available_timestamp"] = "2024-04-01T13:30:00Z"
-        elif mode == "wrong_fill": bad["actions"][0]["fill_ids"] = ["wrong"]
-        else: bad["candidate_id"] = "other"
+        if mode == "late":
+            bad["actions"][0]["reference_mappings"][0]["source_available_timestamp"] = "2024-04-01T13:30:00Z"
+        elif mode == "wrong_fill":
+            bad["actions"][0]["fill_ids"] = ["wrong"]
+        else:
+            bad["candidate_id"] = "other"
         with pytest.raises(CandidateDetailContractError):
             Service._validate_preopen_reference_audit(bad, candidate, {"request_hash": "request"}, validation, tables)

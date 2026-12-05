@@ -20,10 +20,12 @@ EXAMPLE = (
 
 def _cash_v3_config(*, starting_balance: float = 10_000.0) -> dict:
     config = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    config.pop("combo_limits", None)  # The probe below has no parameter domains.
     config["platform"]["workflow_id"] = "single_backtest"
     config["data"]["start_date"] = "2026-09-17"
     config["data"]["end_date"] = "2026-09-24"
     config["data"].pop("benchmark", None)
+    config["data"].pop("tradable_benchmark", None)  # This probe models one ordinary account.
     config["data"]["price_adjustment"] = "raw"
     config["data"]["bar_time"]["price_model"] = {
         "price_basis": "raw",

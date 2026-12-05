@@ -11,6 +11,7 @@ import hashlib
 import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import csv
 import io
 import json
@@ -58,6 +59,13 @@ class ResultPackageError(ValueError):
         """Return true only when no committed package exists to verify."""
 
         return self.code in PACKAGE_ABSENCE_CODES
+
+
+@dataclass(frozen=True)
+class PreparedResultPackage:
+    app_root: Path
+    run_id: str
+    manifest: dict[str, Any]
 
 
 class ResultPackageStore:
@@ -131,6 +139,38 @@ class ResultPackageStore:
         candidates: Iterable[Mapping[str, Any]],
         artifacts: Iterable[Mapping[str, Any]],
     ) -> dict[str, Any]:
+        prepared = self._prepare_publication(run_id=run_id, workflow=workflow, candidates=candidates, artifacts=artifacts)
+        self._atomic_commit(run_id, prepared.manifest)
+        return prepared.manifest
+
+    @serialized_package
+    def prepare_publication(
+        self,
+        *,
+        run_id: str,
+        workflow: str,
+        candidates: Iterable[Mapping[str, Any]],
+        artifacts: Iterable[Mapping[str, Any]],
+    ) -> PreparedResultPackage:
+        """Validate all inputs and assemble the locator without publishing it."""
+        return self._prepare_publication(run_id=run_id, workflow=workflow, candidates=candidates, artifacts=artifacts)
+
+    @serialized_package
+    def commit_prepared(self, *, run_id: str, prepared: PreparedResultPackage) -> dict[str, Any]:
+        """Commit the prevalidated manifest with the normal per-run writer."""
+        if prepared.app_root != self.app_root or prepared.run_id != run_id:
+            raise ResultPackageError("run_identity", run_id)
+        self._atomic_commit(run_id, prepared.manifest)
+        return prepared.manifest
+
+    def _prepare_publication(
+        self,
+        *,
+        run_id: str,
+        workflow: str,
+        candidates: Iterable[Mapping[str, Any]],
+        artifacts: Iterable[Mapping[str, Any]],
+    ) -> PreparedResultPackage:
         self._require_managed_root()
         self._require_id(run_id, "run_identity")
         workflow_text = str(workflow or "").strip()
@@ -238,8 +278,7 @@ class ResultPackageStore:
             "candidates": candidate_rows,
             "artifacts": artifact_rows,
         }
-        self._atomic_commit(run_id, payload)
-        return payload
+        return PreparedResultPackage(self.app_root, run_id, payload)
 
     @serialized_package
     def append_artifacts(

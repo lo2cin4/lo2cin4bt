@@ -10,12 +10,18 @@ def test_asof_open_target_requires_every_materialized_reference_operand():
         'data':{'external_features':[{'feature_id':'vix','alignment':{'policy_version':'asof_available.v1','session_relation':'latest_available_at_destination_cutoff','carry_policy':'bounded_by_max_age','order_cutoff':{'comparison':'available_time <= order_cutoff < destination_session_open'}}}]}}
     assert checker.timeline_action_has_deferred_asof_reference_dependency(action,config)
     for mutate in ('right_field','domain','cutoff','action','price'):
-        bad=deepcopy(config); a=deepcopy(action)
-        if mutate=='right_field': bad['signals']['entry']['right_field']='close'
-        elif mutate=='domain': bad['computed_fields'][1].pop('evaluation_domain')
-        elif mutate=='cutoff': bad['data']['external_features'][0]['alignment']['order_cutoff']['comparison']='invalid'
-        elif mutate=='action': a['action']='enter'
-        else: a['price']='close'
+        bad=deepcopy(config)
+        a=deepcopy(action)
+        if mutate=='right_field':
+            bad['signals']['entry']['right_field']='close'
+        elif mutate=='domain':
+            bad['computed_fields'][1].pop('evaluation_domain')
+        elif mutate=='cutoff':
+            bad['data']['external_features'][0]['alignment']['order_cutoff']['comparison']='invalid'
+        elif mutate=='action':
+            a['action']='enter'
+        else:
+            a['price']='close'
         assert not checker.timeline_action_has_deferred_asof_reference_dependency(a,bad), mutate
 
 
@@ -37,7 +43,8 @@ def test_asof_legacy_matrix_accepts_explicit_evaluation_window():
     config["data"]["external_features"]=[feature]
     config["data"]["evaluation_policy"]={"contract_version":"evaluation-policy.v1","start_mode":"cold_start"}
     config["data"]["evaluation_window"]={"history_start":"2020-01-02","score_start":"2020-01-02","score_end":"2020-12-30"}
-    config["data"]["start_date"]="2020-01-02";config["data"]["end_date"]="2021-01-04"
+    config["data"]["start_date"]="2020-01-02"
+    config["data"]["end_date"]="2021-01-04"
     config.pop("simulation",None)
     config["data"].pop("tradable_benchmark",None)
     request=build_engine_request(config)
@@ -47,18 +54,30 @@ def test_asof_legacy_matrix_accepts_explicit_evaluation_window():
 def test_preopen_signal_capability_rejects_wrong_weights_and_batch():
     import json
     from pathlib import Path
-    from backtester.EngineRequest_backtester import build_engine_request
-    from backtester.ExecutionCapabilityPreflight_backtester import _validate_actions, ExecutionCapabilityPreflightError
+    from backtester.EngineRequest_backtester import build_engine_request, engine_request_hash
+    from backtester.ExecutionCapabilityPreflight_backtester import (
+        ExecutionCapabilityPreflightError,
+        preflight_execution_capability,
+    )
+
     config = json.loads(Path("workspace/runs/strategy-run-spy-vix-7sigma-mean-exit.json").read_text(encoding="utf8"))
     request = build_engine_request(config)
-    decision = request["strategy"]["decision_plan"]
-    profile = {"allowed_actions": ["set_target_weights"]}
-    _validate_actions(decision, profile, "selection_timing_portfolio", request)
+    assert preflight_execution_capability(request).workflow_id == "single_backtest"
     bad = deepcopy(request)
-    bad["simulation"]["fill_model"]["actions"][0]["weights"] = {"SPY": 0.5}
-    with pytest.raises(ExecutionCapabilityPreflightError):
-        _validate_actions(decision, profile, "selection_timing_portfolio", bad)
-    bad = deepcopy(request)
-    bad["workflow"]["workflow_id"] = "parameter_matrix"
-    with pytest.raises(ExecutionCapabilityPreflightError):
-        _validate_actions(decision, profile, "selection_timing_portfolio", bad)
+    asset = request["data_requirements"]["symbols"][0]
+    bad["simulation"]["fill_model"]["actions"][0]["weights"] = {asset: 0.5}
+    bad["request_hash"] = engine_request_hash(bad)
+    with pytest.raises(ExecutionCapabilityPreflightError) as error:
+        preflight_execution_capability(bad)
+    assert error.value.code == "execution_capability_unsupported_route"
+    assert error.value.details["field_path"] == "simulation.fill_model.actions"
+    batch = deepcopy(request)
+    batch["workflow"].update(workflow_id="parameter_matrix", run_scope="matrix_batch")
+    batch["strategy"]["strategy_id"] = batch["strategy"]["strategy_id"].replace(
+        ":single_backtest:", ":parameter_matrix:"
+    )
+    batch["request_hash"] = engine_request_hash(batch)
+    with pytest.raises(ExecutionCapabilityPreflightError) as error:
+        preflight_execution_capability(batch)
+    assert error.value.code == "execution_capability_unsupported_route"
+    assert error.value.details["field_path"] == "workflow"

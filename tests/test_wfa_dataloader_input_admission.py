@@ -15,7 +15,9 @@ from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
 def test_wfa_input_reaches_data_spec_only_after_input_admission(monkeypatch, tmp_path, name):
     import autorunner.DataLoader_autorunner as module
 
-    packet = ConfigLoader().load_config(str(Path("workspace/wfa") / name))
+    root = Path(__file__).resolve().parents[1]
+    path = root / "backtester/contracts/strategy/examples" / name
+    packet = ConfigLoader(repo_root=root).load_required(str(path))
     request = build_engine_request(packet.backtester_config["strategy_run_config"], run_scope="single")
     reached = []
     def stop_at_spec(*args):

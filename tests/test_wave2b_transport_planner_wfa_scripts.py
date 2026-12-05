@@ -205,10 +205,11 @@ def test_m23_strategy_config_has_no_company_boundary_leak_and_uses_atomic_replac
     target = runs / "strategy.json"
     target.write_bytes(b'{"v":1}')
     monkeypatch.setattr(strategy_config_cli, "RUNS", runs.resolve())
-    monkeypatch.setattr(
-        strategy_config_cli,
-        "prepare_strategy_run",
-        lambda _path, *, content: (
+    policy_calls = []
+
+    def prepare(_path, *, content, new_account_only):
+        policy_calls.append(new_account_only)
+        return (
             SimpleNamespace(
                 engine_request={
                     "request_hash": "abc",
@@ -216,10 +217,11 @@ def test_m23_strategy_config_has_no_company_boundary_leak_and_uses_atomic_replac
                 }
             ),
             object(),
-        ),
-    )
+        )
 
+    monkeypatch.setattr(strategy_config_cli, "prepare_strategy_run", prepare)
     saved = strategy_config_cli.save_content(target, b'{"v":2}')
+    assert policy_calls == [True]
     backup_path = Path(saved["backup_path"])
     assert backup_path.parent == runs
     assert backup_path.name.startswith(f".{target.name}.")

@@ -15,11 +15,13 @@
     "calendar.last_weekday_of_month": "calendar.last_weekday_of_month",
     "calendar.month_end": "calendar.month_end",
     "calendar.month_in": "calendar.month_in",
+    "calendar.month_nth_trading_day": "calendar.month_nth_trading_day",
     "calendar.month_start": "calendar.month_start",
     "calendar.nth_weekday_of_month": "calendar.nth_weekday_of_month",
     "calendar.quarter_end": "calendar.quarter_end",
     "calendar.quarter_start": "calendar.quarter_start",
     "calendar.session_offset_from_month_end": "calendar.session_offset_from_month_end",
+    "calendar.weekday": "calendar.weekday",
     "calendar.weekday_eq": "calendar.weekday_eq",
     "calendar.year_end": "calendar.year_end",
     "calendar.year_start": "calendar.year_start",
@@ -69,6 +71,7 @@
     "or": "or",
     "periodic_rebalance": "template.fixed_allocation_rebalance",
     "rank_rotation": "template.momentum_rotation",
+    "return.period_to_date": "return.period_to_date",
     "rolling.correlation": "rolling.correlation",
     "rolling.max": "rolling.max",
     "rolling.median": "rolling.median",
@@ -77,6 +80,7 @@
     "session.same_session_close": "session.same_session_close",
     "single_asset_ma_cross": "template.single_asset_ma_cross",
     "target.change": "target.change",
+    "target.event_window": "target.event_window",
     "template.cross_market_reference_signed_target": "template.cross_market_reference_signed_target",
     "template.fixed_allocation_rebalance": "template.fixed_allocation_rebalance",
     "template.intraday_drop_hold": "template.intraday_drop_hold",
@@ -130,9 +134,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -1119,6 +1123,110 @@
           "implementation source_hash"
         ]
       },
+      "canonical_id": "calendar.month_nth_trading_day",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Nth Trading Day of Month"
+      },
+      "evidence_paths": [
+        "tests/test_multi_asset_portfolio_engine.py",
+        "tests/test_strategy_run_examples_runtime.py"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+        },
+        "symbols": [
+          "scheduled_flags"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "boolean_mask_or_session_list",
+      "output_type": "boolean_mask_or_session_list",
+      "params_schema": {
+        "properties": {
+          "ordinal": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ordinal"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "on calendar publication",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "configured execution phase",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "An open session without a market row fails admission."
+        ],
+        "lookback_bars": {
+          "description": "official sessions",
+          "kind": "calendar"
+        },
+        "observation_time": "official exchange session labels",
+        "stateful": false,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "calendar.month_nth_trading_day is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "calendar.month_nth_trading_day"
+          ],
+          "notes": "Official daily session schedule.",
+          "site": "multi_asset.rebalance_trigger",
+          "support": "supported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": true,
+        "source_time_required": true
+      },
+      "block_kind": "calendar",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
       "canonical_id": "calendar.month_start",
       "category": "Strategy Building Blocks",
       "data_alignment": {
@@ -1931,6 +2039,139 @@
           "implementation source_hash"
         ]
       },
+      "canonical_id": "calendar.weekday",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Official Session Weekday"
+      },
+      "evidence_paths": [
+        "tests/test_multi_asset_portfolio_engine.py",
+        "tests/test_strategy_run_examples_runtime.py"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+        },
+        "symbols": [
+          "scheduled_flags"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "boolean_mask_or_session_list",
+      "output_type": "boolean_mask_or_session_list",
+      "params_schema": {
+        "properties": {
+          "weekday": {
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ]
+          },
+          "window": {
+            "additionalProperties": false,
+            "properties": {
+              "offset_days": {
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "same_month": {
+                "type": "boolean"
+              },
+              "same_week": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "offset_days"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "weekday"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "on calendar publication",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "configured execution phase",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "An open session without a market row fails admission."
+        ],
+        "lookback_bars": {
+          "description": "official sessions",
+          "kind": "calendar"
+        },
+        "observation_time": "official exchange session labels",
+        "stateful": false,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "calendar.weekday is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "calendar.weekday"
+          ],
+          "notes": "Official daily session schedule.",
+          "site": "multi_asset.rebalance_trigger",
+          "support": "supported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": true,
+        "source_time_required": true
+      },
+      "block_kind": "calendar",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
       "canonical_id": "calendar.weekday_eq",
       "category": "Strategy Building Blocks",
       "data_alignment": {
@@ -2416,9 +2657,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -2535,9 +2776,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
-        "source_hash": "e942314cff5188c4c265ab79a6a296b1352a62b2c7826a1085c11005ecb56a60",
+        "source_hash": "d88504841379139cfea3f79d13df738fc0debeb9a795842bee719dc44d5b524f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "f80e6ff8e06808d07aa32e8e2fc5a3eabe592251091f7818f7455d2d5e65b1d6"
+          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "311e179267e6bca34954c1c1832c51de0ef7682eab3b176be66ff806e941a27d"
         },
         "symbols": [
           "compute"
@@ -2669,9 +2910,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
-        "source_hash": "e942314cff5188c4c265ab79a6a296b1352a62b2c7826a1085c11005ecb56a60",
+        "source_hash": "d88504841379139cfea3f79d13df738fc0debeb9a795842bee719dc44d5b524f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "f80e6ff8e06808d07aa32e8e2fc5a3eabe592251091f7818f7455d2d5e65b1d6"
+          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "311e179267e6bca34954c1c1832c51de0ef7682eab3b176be66ff806e941a27d"
         },
         "symbols": [
           "compute"
@@ -2803,9 +3044,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
-        "source_hash": "e942314cff5188c4c265ab79a6a296b1352a62b2c7826a1085c11005ecb56a60",
+        "source_hash": "d88504841379139cfea3f79d13df738fc0debeb9a795842bee719dc44d5b524f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "f80e6ff8e06808d07aa32e8e2fc5a3eabe592251091f7818f7455d2d5e65b1d6"
+          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "311e179267e6bca34954c1c1832c51de0ef7682eab3b176be66ff806e941a27d"
         },
         "symbols": [
           "compute"
@@ -2939,9 +3180,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
-        "source_hash": "e942314cff5188c4c265ab79a6a296b1352a62b2c7826a1085c11005ecb56a60",
+        "source_hash": "d88504841379139cfea3f79d13df738fc0debeb9a795842bee719dc44d5b524f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "f80e6ff8e06808d07aa32e8e2fc5a3eabe592251091f7818f7455d2d5e65b1d6"
+          "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs": "311e179267e6bca34954c1c1832c51de0ef7682eab3b176be66ff806e941a27d"
         },
         "symbols": [
           "compute"
@@ -3061,9 +3302,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -3181,9 +3422,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -3301,9 +3542,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -3421,9 +3662,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -3541,9 +3782,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields",
@@ -3693,9 +3934,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -3838,9 +4079,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_dates_and_market_fields"
@@ -3979,9 +4220,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4123,9 +4364,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4281,9 +4522,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4425,9 +4666,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4560,9 +4801,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4601,6 +4842,13 @@
                 ],
                 "type": "object"
               }
+            ]
+          },
+          "smoothing": {
+            "default": "simple",
+            "enum": [
+              "simple",
+              "wilder"
             ]
           },
           "source": {
@@ -4704,9 +4952,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4848,9 +5096,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4996,9 +5244,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -5140,9 +5388,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -5260,9 +5508,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -5379,9 +5627,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -5500,9 +5748,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -5640,9 +5888,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -5772,9 +6020,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -5912,9 +6160,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -6052,9 +6300,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -6173,9 +6421,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
-        "source_hash": "a58bc991b65ce1293b38fb910dd89271075e4043358b0e4ba463a7c3bec69f0e",
+        "source_hash": "0fac76cd83353e1c83bc7789a511750ac81340eb2780207508f5ade166a41b9c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "2e9f93d3b440eeda7acef3cbc00ead29df96662ae55531c001ef729ba2d49ffb"
+          "rust/lo2cin4bt_core/src/computed_fields/math.rs": "5a34b2c94ca40f0a3557cf1cdcd0100cead1ae3412ed58c1512819637b660cf5"
         },
         "symbols": [
           "compute"
@@ -6314,9 +6562,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -6432,9 +6680,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -6548,9 +6796,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "evaluate_condition"
@@ -6642,6 +6890,134 @@
         "calendar_event_rows_required": false,
         "source_time_required": true
       },
+      "block_kind": "indicator",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "canonical_id": "return.period_to_date",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Period-to-Date Return"
+      },
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
+        "tests/test_engine_request_rust_runtime.py",
+        "skills/lo2cin4bt/references/strategy-config-fields.md",
+        "skills/lo2cin4bt/references/indicator-recipes.md"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/computed_fields/returns.rs",
+        "source_hash": "a3ad0a5a7cf97e346ab4b51b743c08881c7c4834877508c95500c0d799af2383",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/computed_fields/returns.rs": "5b9bc06e98f8643da0d7cd4648fb0815dd31a32ad5400669c1a4ea0ea063763f"
+        },
+        "symbols": [
+          "period_to_date"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "numeric_frame",
+      "output_type": "numeric_frame",
+      "params_schema": {
+        "properties": {
+          "period": {
+            "enum": [
+              "month",
+              "quarter",
+              "year"
+            ]
+          },
+          "source": {
+            "const": "close"
+          }
+        },
+        "required": [
+          "source",
+          "period"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [
+        "Building block metadata does not prove strategy profitability.",
+        "Use only after the source data timestamp is available; do not backfill tradable signals."
+      ],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "after current session close",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "after decision data is available",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "Missing prior period close yields an unavailable result."
+        ],
+        "lookback_bars": {
+          "description": "last official close of previous period",
+          "kind": "calendar"
+        },
+        "observation_time": "prior period final official close and current session close",
+        "stateful": false,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "return.period_to_date is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "return.period_to_date"
+          ],
+          "notes": "Top-level strategy_run computed_fields[] building block.",
+          "site": "multi_asset.indicators",
+          "support": "supported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented as an inline multi-asset condition feature.",
+          "site": "multi_asset.inline_condition_feature",
+          "support": "unsupported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented by event-driven feature computation.",
+          "site": "event_driven.feature_dag",
+          "support": "unsupported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
       "block_kind": "rolling",
       "cache": {
         "cache_key_must_include": [
@@ -6675,9 +7051,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute"
@@ -6825,9 +7201,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute"
@@ -6974,9 +7350,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute"
@@ -7123,9 +7499,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute"
@@ -7272,9 +7648,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "8df8a22a3470e7eb88cc859764185030536f8e46fd439c97663874da384b7ec7",
+        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "062556683e4547d9a658aa824d42ff17389ce9fd954c935f2f35751c2ef88aef"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
         },
         "symbols": [
           "compute"
@@ -7420,9 +7796,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime.rs",
-        "source_hash": "19194a7c071c63d553a4585863ac0a3f207bb159577dab12581426f1f5885d0e",
+        "source_hash": "f000c4515e9c9fbb457ee4ecd2cc8b2570f322d61496c32f08b7b1d3acaf062a",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime.rs": "08dc49e97d939ef6b1887d20103f9fd3c62573e8677de3ee43f8784646d57f8b"
+          "rust/lo2cin4bt_core/src/engine_runtime.rs": "18ac68e8d31725cac2586cc6caf506b5dc7cab273b237188084f329a834beab9"
         },
         "symbols": [
           "execute_calendar_same_session_request_batch",
@@ -7537,9 +7913,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "b5fb4a1ddf17c1dd301f5466d62cf9e42848e19a58f1f0535e013d5a585cf263",
+        "source_hash": "bcaaa0b2503a6a475a6bd2455b4a02159415c09299040c12b04747471a35f90f",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "09df7d1edeae117ecc3510615c101ec50bcb93e214536bd57b3160e58c9e573a"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "96a649db440b591286df3b0da867f29f3154ac4a709efbaf7ba14dd21643150b"
         },
         "symbols": [
           "materialize_rust_producer_fields",
@@ -7601,6 +7977,328 @@
       }
     },
     {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "block_kind": "rebalance_trigger",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "canonical_id": "target.event_window",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Target Event Window"
+      },
+      "evidence_paths": [
+        "tests/test_w2b_event_window.py"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_event_window.rs",
+        "source_hash": "d0c6ce0816f1f6e990bd23f6748c6f454827aea6816e6c8d7ba7d918efd32e88",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_event_window.rs": "d5939b70a5831c234d3ae8b4f98ce0ca46bd57a1eacecd1e172c689bbac7f97d"
+        },
+        "symbols": [
+          "compile"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "rebalance_session_list",
+      "output_type": "rebalance_session_list",
+      "params_schema": {
+        "$defs": {
+          "windowPredicate": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "all": {
+                    "items": {
+                      "$ref": "#/$defs/windowPredicate"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "all"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "any": {
+                    "items": {
+                      "$ref": "#/$defs/windowPredicate"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "any"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "compare": {
+                    "enum": [
+                      "gt",
+                      "ge",
+                      "lt",
+                      "le",
+                      "eq"
+                    ]
+                  },
+                  "left": {
+                    "oneOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "value": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "field": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "symbol": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "oneOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "value": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "field": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "symbol": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "left",
+                  "compare",
+                  "right"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "announcements": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "end": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "event_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "published_at": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "start": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "event_id",
+                "published_at",
+                "start",
+                "end"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "exit_anchor": {
+            "enum": [
+              "entry",
+              "month_end",
+              "announced_end"
+            ]
+          },
+          "missing": {
+            "const": "require_all_inputs"
+          },
+          "target": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "weights": {
+                    "additionalProperties": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "minProperties": 1,
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "weights"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "weights_if_false": {
+                    "additionalProperties": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "minProperties": 1,
+                    "type": "object"
+                  },
+                  "weights_if_true": {
+                    "additionalProperties": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "minProperties": 1,
+                    "type": "object"
+                  },
+                  "when": {
+                    "$ref": "#/$defs/windowPredicate"
+                  }
+                },
+                "required": [
+                  "when",
+                  "weights_if_true",
+                  "weights_if_false"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "missing",
+          "exit_anchor",
+          "target"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "latest required input publication",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "first declared entry auction after snapshot availability",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "Missing decision inputs keep the account flat."
+        ],
+        "lookback_bars": {
+          "description": "declared decision dependencies",
+          "kind": "calendar"
+        },
+        "observation_time": "declared signal session",
+        "stateful": true,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "target.event_window is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "target.event_window"
+          ],
+          "notes": "Freeze a target for independent scheduled auctions.",
+          "site": "multi_asset.rebalance_trigger",
+          "support": "supported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
       "aliases": [
         "cross_market_reference_signed_target",
         "cross_market_signed_target"
@@ -7641,9 +8339,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
-        "source_hash": "5440bb77ad34aa76a201dc88dcb8cfc165caed5bdc2960862647fe67e9c08f95",
+        "source_hash": "17b7dd81019b7c5d6a511a738f93dce7f32930733d598d08795e1ed4928a1e49",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json": "d78d5464567b4defb7905de9ff16dde78bf2af6abd22cc8aa1a1a68b6213d1a4"
+          "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json": "96501eece59b41c595136b7fecbb3cc645e406cc1677470d9ec26502eb037ca2"
         },
         "symbols": [
           "strategy run example config"
@@ -7887,9 +8585,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
-        "source_hash": "21c330d8c4e1856d8d41b67a588616e7c2dd0f05919fbfc8cc6770d40b31a150",
+        "source_hash": "119efc4ae23408d9de829b5d82a9b0a93dd7fe1d04dbd4b57e664e00af45e0d3",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json": "0c196d903fde7dcc84918992a48ad006f0b43dfe2c9db6db74c2622bd0ed5590"
+          "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json": "1c433b2f276c1484baee38714383f124cc8ed8246723f1cd95151b68880dc1e7"
         },
         "symbols": [
           "strategy run example config"
@@ -7907,6 +8605,11 @@
       "params_schema": {
         "additionalProperties": true,
         "properties": {
+          "adjustment_fraction": {
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "type": "number"
+          },
           "bar_time": {
             "additionalProperties": false,
             "properties": {
@@ -7961,6 +8664,13 @@
           "execution_timing": {
             "additionalProperties": true,
             "type": "object"
+          },
+          "initial_entry": {
+            "default": "full",
+            "enum": [
+              "full",
+              "partial"
+            ]
           },
           "provider": {
             "minLength": 1,
@@ -8105,9 +8815,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
-        "source_hash": "78293ba05d8f3a573a40299a45e064c3922aa1e107b2a10452369c5e2806eb65",
+        "source_hash": "db9e3759f90ccb0881f57b7421ffcd481c9232749bec47c8f744a04e9e4e48f2",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json": "f35a0bc3863f23f4021193cf3384e43c14b4a8a93319a465aab4fc196d149e65"
+          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json": "ca498701d0230524057af744be5d0680ba5bcaec198b01e112b3c3bce94aa2be"
         },
         "symbols": [
           "strategy run example config"
@@ -8369,9 +9079,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
-        "source_hash": "4c0deb7c93ac86648db21cbb1ba97f380e88a3efb8bc155790510bfcad629758",
+        "source_hash": "bd27bdda8663a460bb339821c9221baaf67e03e5e218f81be3a71d5ce4b06eb0",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json": "429578d12e793dbe363705fa950777a118464e593c60198b41dd0be6d147f57c"
+          "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json": "35dbc2665eaa6d4698e949c74b6873dc46d3d9e9a10dc64e6a42e4d6bb50f211"
         },
         "symbols": [
           "strategy run example config"
@@ -8391,6 +9101,94 @@
       "output_type": "strategy_run_config_template",
       "params_schema": {
         "additionalProperties": true,
+        "oneOf": [
+          {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "long_top_n"
+                  ]
+                },
+                {
+                  "required": [
+                    "short_bottom_n"
+                  ]
+                },
+                {
+                  "required": [
+                    "long_top_pct"
+                  ]
+                },
+                {
+                  "required": [
+                    "short_bottom_pct"
+                  ]
+                }
+              ]
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "top_n"
+                ]
+              },
+              {
+                "required": [
+                  "top_pct"
+                ]
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "long_top_n"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "long_top_pct"
+                    ]
+                  }
+                ]
+              },
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "short_bottom_n"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "short_bottom_pct"
+                    ]
+                  }
+                ]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "top_n"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "top_pct"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ],
         "properties": {
           "bar_time": {
             "additionalProperties": false,
@@ -8450,12 +9248,72 @@
             "additionalProperties": true,
             "type": "object"
           },
+          "long_top_n": {
+            "oneOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "param_ref": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "param_ref"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "long_top_pct": {
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "type": "number"
+          },
           "provider": {
             "minLength": 1,
             "type": "string"
           },
           "rank_by": {
             "type": "string"
+          },
+          "rounding": {
+            "default": "floor",
+            "enum": [
+              "floor",
+              "round",
+              "ceil"
+            ]
+          },
+          "short_bottom_n": {
+            "oneOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "param_ref": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "param_ref"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "short_bottom_pct": {
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "type": "number"
           },
           "slippage_model": {
             "additionalProperties": true,
@@ -8500,6 +9358,11 @@
               }
             ]
           },
+          "top_pct": {
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "type": "number"
+          },
           "universe": {
             "items": {
               "minLength": 1,
@@ -8523,8 +9386,7 @@
           "execution_timing",
           "cost_model",
           "slippage_model",
-          "rank_by",
-          "top_n"
+          "rank_by"
         ],
         "type": "object"
       },
@@ -8611,9 +9473,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
-        "source_hash": "3d017dc6dd04b4ac2764f5b5fab4019b2521ebb3e7e739d3096bf552da36a0cb",
+        "source_hash": "3e250d08f911140ccd6c04d7652748d88f636af1a21d4f9882f2e7ba7c89abf3",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json": "784c30ea89a3746d2bc46b6020c34c7b649b21870f7ceeda760a39aedb2b3ef2"
+          "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json": "2ae1043aa0002845b937e0c3996da1bbb5ea54b62bfeea1f22e110262c7e1cdc"
         },
         "symbols": [
           "strategy run example config"
@@ -8900,9 +9762,9 @@
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
-        "source_hash": "c8a1f9d67ca102d72b6549378a231689ac599f1c741d8fd1199acfddbb9132d0",
+        "source_hash": "dbbdc6d6b734231603cbd963b67c6b407b58e8f5f0f5f499a0bfa0132d93ba46",
         "source_hashes": {
-          "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json": "f5a4954b24c51b5b040d199cdd1af2358297675abdbb87342b5e7ebb548ab07a"
+          "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json": "1233b53b7d89a97505616779220f078ad16059e955aabe0fdebc560667b0f6c5"
         },
         "symbols": [
           "strategy run example config"
@@ -9160,9 +10022,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/transforms.rs",
-        "source_hash": "b7e70286ede45b0a4f81556d48ab3e9db1b642a5aac2c92ecbac9d417dd51955",
+        "source_hash": "47296f8689e2b79c8de5e1128ddf23096243a7e24c3b976e12ce9a0d16e1c80b",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/transforms.rs": "dc98714ab012827c01fb736ee0b224ae3bd653de8f16bffd7c6bc07f7d683900"
+          "rust/lo2cin4bt_core/src/computed_fields/transforms.rs": "acb7f76fcd941276b3ca5971e24197d9ba166adbd49d7107707ac9a1a64dc53e"
         },
         "symbols": [
           "compute"
@@ -9285,9 +10147,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/transforms.rs",
-        "source_hash": "b7e70286ede45b0a4f81556d48ab3e9db1b642a5aac2c92ecbac9d417dd51955",
+        "source_hash": "47296f8689e2b79c8de5e1128ddf23096243a7e24c3b976e12ce9a0d16e1c80b",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/transforms.rs": "dc98714ab012827c01fb736ee0b224ae3bd653de8f16bffd7c6bc07f7d683900"
+          "rust/lo2cin4bt_core/src/computed_fields/transforms.rs": "acb7f76fcd941276b3ca5971e24197d9ba166adbd49d7107707ac9a1a64dc53e"
         },
         "symbols": [
           "compute"
@@ -9434,9 +10296,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/transforms.rs",
-        "source_hash": "b7e70286ede45b0a4f81556d48ab3e9db1b642a5aac2c92ecbac9d417dd51955",
+        "source_hash": "47296f8689e2b79c8de5e1128ddf23096243a7e24c3b976e12ce9a0d16e1c80b",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/transforms.rs": "dc98714ab012827c01fb736ee0b224ae3bd653de8f16bffd7c6bc07f7d683900"
+          "rust/lo2cin4bt_core/src/computed_fields/transforms.rs": "acb7f76fcd941276b3ca5971e24197d9ba166adbd49d7107707ac9a1a64dc53e"
         },
         "symbols": [
           "compute"

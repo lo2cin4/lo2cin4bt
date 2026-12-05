@@ -11,7 +11,6 @@ import pandas as pd
 from autorunner.utils import get_console
 from backtester.ExecutionCapabilityPreflight_backtester import (
     preflight_execution_capability,
-    validate_validation_input_capability,
 )
 from dataloader.market_data_bundle import MarketDataBundleV3
 from dataloader.market_data_loader import (
@@ -57,15 +56,18 @@ class DataLoaderAutorunner:
     ) -> MarketDataBundleV3:
         """Own the complete data stage and return its immutable runtime artifact."""
 
-        from backtester.EngineRequest_backtester import validate_engine_request
+        from backtester.ExecutionCapabilityPreflight_backtester import bind_sealed_native, prepare_validation_input
 
         if input_purpose == "validation":
-            validate_validation_input_capability(engine_request)
+            options = {"input_validation": True, "requested_materialization":"full"}
+            plan = prepare_validation_input(engine_request)
         elif input_purpose == "execution":
-            preflight_execution_capability(engine_request)
+            options = {}
+            plan = preflight_execution_capability(engine_request).native_plan
         else:
             raise ValueError("unknown market data input purpose")
-        validate_engine_request(engine_request)
+        if plan is None:
+            raise ValueError("Rust preflight did not return an admission plan")
         requirements = engine_request.get("data_requirements")
         if not isinstance(requirements, dict):
             raise ValueError("EngineRequest data_requirements must be an object")
@@ -125,6 +127,9 @@ class DataLoaderAutorunner:
             config_file_path=config_file_path,
             progress_callback=progress_callback,
         )
+        # Recheck the exact pre-download request before binding the stock source
+        # receipt, which legitimately produces a new candidate request digest.
+        bind_sealed_native(engine_request, plan, bundle.read_manifest(), bundle.manifest_path.parent, **options)
         from backtester.StockPriceBasisConfig_backtester import bind_request_source
 
         if bind_request_source(

@@ -2,29 +2,20 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List
 
 from rich.table import Table
 
-from backtester.StrategyRunConfig_backtester import (
-    StrategyRunConfigError,
-    is_wfa_run_schema_version,
-    normalize_wfa_run_config,
-    prepare_wfa_allocation_search,
-    validate_repo_relative_json_path,
-    validate_strategy_run_config,
-)
 from utils import show_error, show_success, show_warning
-
-
-CANONICAL_WFA_CONFIG_REQUIRED = "WFA configs must use schema_version=wfa_run; legacy WFA runtime shells are not supported."
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
 
 
 class ConfigValidator:
-    """Validate the sole public wfa_run contract and its strategy reference."""
+    """Use the same admission and normalized runtime config as WFA execution."""
+
+    def __init__(self, *, repo_root: Path | None = None) -> None:
+        self.loader = ConfigLoader(repo_root=repo_root)
 
     def validate_config(self, config_file: str) -> bool:
         errors = self.get_validation_errors(config_file)
@@ -37,73 +28,11 @@ class ConfigValidator:
         return [self.validate_config(config_file) for config_file in config_files]
 
     def get_validation_errors(self, config_file: str) -> List[str]:
-        config_path = Path(config_file)
-        config, load_error = self._load_config(config_path)
-        if load_error:
-            return [load_error]
-        if config is None:
-            return ["Failed to load config"]
-        if not is_wfa_run_schema_version(config.get("schema_version")):
-            return [CANONICAL_WFA_CONFIG_REQUIRED]
-        return self._check_wfa_run_errors(config, config_file=config_path)
-
-    @staticmethod
-    def _load_config(
-        config_file: Path,
-    ) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
         try:
-            with config_file.open("r", encoding="utf-8-sig") as handle:
-                payload = json.load(handle)
-        except FileNotFoundError:
-            return None, "Config file not found"
-        except json.JSONDecodeError as exc:
-            return None, f"Invalid JSON: {exc}"
-        except OSError as exc:
-            return None, f"Failed to load config: {exc}"
-        if not isinstance(payload, dict):
-            return None, "Config must be a JSON object"
-        return payload, None
-
-    @classmethod
-    def _check_wfa_run_errors(
-        cls,
-        config: Dict[str, Any],
-        *,
-        config_file: Path,
-    ) -> List[str]:
-        try:
-            normalized = normalize_wfa_run_config(config)
-            from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
-            try:
-                validate_unified_wfa_config(normalized)
-            except ValueError as exc:
-                return [str(exc)]
-            strategy_path = str(normalized.get("strategy_run_path") or "").strip()
-            resolved = cls._resolve_strategy_run_path(strategy_path, config_file)
-            with resolved.open("r", encoding="utf-8-sig") as handle:
-                strategy_payload = json.load(handle)
-            if not isinstance(strategy_payload, dict):
-                return ["strategy_run_path must point to a JSON object config"]
-            validate_strategy_run_config(strategy_payload)
-            if "allocation_search" in normalized:
-                prepare_wfa_allocation_search(strategy_payload, normalized["allocation_search"])
-            return []
-        except StrategyRunConfigError as exc:
+            self.loader.load_required(config_file)
+        except (OSError, ValueError) as exc:
             return [str(exc)]
-        except FileNotFoundError as exc:
-            return [f"strategy_run_path does not exist: {exc.filename}"]
-        except json.JSONDecodeError as exc:
-            return [f"strategy_run_path contains invalid JSON: {exc}"]
-        except OSError as exc:
-            return [f"wfa_run validation failed: {exc}"]
-
-    @staticmethod
-    def _resolve_strategy_run_path(strategy_path: str, config_file: Path) -> Path:
-        validate_repo_relative_json_path(strategy_path, field_name="strategy_run_path")
-        normalized = Path(strategy_path.replace("\\", "/"))
-        if len(normalized.parts) == 1:
-            return (config_file.resolve().parent / normalized).resolve()
-        return (REPO_ROOT / normalized).resolve()
+        return []
 
     def _display_validation_error(self, message: str, context: str = "") -> None:
         del context

@@ -17,10 +17,10 @@ from app.api.labels import (
     DEFAULT_STRATEGY_BADGE,
 )
 
+from .builtin_configs import builtin_configs
 from .module_identity import VALIDATION_WORKFLOW_CANONICAL
 from .runtime_support import (
     _STAGE_ORDER,
-    INCLUDED_STRATEGY_EXAMPLE_FILENAMES,
 )
 
 # Mixin attributes are supplied by AppRuntimeService composition.
@@ -146,7 +146,10 @@ class _RegistryStateMixin:
             except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
                 logging.getLogger(__name__).warning("Invalid config visibility catalog; entries ignored")
                 visibility_entries = {}
-        for path in directory.glob("*.json"):
+        authoritative = builtin_configs(self.product_root, module)
+        custom = (path for path in directory.glob("*.json") if path.name not in authoritative)
+        for path in [*authoritative.values(), *custom]:
+            builtin = path == authoritative.get(path.name)
             if "template" in path.stem.lower():
                 continue
             try:
@@ -159,11 +162,6 @@ class _RegistryStateMixin:
                 raise ValueError(f"Config must contain a JSON object: {path}")
             relative = f"{directory.name}/{path.name}"
             expected_hash = visibility_entries.get(relative)
-            builtin = (module == "autorunner" and directory.resolve() == self.workspace["runs"].resolve()
-                       and path.name in INCLUDED_STRATEGY_EXAMPLE_FILENAMES) or (
-                module == "wfa" and directory.resolve() == self.workspace["wfa"].resolve()
-                and path.name.startswith("wfa-run-")
-                and (self.repo_root / "backtester" / "contracts" / "strategy" / "examples" / path.name).is_file())
             sidecar_hidden = False
             if expected_hash and not builtin:
                 sidecar_hidden = hashlib.sha256(raw_bytes).hexdigest() == expected_hash
@@ -199,6 +197,10 @@ class _RegistryStateMixin:
                     },
                     module,
                 )
+            metadata = payload.get("metadata")
+            notes = metadata.get("notes") if isinstance(metadata, dict) else None
+            if isinstance(notes, list) and all(isinstance(note, str) for note in notes):
+                item["summary"]["notes"] = notes
             item["catalog_kind"] = "builtin" if builtin else "custom"
             item["is_default"] = builtin
             item["badges"] = [badge for badge in item.get("badges", []) if badge != DEFAULT_STRATEGY_BADGE]
@@ -386,10 +388,13 @@ class _RegistryStateMixin:
             "message": message,
         }
         self._mark_stage(stage_status, stage_name, "failed", message)
+        stage_status["status"] = "failed"
         stage_status["failure"] = effective_failure
         for item in stage_status["stages"]:
             if item["stage"] == stage_name:
                 item["failure"] = effective_failure
+        registry_payload["current_stage"] = stage_name
+        registry_payload["current_stage_message"] = message
         registry_payload["status"] = "failed"
         registry_payload["completed_at"] = self._now_iso()
         registry_payload["error_count"] = 1
@@ -435,6 +440,10 @@ class _RegistryStateMixin:
             raise ValueError(
                 f"Unable to read config metadata {config_file}: {exc}"
             ) from exc
+        return _RegistryStateMixin._app_config_metadata(payload, config_file)
+
+    @staticmethod
+    def _app_config_metadata(payload: Any, config_file: Path) -> Dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError(f"Config metadata requires a JSON object: {config_file}")
         config_meta = payload.get("platform", {})

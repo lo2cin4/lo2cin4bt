@@ -40,7 +40,7 @@ def position_case(kind="sma", *, no_trade=False):
     return config, replace(case, config=config, execution_rows=tuple(rows))
 
 
-def execute(config, case, root):
+def execute(config, case, root, *, output_dir=None):
     request = build_engine_request(config, window={
         "history_start": "2024-01-02", "start": "2024-01-02", "end": "2024-01-11",
     })
@@ -48,7 +48,7 @@ def execute(config, case, root):
     bundle = _sealed_cash_bundle(request=request, case=case, tmp_path=root)
     result = UnifiedBacktestRunnerBacktester().run(
         market_data_bundle=bundle, engine_request=request,
-        export_config={"output_dir": str(root / "artifacts"), "rust_direct_artifacts": True},
+        export_config={"output_dir": str(output_dir or (root / "artifacts")), "rust_direct_artifacts": True},
     )
     return request, result
 
@@ -65,32 +65,6 @@ def test_different_blocks_use_one_cash_lifecycle_with_only_config_changes(tmp_pa
     assert [row["side"] for row in fills] == ["Buy", "Sell", "Buy", "Sell"]
     assert ledger.position_quantity_atoms == ledger.position_basis_atoms == "0"
     assert int(ledger.cash_atoms) - int(ledger.starting_cash_atoms) == int(ledger.realized_pnl_atoms)
-
-
-def test_position_blocks_no_trade_passes_app_attestation(tmp_path_factory):
-    root = tmp_path_factory.mktemp("block_app")
-    runtime = AppRuntimeService(root)
-    config, case = position_case("spread", no_trade=True)
-    request, result = execute(config, case, runtime.registry.build_run_paths("blocks")["snapshot_dir"])
-    ledger = result["cash_ledger_result"]
-    assert ledger.status == "no_trade"
-    runtime._run_result_validation_stage(
-        run_id="blocks", stage_status=runtime._new_stage_status("blocks", "autorunner"),
-        backtest_results=result, engine_request=request, source_bundle_id=ledger.source_bundle_id,
-        source_content_hash=ledger.source_content_hash, emit=lambda *_: None,
-    )
-    runtime._write_backtest_result_index("blocks", result)
-    artifacts = runtime._collect_autorunner_artifacts(
-        backtest_results=result, metrics_summary=None, stat_summary=None,
-    )
-    runtime._publish_result_package(
-        run_id="blocks", workflow="backtest", artifacts=artifacts, backtest_results=result,
-        artifact_manifest=runtime._build_artifact_manifest("blocks", artifacts),
-    )
-    from app.api.cash_valuation_detail_contract import CashValuationDetailContractService
-    page = CashValuationDetailContractService(runtime.registry).load_page("blocks", ledger.strategy_id)
-    assert page["final_nav_atoms"] == "1000000"
-    assert len(page["rows"]) == 8
 
 
 def test_missing_decision_while_holding_does_not_flatten_or_rebalance(tmp_path_factory):
@@ -178,9 +152,43 @@ def test_cash_blocks_reject_unsupported_semantics_at_both_boundaries(tmp_path_fa
     # Bypass Python normalization to prove direct Rust admission is also closed.
     request["request_hash"] = engine_request_hash(request)
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
-    with pytest.raises(RuntimeError, match="cash position_decision|position_decision requires|pre.session|offset_bars"):
+    pattern = (
+        r"unsupported_runtime_route: cash_quantity_runtime_adapter_unavailable"
+        if mutation == "same_bar" else
+        r"cash position_decision|position_decision requires|pre.session|offset_bars"
+    )
+    with pytest.raises(RuntimeError, match=pattern):
         _ENGINE_SERVICE_CLIENT.execute_engine_request(
             request, bundle.read_manifest(), market_data_bundle_root=str(bundle.manifest_path.parent),
             artifact_output_dir=str(root / "rejected"), artifact_run_id="invalid",
         )
     assert not (root / "rejected").exists()
+
+
+def test_position_blocks_no_trade_passes_app_attestation_current(tmp_path_factory):
+    root = tmp_path_factory.mktemp("block_app")
+    runtime = AppRuntimeService(root)
+    config, case = position_case("spread", no_trade=True)
+    snapshot = runtime.registry.build_run_paths("blocks")["snapshot_dir"]
+    snapshot.mkdir(parents=True, exist_ok=True)
+    (snapshot / "strategy_run.json").write_text(json.dumps(config), encoding="utf8")
+    request, result = execute(config, case, snapshot, output_dir=snapshot / "managed_artifacts")
+    ledger = result["cash_ledger_result"]
+    assert ledger.status == "no_trade"
+    runtime._run_result_validation_stage(
+        run_id="blocks", stage_status=runtime._new_stage_status("blocks", "autorunner"),
+        backtest_results=result, engine_request=request, source_bundle_id=ledger.source_bundle_id,
+        source_content_hash=ledger.source_content_hash, emit=lambda *_: None,
+    )
+    runtime._write_backtest_result_index("blocks", result)
+    artifacts = runtime._collect_autorunner_artifacts(
+        backtest_results=result, metrics_summary=None, stat_summary=None,
+    )
+    runtime._publish_result_package(
+        run_id="blocks", workflow="backtest", artifacts=artifacts, backtest_results=result,
+        artifact_manifest=runtime._build_artifact_manifest("blocks", artifacts),
+    )
+    from app.api.cash_valuation_detail_contract import CashValuationDetailContractService
+    page = CashValuationDetailContractService(runtime.registry).load_page("blocks", ledger.strategy_id)
+    assert page["final_nav_atoms"] == "1000000"
+    assert len(page["rows"]) == 8

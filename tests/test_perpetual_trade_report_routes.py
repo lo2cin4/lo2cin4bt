@@ -64,7 +64,8 @@ def route_case(tmp_path, monkeypatch):
         return state.response
 
     api.perpetual_detail_contract = SimpleNamespace(load_trade_report=report)
-    monkeypatch.setattr("app.api.app.AppAPIService", lambda root: api)
+    api.product_root = tmp_path
+    monkeypatch.setattr("app.api.app.AppAPIService", lambda root, *, product_root: api)
     state.client = TestClient(create_app(tmp_path), base_url="http://127.0.0.1")
     state.get = lambda run="run", candidate="legacy": state.client.get(
         f"/api/app/backtests/{run}/{candidate}/perpetual-trade-report"

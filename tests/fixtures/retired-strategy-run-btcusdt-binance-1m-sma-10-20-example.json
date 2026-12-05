@@ -188,7 +188,9 @@
         "signal": "position_decision"
       }
     ],
-    "execution_model": "perpetual_ioc_bar_open.v1",
+    "position_policy": {"on_entry_signal_while_holding": "ignore_new_signal"},
+    "adjacent_bar_boundary": "strict_gap",
+    "execution_model": "perpetual_ioc_bar_timeline.v2",
     "time_in_force": "ioc_market",
     "timing": "timeline"
   },
@@ -274,7 +276,7 @@
       },
       "liquidation_policy": "reject_unsupported.v1",
       "open_eligibility": "first_strictly_later_open",
-      "schema_version": "perpetual_execution_config.v1"
+      "schema_version": "perpetual_execution_config.v2"
     }
   }
 }

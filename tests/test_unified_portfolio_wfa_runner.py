@@ -587,7 +587,10 @@ def test_walk_forward_engine_routes_multi_asset_config_to_unified_runner(
     }
     config_path = tmp_path / "wfa_config.json"
     config_path.write_text("{}", encoding="utf-8")
-    config_data = config_mod.WFAConfigData(config_payload, str(config_path))
+    document = config_mod.FrozenConfigDocument(config_path, b"{}", b"{}")
+    config_data = config_mod.WFAConfigData(
+        config_payload, str(config_path), config_mod.FrozenWfaConfig(document, document),
+    )
 
     strategy_run_config = config_payload["backtester"]["strategy_run_config"]
     request = build_engine_request(
@@ -2383,7 +2386,7 @@ def test_allocation_search_batch_uses_exact_candidate_requests():
     from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
 
     root = Path(__file__).resolve().parents[1]
-    base = primary_config(json.loads((root / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8")))
+    base = primary_config(json.loads((root / "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8")))
     search = {"target": "allocation", "candidates": [
         {"id": "baseline", "weights": {"VTI": .3, "AVUV": .1, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
         {"id": "equal", "weights": {"VTI": .2, "AVUV": .2, "VXUS": .2, "SGOL": .2, "DBMF": .2}}]}
@@ -2436,7 +2439,7 @@ def test_allocation_search_pair_materialization_and_exact_action_requests():
     from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
 
     root = Path(__file__).resolve().parents[1]
-    base = primary_config(json.loads((root / "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8")))
+    base = primary_config(json.loads((root / "backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8")))
     search = {"target": "action", "action_index": 0, "candidates": [
         {"id": "full", "weights": {"SPY": 1, "QQQ": -1}}, {"id": "half", "weights": {"SPY": .5, "QQQ": -.5}}]}
     template, checked = prepare_wfa_allocation_search(base, search)
@@ -2492,7 +2495,7 @@ def test_saved_bound_cash_wfa_keeps_prestart_history_out_of_scoring():
     manifest = snapshot / "market_data_bundle" / registry["market_data_bundle_id"] / "manifest.json"
     bundle = MarketDataBundleV3.open(manifest)
     request = json.loads((snapshot / "bound_engine_request.json").read_text(encoding="utf8"))
-    config = ConfigLoader().load_config(str(_REPO_ROOT / "workspace/wfa/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
+    config = ConfigLoader().load_config(str(_REPO_ROOT / "backtester/contracts/strategy/examples/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
     workflow = copy.deepcopy(config.wfa_config)
     workflow["windowing"] = {"mode":"rolling", "size_mode":"auto", "target_window_count":2, "train_ratio":.5, "test_ratio":.25}
     runner = UnifiedPortfolioWFARunner(market_data_bundle=bundle, strategy_config=config.backtester_config["strategy_run_config"], wfa_config=workflow,

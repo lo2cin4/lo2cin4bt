@@ -13,8 +13,7 @@ from runtime_contracts.candidate_detail_locator import (
     load_candidate_detail_index,
     validate_asset_ledger_roles,
 )
-from tests.test_canonical_pipeline_golden import _GOLDEN, _bounded_matrix
-from tests.test_strategy_run_examples_runtime import _load_example, _run_example
+from tests.support.weight_baseline_fixtures import GOLDEN as _GOLDEN, run_weight_baseline_case
 
 
 @pytest.mark.parametrize("strategy_key", tuple(_GOLDEN["public_strategies"]))
@@ -22,11 +21,8 @@ def test_all_public_shapes_publish_readable_shared_asset_ledgers(
     strategy_key: str, tmp_path: Path
 ) -> None:
     case = _GOLDEN["public_strategies"][strategy_key]
-    config = _load_example(case["example"])
-    if case["bounded_matrix"]:
-        config = _bounded_matrix(config)
     managed = tmp_path / "managed_artifacts"
-    result = _run_example(config, tmp_path, export_config={"output_dir": str(managed)})
+    result = run_weight_baseline_case(strategy_key, tmp_path, export_config={"output_dir": str(managed)})
     matrix = result["portfolio_matrix_summary"]
     metadata = matrix.get("shared_artifact_metadata")
     bundles = []
@@ -57,6 +53,7 @@ def test_all_public_shapes_publish_readable_shared_asset_ledgers(
             indexed = load_candidate_detail_index(
                 metadata, managed_root=managed, candidate_id=candidate_id
             )
+            assert next(row for row in matrix["rows"] if row["strategy_id"] == candidate_id)["result_validation"]["result_hash"] == expected["result_hash"]
             refs = indexed["tables"]
         else:
             bundle = bundles[0]
@@ -64,6 +61,7 @@ def test_all_public_shapes_publish_readable_shared_asset_ledgers(
                 c for c in bundle["candidates"] if c["strategy_id"] == candidate_id
             ]
             assert len(candidates) == 1
+            assert candidates[0]["run_validation"]["result_validation"]["result_hash"] == expected["result_hash"]
             counts = candidates[0]["run_validation"]["result_validation"][
                 "table_row_counts"
             ]
@@ -113,6 +111,16 @@ def test_all_public_shapes_publish_readable_shared_asset_ledgers(
         assert proof["End_equity"] == pytest.approx(expected["final_equity"], rel=1e-12)
         cycles = tables["asset_trade_ledger"]
         fills = tables["asset_fill_ledger"]
+        assert proof["Fill_notional_basis"] == "pre_fill_equity"
+        equity = fills["Pre_fill_equity"]
+        assert equity.notna().all() and equity.ge(0).all()
+        notionals = equity * fills["Filled_delta"].abs()
+        assert notionals.tolist() == pytest.approx(fills["Filled_notional"].tolist(), rel=1e-10, abs=1e-10)
+        closed = fills["Closed_trade_id"].notna()
+        assert closed.sum() == proof["Closed_count"]
+        if strategy_key == "qqq_sma_cross":
+            assert closed.any()
+        assert notionals[closed].tolist() == pytest.approx(fills.loc[closed, "Filled_notional"].tolist(), rel=1e-10, abs=1e-10)
         assert len(fills) == proof["Fill_count"]
         assert len(cycles) == proof["Closed_count"] + proof["Open_count"]
         assert cycles["Net_pnl"].sum() + proof["Start_equity"] == pytest.approx(

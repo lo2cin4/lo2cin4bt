@@ -5,22 +5,20 @@ import statistics
 
 import pytest
 
-from tests.test_canonical_pipeline_golden import _GOLDEN, _run_public_strategy
-from tests.test_strategy_run_examples_runtime import _frames_for_symbols, _load_example
+from tests.support.weight_baseline_fixtures import load_weight_config, weight_frames, run_weight_baseline_case
 from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
 
 
 def test_fixed_allocation_window_and_every_nav_match_independent_oracle(tmp_path):
-    case = _GOLDEN["public_strategies"]["fixed_allocation"]
-    config = _load_example(case["example"])
+    config = load_weight_config("fixed_allocation")
     weights = config["allocation"]["weights"]
-    frames = _frames_for_symbols(config["universe"]["symbols"], official_sessions=True)
+    frames = weight_frames(config["universe"]["symbols"], official_sessions=True)
     close = frames["close"]
     close = close.loc[(close.index >= config["data"]["start_date"]) & (close.index < config["data"]["end_date"])]
     assert len(close) == 167
     assert str(close.index[0].date()) == "2021-01-04"
     assert str(close.index[-1].date()) == "2021-08-31"
-    result = _run_public_strategy(case, tmp_path)["portfolio_results"][0]
+    result = run_weight_baseline_case("fixed_allocation", tmp_path)["portfolio_results"][0]
     assert result.equity_curve["Time"].astype(str).tolist() == [str(value.date()) for value in close.index]
     assert len(result.rebalance_trades) == len(weights) == 5
     assert set(result.rebalance_trades["Time"].astype(str)) == {"2021-01-04"}

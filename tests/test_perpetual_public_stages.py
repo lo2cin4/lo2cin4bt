@@ -35,7 +35,8 @@ def test_perpetual_native_handoff_accepts_managed_root_outside_private_workspace
 
     monkeypatch.setattr(_ENGINE_SERVICE_CLIENT, "execute_engine_request", native)
     bundle = SimpleNamespace(
-        read_manifest=lambda: {}, manifest_path=tmp_path / "manifest.json"
+        read_manifest=lambda: {"tables": {"execution_rows": {"row_count": 1}}},
+        manifest_path=tmp_path / "manifest.json"
     )
     with pytest.raises(NativeHandoffReached):
         UnifiedBacktestRunnerBacktester()._run_perpetual_v3(

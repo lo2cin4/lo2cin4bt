@@ -169,6 +169,7 @@ def saved(tmp_path, monkeypatch):
             if values
             else None,
             display_points=points,
+            maximum_drawdown_segment=None,
             recovery_segments=[],
             recovery_segments_omitted_count=0,
             months=[dict(coverage="observed", partial=True)] if values else [],
@@ -373,3 +374,178 @@ def test_rust_risk_extensions_are_validated(saved, monkeypatch, field, value):
     monkeypatch.setattr(bridge, "run_perpetual_equity_report_via_cli", bad)
     with pytest.raises(CashFinancialDetailError):
         saved.load()
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "missing_when_negative",
+        "present_when_zero",
+        "wrong_trough_index",
+        "wrong_peak_time",
+        "wrong_depth",
+        "wrong_duration",
+        "recovered_missing_end",
+        "open_with_recovery_time",
+    ],
+)
+def test_maximum_drawdown_segment_contract_validation(saved, monkeypatch, tamper):
+    from runtime_transport import rust_core_bridge as bridge
+
+    def project_with_segment(payload, **kwargs):
+        report = saved.project(payload, **kwargs)
+        values = payload["valuations"]
+        valid_seg = dict(
+            peak_row_index=10,
+            first_underwater_row_index=11,
+            trough_row_index=20,
+            recovery_row_index=30,
+            peak_time_ns=values[10]["observation_time_ns"],
+            trough_time_ns=values[20]["observation_time_ns"],
+            recovery_time_ns=values[30]["observation_time_ns"],
+            observed_until_time_ns=values[30]["observation_time_ns"],
+            duration_ns=str(
+                int(values[30]["observation_time_ns"])
+                - int(values[10]["observation_time_ns"])
+            ),
+            drawdown=-0.25,
+            status="recovered",
+        )
+        if tamper == "present_when_zero":
+            report["maximum_drawdown_segment"] = valid_seg
+            return report
+        report["statistics"]["maximum_drawdown"] = -0.25
+        report["statistics"]["average_drawdown"] = -0.25
+        report["statistics"]["recovery_factor"] = 0.0
+        report["statistics"]["recovery_factor_reason"] = None
+        report["statistics"]["deepest_drawdown_row_index"] = 20
+        report["statistics"]["recovery_segment_count"] = 1
+        report["statistics"]["recovered_segment_count"] = 1
+        report["statistics"]["recovered_duration_p75_ns"] = valid_seg["duration_ns"]
+        report["statistics"]["recovered_duration_p90_ns"] = valid_seg["duration_ns"]
+        report["statistics"]["recovery_percentile_reason"] = None
+        report["statistics"]["longest_observed_duration_ns"] = valid_seg["duration_ns"]
+        report["display_points"].insert(
+            1,
+            dict(
+                row_index=20,
+                **values[20],
+                running_peak_atoms="9007199254740993",
+                drawdown=-0.25,
+                drawdown_reason=None,
+            ),
+        )
+        report["recovery_segments"] = [
+            {
+                k: valid_seg[k]
+                for k in (
+                    "peak_row_index",
+                    "first_underwater_row_index",
+                    "recovery_row_index",
+                    "peak_time_ns",
+                    "recovery_time_ns",
+                    "observed_until_time_ns",
+                    "duration_ns",
+                    "status",
+                )
+            }
+        ]
+        seg = copy.deepcopy(valid_seg)
+        if tamper == "missing_when_negative":
+            seg = None
+        elif tamper == "wrong_trough_index":
+            seg["trough_row_index"] = 19
+        elif tamper == "wrong_peak_time":
+            seg["peak_time_ns"] = "999999"
+        elif tamper == "wrong_depth":
+            seg["drawdown"] = -0.10
+        elif tamper == "wrong_duration":
+            seg["duration_ns"] = "999999"
+        elif tamper == "recovered_missing_end":
+            seg["recovery_row_index"] = None
+            seg["recovery_time_ns"] = None
+        elif tamper == "open_with_recovery_time":
+            seg["status"] = "open"
+            seg["recovery_row_index"] = None
+        report["maximum_drawdown_segment"] = seg
+        return report
+
+    monkeypatch.setattr(bridge, "run_perpetual_equity_report_via_cli", project_with_segment)
+    with pytest.raises(CashFinancialDetailError):
+        saved.load()
+
+
+def test_maximum_drawdown_segment_accepts_valid_deeper_shorter_segment(saved, monkeypatch):
+    from runtime_transport import rust_core_bridge as bridge
+
+    def project_valid(payload, **kwargs):
+        report = saved.project(payload, **kwargs)
+        values = payload["valuations"]
+        long_dur = str(int(values[100]["observation_time_ns"]) - int(values[0]["observation_time_ns"]))
+        deep_dur = str(int(values[140]["observation_time_ns"]) - int(values[120]["observation_time_ns"]))
+        report["statistics"].update(
+            maximum_drawdown=-0.25,
+            average_drawdown=-0.175,
+            recovery_factor=0.0,
+            recovery_factor_reason=None,
+            deepest_drawdown_row_index=130,
+            recovery_segment_count=2,
+            recovered_segment_count=2,
+            recovered_duration_p75_ns=long_dur,
+            recovered_duration_p90_ns=long_dur,
+            recovery_percentile_reason=None,
+            longest_observed_duration_ns=long_dur,
+        )
+        report["display_points"].insert(
+            1,
+            dict(
+                row_index=130,
+                **values[130],
+                running_peak_atoms="9007199254740993",
+                drawdown=-0.25,
+                drawdown_reason=None,
+            ),
+        )
+        report["recovery_segments"] = [
+            dict(
+                peak_row_index=0,
+                first_underwater_row_index=1,
+                recovery_row_index=100,
+                peak_time_ns=values[0]["observation_time_ns"],
+                recovery_time_ns=values[100]["observation_time_ns"],
+                observed_until_time_ns=values[100]["observation_time_ns"],
+                duration_ns=long_dur,
+                status="recovered",
+            ),
+            dict(
+                peak_row_index=120,
+                first_underwater_row_index=121,
+                recovery_row_index=140,
+                peak_time_ns=values[120]["observation_time_ns"],
+                recovery_time_ns=values[140]["observation_time_ns"],
+                observed_until_time_ns=values[140]["observation_time_ns"],
+                duration_ns=deep_dur,
+                status="recovered",
+            ),
+        ]
+        report["maximum_drawdown_segment"] = dict(
+            peak_row_index=120,
+            first_underwater_row_index=121,
+            trough_row_index=130,
+            recovery_row_index=140,
+            peak_time_ns=values[120]["observation_time_ns"],
+            trough_time_ns=values[130]["observation_time_ns"],
+            recovery_time_ns=values[140]["observation_time_ns"],
+            observed_until_time_ns=values[140]["observation_time_ns"],
+            duration_ns=deep_dur,
+            drawdown=-0.25,
+            status="recovered",
+        )
+        return report
+
+    monkeypatch.setattr(bridge, "run_perpetual_equity_report_via_cli", project_valid)
+    loaded = saved.load()
+    assert loaded["maximum_drawdown_segment"]["peak_row_index"] == 120
+    assert loaded["maximum_drawdown_segment"]["trough_row_index"] == 130
+    assert loaded["maximum_drawdown_segment"]["recovery_row_index"] == 140
+    assert loaded["maximum_drawdown_segment"]["drawdown"] == -0.25

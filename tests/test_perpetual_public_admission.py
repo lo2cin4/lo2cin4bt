@@ -166,3 +166,10 @@ def test_committed_summary_reader_uses_exact_long_path_bytes(tmp_path, monkeypat
     with pytest.raises(ResultPackageError) as caught:
         service._verified_matrix_metadata("native", {"run_id": "native", "rows": []})
     assert caught.value.code == "artifact_identity_mismatch"
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "backtester/contracts/strategy/examples").glob("strategy-run-*1m-*.json")), ids=lambda path: path.stem)
+def test_public_minute_matrix_has_native_producer_evidence(path):
+    config = json.loads(path.read_text())
+    admission = preflight_execution_capability(build_engine_request(config))
+    assert admission.to_dict()["account_model"] == "usdt_perpetual"

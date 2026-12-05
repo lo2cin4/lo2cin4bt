@@ -203,6 +203,7 @@ def validate_wfa_fold_effective_contexts(
     expected_score_grid: Any = None,
     expected_execution_identities: Optional[Mapping[str, Mapping[str, Any]]] = None,
     require_batch_plan: bool = True,
+    independently_planned: bool = False,
 ) -> WFAFoldEffectiveContextValidation:
     """Validate one fold's candidate metadata and common score interval.
 
@@ -213,6 +214,8 @@ def validate_wfa_fold_effective_contexts(
     mismatch.
     """
     fold_id = _require_non_empty_string(fold_id, "fold_id")
+    if independently_planned and require_batch_plan:
+        raise _error("independent plans cannot stand in for a required batch plan")
     if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray)):
         raise _error("candidates must be a sequence")
     if not candidates:
@@ -290,7 +293,36 @@ def validate_wfa_fold_effective_contexts(
             raise _error(
                 f"candidate {candidate_id} execution identity bundle hash does not match effective context"
             )
-        signature = _common_context_signature(context)
+        if independently_planned:
+            if context.get("batch_plan_hash") is not None:
+                raise _error("expected independent candidate plans")
+            admission = item.get("projection_admission")
+            identity_fields = (
+                "request_hash", "bundle_id", "bundle_content_hash", "coverage_facts_hash",
+                "roles_identity_hash", "planner_identity_hash", "requested_start", "requested_end",
+            )
+            if (not isinstance(admission, Mapping)
+                    or any(admission.get(field) != context[field] for field in identity_fields)
+                    or admission.get("proposed_projection_start") != context["effective_score_start"]
+                    or admission.get("proposed_projection_end") != context["effective_score_end"]):
+                raise _error(f"candidate {candidate_id} projection proof does not match its own plan")
+            # Both planner and role hashes include the candidate request hash.
+            # Prove each one above, then compare the actual source graph and score range.
+            signature = tuple(
+                context.get(field)
+                for field in _COMMON_CONTEXT_FIELDS
+                if field != "planner_identity_hash"
+            ) + tuple(
+                context.get(field)
+                for field in ("mode", "history_start", "computation_start",
+                              "removed_leading", "removed_trailing")
+            ) + tuple(
+                item["execution_identity"][field]
+                for field in ("bar_time_contract_hash", "stream_graph_hash", "execution_stream_id",
+                              "decision_stream_id")
+            )
+        else:
+            signature = _common_context_signature(context)
         if baseline_signature is None:
             baseline_signature = signature
             baseline_context = context

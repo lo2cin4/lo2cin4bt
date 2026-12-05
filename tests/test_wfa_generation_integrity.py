@@ -8,12 +8,27 @@ import pandas as pd
 
 from app.runtime.module_identity import VALIDATION_WORKFLOW_CANONICAL
 from app.runtime.runtime import AppRuntimeService
+from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
 
 
 def test_actual_wfa_publisher_binds_each_generation(tmp_path, monkeypatch):
     runtime = AppRuntimeService(tmp_path)
     run_id = "wfa-scope"
     paths = runtime.registry.build_run_paths(run_id)
+    examples = Path(__file__).resolve().parents[1] / "backtester/contracts/strategy/examples"
+    wrapper = examples / "wfa-run-qqq-yfinance-daily-sma-cross-example.json"
+    config_data = ConfigLoader().load_required(str(wrapper))
+    runtime._write_run_snapshot(
+        run_id, module=VALIDATION_WORKFLOW_CANONICAL, config_data=config_data, execution_plan_path=None,
+    )
+    lineage = {
+        "config": runtime._lineage_config_refs(
+            run_id=run_id, raw_config=config_data.frozen.wrapper.normalized(),
+            dataloader_config=config_data.dataloader_config,
+        ),
+        "linked_artifacts": runtime._lineage_linked_artifacts(run_id=run_id, primary_artifact=None),
+    }
+    lineage = runtime._finalize_data_lineage_manifest_links(run_id, lineage)
     source = paths["snapshot_dir"] / VALIDATION_WORKFLOW_CANONICAL
     source.mkdir(parents=True)
     inputs = [source / "first.parquet", source / "second.parquet"]
@@ -28,7 +43,7 @@ def test_actual_wfa_publisher_binds_each_generation(tmp_path, monkeypatch):
     a_written, release_a, b_attempted, b_entered = (Event() for _ in range(4))
     original_build = runtime._build_artifact_manifest
     original_write = runtime._write_wfa_chart_payloads
-    original_publish = runtime._publish_result_package
+    original_publish = runtime.registry.result_packages.commit_prepared
     expected, committed = {}, {}
 
     def build(run, artifacts):
@@ -40,7 +55,7 @@ def test_actual_wfa_publisher_binds_each_generation(tmp_path, monkeypatch):
         rows = original_write(run, artifacts)
         data = Path(rows[0]["path"]).read_bytes()
         expected[current_thread().name] = "sha256:" + hashlib.sha256(data).hexdigest()
-        if artifacts[0] == inputs[0]:
+        if artifacts[0].name == inputs[0].name:
             a_written.set()
             assert release_a.wait(10), "parent failed to release A"
         return rows
@@ -55,7 +70,7 @@ def test_actual_wfa_publisher_binds_each_generation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runtime, "_build_artifact_manifest", build)
     monkeypatch.setattr(runtime, "_write_wfa_chart_payloads", write)
-    monkeypatch.setattr(runtime, "_publish_result_package", publish)
+    monkeypatch.setattr(runtime.registry.result_packages, "commit_prepared", publish)
 
     def execute(index):
         if index:
@@ -63,7 +78,8 @@ def test_actual_wfa_publisher_binds_each_generation(tmp_path, monkeypatch):
         return runtime._publish_wfa_projection(
             run_id, [inputs[index]],
             {"results": [{"Backtest_id": "candidate_a:walk_forward_analysis:fixed"}]},
-            {"linked_artifacts": []},
+            lineage,
+            config_data=config_data,
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:

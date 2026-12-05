@@ -16,6 +16,7 @@ def test_summary_matrix_row_reads_native_terminal_nav_without_detail(tmp_path):
             "final_equity": 987.25,
             "performance": {"Total_return": -0.01275},
             "actual_fills": 2,
+            "closed_trade_statistics_available": False,
         },
     }
     row = adapter.matrix_row(result, {"status": "valid"}, {})

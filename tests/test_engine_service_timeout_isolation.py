@@ -1,8 +1,10 @@
 """A timed-out result view must not terminate an unrelated live backtest."""
 
 import json
+import os
 import queue
 import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -250,4 +252,39 @@ def test_old_timeout_does_not_restart_exited_generation():
     finally:
         old.finish.set()
         old.responses.put(None)
+        client.close()
+
+
+def test_stdout_eof_reaps_live_service_and_allows_restart():
+    first, replacement = ConcurrentService(), ConcurrentService()
+    services = iter([first, replacement])
+    client = EngineServiceClient(lambda: next(services), availability_check=lambda: True)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(client.request, "execute_engine_request", {}, request_id="lost", timeout=5)
+            assert first.started.wait(2)
+            first.responses.put(None)
+            with pytest.raises(RuntimeError, match="exited"):
+                pending.result(timeout=3)
+            assert client.start() is replacement
+            assert first.poll() is not None
+    finally:
+        first.finish.set()
+        client.close()
+
+
+def test_reader_reaps_child_that_closes_stdout_but_keeps_running():
+    options = {"start_new_session": True} if os.name != "nt" else {}
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import os,time; os.close(1); time.sleep(30)"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, **options,
+    )
+    client = EngineServiceClient(lambda: child, availability_check=lambda: True)
+    try:
+        client.start()
+        child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
         client.close()

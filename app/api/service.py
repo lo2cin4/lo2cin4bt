@@ -131,6 +131,7 @@ class AppAPIService:
             self.repo_root,
             close_interrupted_runs=True,
             app_server_session_id=self.server_session_id,
+            product_root=self.product_root,
         )
         self.payloads = AppPayloadService(self.repo_root, self.registry)
         self.payloads.cash_trade_summary_reader = self._matrix_cash_trade_summary

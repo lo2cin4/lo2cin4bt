@@ -37,6 +37,10 @@
       "enum": ["queued", "running", "completed", "failed", "partial"]
     },
     "created_at": {"type": "string", "minLength": 1},
+    "owner_type": {"type": ["string", "null"]},
+    "server_session_id": {"type": ["string", "null"]},
+    "owner_pid": {"type": "integer", "minimum": 1},
+    "owner_process_started_at": {"type": "number", "exclusiveMinimum": 0},
     "completed_at": {"type": ["string", "null"]},
     "symbol": {"type": "string", "minLength": 1},
     "execution_stream_id": {"type": "string", "minLength": 1},

@@ -42,7 +42,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 ```text
 你現在是 lo2cin4bt 的專案經理（Project Manager，PM）。請先閱讀 AGENTS.md、README.md、agents/lo2cin4bt_PM.agent.md，以及必要的技能（skills）與文件（docs）。
 請只以目前 lo2cin4bt 專案資料夾內的 AGENTS.md、README.md、agents/lo2cin4bt_PM.agent.md、skills/ 和 docs/ 為準；不要依賴上層資料夾或我本機其他代理（agent）設定。
-請檢查我的 Python、Node.js、Rust、前端建置狀態和工作區（workspace）狀態；如果缺少必要組件，先列出缺少甚麼、建議安裝方式和會改動哪些本機路徑，得到我確認後才安裝；如果執行中心沒有策略，請把目前支援的內建示範（examples）初始化到 workspace/runs/。
+請檢查我的 Python、Node.js、Rust、前端建置狀態和工作區（workspace）狀態；如果缺少必要組件，先列出缺少甚麼、建議安裝方式和會改動哪些本機路徑，得到我確認後才安裝；如果執行中心沒有內建策略，請檢查 backtester/contracts/strategy/examples/ 的讀取狀態。
 請列出目前有哪些代理（agents）與技能（skills）、它們分別負責甚麼，以及作為新手我可以怎樣使用你。整個流程只做本機研究、回測與學習；不要做實盤交易、下單或要求我提供券商密碼。
 ```
 
@@ -89,7 +89,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 
 ```text
 你現在是 lo2cin4bt/agents/lo2cin4bt_PM.agent.md。請先閱讀 agents/lo2cin4bt_PM.agent.md，並按它的指示載入必要的技能（skills）與文件（docs）。
-請先完成環境檢查；如果 workspace/runs 尚未有內建策略，請先從 backtester/contracts/strategy/examples/ 初始化目前支援的示範（examples）。
+請先完成環境檢查；執行中心直接讀取 backtester/contracts/strategy/examples/ 的內建示範（examples）。
 請建立或選取 QQQ 日線雙均線穿越策略設定，其他參數使用新手安全預設；只做本機回測，不要實盤交易。
 請啟動本機應用程式，並只打開或重用一個 http://127.0.0.1:2424/ 前端分頁。進入執行中心選取 QQQ 日線簡單移動平均線（SMA）穿越設定檔，跑本機回測；完成後在同一個前端分頁打開績效總覽（Metrics Overview）結果頁，簡短說明是否成功。
 ```
@@ -158,7 +158,7 @@ Python 與前端依賴建議至少預留 1.5 GB；這不包括 Rust 工具鏈、
 
 ## 📈 內建 QQQ 日線簡單移動平均線（SMA）穿越示範
 
-下載後，如果執行中心尚未有策略，請叫 AI 代理讀取 `backtester/contracts/strategy/examples/`，把目前支援的內建示範初始化到 `workspace/runs/`。
+執行中心直接從 `backtester/contracts/strategy/examples/` 讀取內建策略。自訂設定可另存至 `workspace/runs/`。
 
 這個範例使用 QQQ 日線資料，策略邏輯是短均線上穿長均線進場、短均線下穿長均線出場。新手安全預設包括：
 
@@ -174,19 +174,7 @@ Python 與前端依賴建議至少預留 1.5 GB；這不包括 Rust 工具鏈、
 backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json
 ```
 
-Windows：
-
-```powershell
-New-Item -ItemType Directory -Force workspace\runs
-Copy-Item backtester\contracts\strategy\examples\strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json workspace\runs\strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json
-```
-
-macOS / Linux：
-
-```bash
-mkdir -p workspace/runs
-cp backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json
-```
+在執行中心的「內置」清單選取這個範例即可執行。
 
 ## 🖥️ 平台畫面與導覽
 

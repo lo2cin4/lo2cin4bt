@@ -113,42 +113,6 @@ def _config(
     return config
 
 
-def test_cash_v3_is_explicit_and_stays_on_ordinary_and_matrix_requests() -> None:
-    default_request = build_engine_request(_config())
-    assert "cash_quantity_capability" not in default_request["simulation"]
-    assert "instrument_terms" not in default_request["simulation"]
-
-    raw = _config(v3=True, workflow="parameter_matrix", matrix=True)
-    normalized = normalize_strategy_run_config(raw)
-    request = build_engine_request(normalized)
-    assert request["simulation"]["cash_quantity_capability"] == _v3_capability()
-
-    runner = object.__new__(UnifiedBacktestRunnerBacktester)
-    variants = [
-        {"config": {"resolved_params": {"short_ma": 20, "long_ma": 120}}},
-        {"config": {"resolved_params": {"short_ma": 30, "long_ma": 150}}},
-    ]
-    derived = runner._resolved_engine_requests_for_variants(
-        engine_request=request,
-        variants=variants,
-    )
-    assert len(derived) == 2
-    assert all(item["simulation"]["cash_quantity_capability"] == _v3_capability() for item in derived)
-    assert all(item["simulation"]["instrument_terms"] == raw["simulation"]["instrument_terms"] for item in derived)
-
-
-def test_cash_v3_requires_explicit_complete_instrument_terms() -> None:
-    missing = _config(v3=True)
-    del missing["simulation"]["instrument_terms"]
-    with pytest.raises(ValueError, match="instrument_terms is required"):
-        build_engine_request(missing)
-
-    mismatched = _config(v3=True)
-    mismatched["simulation"]["instrument_terms"].pop()
-    with pytest.raises(ValueError, match="exactly match data_requirements.symbols"):
-        build_engine_request(mismatched)
-
-
 def test_cash_v3_loader_handoff_is_explicit_and_must_match_request() -> None:
     default_request = {"simulation": {}}
     assert DataLoaderAutorunner._cash_v3_handoff_spec(
@@ -197,45 +161,6 @@ def test_public_strategy_config_schema_exposes_only_cash_v3_opt_in() -> None:
         "cash_quantity_execution.v2"
     )
     assert list(validator.iter_errors(legacy))
-
-
-def test_cash_v3_survives_wfa_candidate_request_derivation() -> None:
-    base = build_engine_request(
-        _config(v3=True, workflow="walk_forward_analysis", matrix=True),
-        run_scope="single",
-    )
-    strategy_config = strategy_run_from_engine_request(base)
-    strategy_id = strategy_config["metadata"]["strategy_id"]
-    candidate_id = canonical_candidate_id(
-        strategy_id,
-        "walk_forward_analysis",
-        "long_ma_120_short_ma_20",
-    )
-
-    runner = object.__new__(UnifiedPortfolioWFARunner)
-    runner.strategy_config = strategy_config
-    runner.workflow_id = "walk_forward_analysis"
-    runner.metric_config = copy.deepcopy(strategy_config.get("metricstracker") or {})
-    index = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04"], utc=True)
-    runner.execution_timeline = pd.DataFrame(
-        {"session_label": ["2024-01-02", "2024-01-03", "2024-01-04"]},
-        index=index,
-    )
-    market_data = {"close": pd.DataFrame({"QQQ": [400.0, 401.0, 402.0]}, index=index)}
-
-    request = runner._candidate_engine_request(
-        {
-            "candidate_id": candidate_id,
-            "config": strategy_config,
-            "params": {"short_ma": 20, "long_ma": 120},
-        },
-        run_scope="validation_train_window",
-        market_data=market_data,
-        evaluation_start=pd.Timestamp("2024-01-02", tz="UTC"),
-        evaluation_end=pd.Timestamp("2024-01-04", tz="UTC"),
-    )
-    assert request["simulation"]["cash_quantity_capability"] == _v3_capability()
-    assert request["simulation"]["instrument_terms"] == strategy_config["simulation"]["instrument_terms"]
 
 
 @pytest.mark.parametrize("version", ["cash_quantity_execution.v3", "cash_quantity_execution.v4", "cash_quantity_execution.v5", "cash_quantity_execution.v999"])
@@ -312,25 +237,6 @@ def test_wfa_loads_one_bundle_with_explicit_cash_v3_terms(
         assert load_kwargs["instrument_terms"] == strategy_config["simulation"]["instrument_terms"]
     assert runner_bundle == [bundle]
     assert payload["market_data_bundle"]["bundle_id"] == bundle.bundle_id
-
-
-def test_cash_v3_runner_rejects_bundle_without_v2_sidecar() -> None:
-    request = build_engine_request(_config(v3=True))
-    for role in (None, "cash_execution_evidence"):
-        tables = {} if role is None else {
-            "cash_execution_evidence": {"role": role}
-        }
-        manifest = {"schema_version": "market_data_bundle.v3", "tables": tables}
-        with pytest.raises(
-            ExecutionCapabilityPreflightError, match="cash_execution_evidence"
-        ):
-            UnifiedBacktestRunnerBacktester._validate_cash_v3_sidecar(request, manifest)
-
-    manifest = {
-        "schema_version": "market_data_bundle.v3",
-        "tables": {"cash_execution_evidence": {"role": "cash_execution_evidence_v2"}},
-    }
-    UnifiedBacktestRunnerBacktester._validate_cash_v3_sidecar(request, manifest)
 
 
 def test_generic_ordinary_result_consumer_rejects_cash_ledger_only_bundle(
@@ -1275,3 +1181,130 @@ def test_cash_v3_runner_accepts_supported_no_entry_flat_valuation_fixture(
             strategy_config={},
             export_config={},
         )
+
+
+def test_cash_v3_is_explicit_and_stays_on_ordinary_and_matrix_requests_current() -> None:
+    ordinary = build_engine_request(_current_cash_config("single_backtest"))
+    assert ordinary["simulation"]["cash_quantity_capability"]["schema_version"] == "cash_quantity_execution.v3"
+    assert {term["symbol"] for term in ordinary["simulation"]["instrument_terms"]} == {"QQQ"}
+
+    raw = _current_cash_config("parameter_matrix")
+    normalized = normalize_strategy_run_config(raw)
+    request = build_engine_request(normalized)
+    assert request["simulation"]["cash_quantity_capability"] == raw["simulation"]["cash_quantity_capability"]
+
+    runner = object.__new__(UnifiedBacktestRunnerBacktester)
+    variants = [
+        {"config": {"resolved_params": {"short_ma": 20, "long_ma": 120}}},
+        {"config": {"resolved_params": {"short_ma": 30, "long_ma": 150}}},
+    ]
+    derived = runner._resolved_engine_requests_for_variants(
+        engine_request=request,
+        variants=variants,
+    )
+    assert len(derived) == 2
+    assert all(item["simulation"]["cash_quantity_capability"] == request["simulation"]["cash_quantity_capability"] for item in derived)
+    assert all(item["simulation"]["instrument_terms"] == raw["simulation"]["instrument_terms"] for item in derived)
+
+
+def test_cash_v3_requires_explicit_complete_instrument_terms_current() -> None:
+    from backtester.EngineRequest_backtester import engine_request_hash
+    from backtester.ExecutionCapabilityPreflight_backtester import prepare_native
+
+    request = build_engine_request(_current_cash_config("single_backtest"))
+    assert request["simulation"]["instrument_terms"]
+    for mode in ("missing", "wrong_symbol"):
+        invalid = copy.deepcopy(request)
+        terms = invalid["simulation"]["instrument_terms"]
+        if mode == "missing":
+            invalid["simulation"].pop("instrument_terms")
+            expected = "instrument_terms is required"
+        else:
+            terms[0]["symbol"] = "MISMATCH"
+            expected = "exactly match data_requirements.symbols"
+        invalid["request_hash"] = engine_request_hash(invalid)
+        with pytest.raises(ExecutionCapabilityPreflightError, match=expected):
+            prepare_native(invalid, compilation=True)
+
+
+def test_cash_v3_survives_wfa_candidate_request_derivation_current() -> None:
+    base = build_engine_request(
+        _cash_wfa_terms_fixture(),
+        run_scope="single",
+    )
+    strategy_config = strategy_run_from_engine_request(base)
+    strategy_id = strategy_config["metadata"]["strategy_id"]
+    candidate_id = canonical_candidate_id(
+        strategy_id,
+        "walk_forward_analysis",
+        "long_ma_120_short_ma_20",
+    )
+
+    runner = object.__new__(UnifiedPortfolioWFARunner)
+    runner.strategy_config = strategy_config
+    runner.workflow_id = "walk_forward_analysis"
+    runner.metric_config = copy.deepcopy(strategy_config.get("metricstracker") or {})
+    index = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04"], utc=True)
+    runner.execution_timeline = pd.DataFrame(
+        {"session_label": ["2024-01-02", "2024-01-03", "2024-01-04"]},
+        index=index,
+    )
+    market_data = {"close": pd.DataFrame({"QQQ": [400.0, 401.0, 402.0]}, index=index)}
+
+    request = runner._candidate_engine_request(
+        {
+            "candidate_id": candidate_id,
+            "config": strategy_config,
+            "params": {"short_ma": 20, "long_ma": 120},
+        },
+        run_scope="validation_train_window",
+        market_data=market_data,
+        evaluation_start=pd.Timestamp("2024-01-02", tz="UTC"),
+        evaluation_end=pd.Timestamp("2024-01-04", tz="UTC"),
+    )
+    assert request["simulation"]["cash_quantity_capability"] == base["simulation"]["cash_quantity_capability"]
+    assert request["simulation"]["instrument_terms"] == strategy_config["simulation"]["instrument_terms"]
+
+
+def test_cash_v3_runner_rejects_bundle_without_v2_sidecar_current() -> None:
+    request = build_engine_request(_current_cash_config("single_backtest"))
+    for role in (None, "cash_execution_evidence"):
+        tables = {} if role is None else {
+            "cash_execution_evidence": {"role": role}
+        }
+        manifest = {"schema_version": "market_data_bundle.v3", "tables": tables}
+        with pytest.raises(
+            ExecutionCapabilityPreflightError, match="cash_execution_evidence"
+        ) as rejected:
+            UnifiedBacktestRunnerBacktester._validate_cash_v3_sidecar(request, manifest)
+        assert rejected.value.code == "cash_v3_sidecar_required"
+
+    manifest = {
+        "schema_version": "market_data_bundle.v3",
+        "tables": {"cash_execution_evidence": {"role": "cash_execution_evidence_v2"}},
+    }
+    UnifiedBacktestRunnerBacktester._validate_cash_v3_sidecar(request, manifest)
+
+
+def _current_cash_config(workflow: str) -> dict:
+    config = json.loads(MATRIX_EXAMPLE.read_text(encoding="utf8"))
+    config["platform"]["workflow_id"] = workflow
+    if workflow != "parameter_matrix":
+        config.pop("combo_limits", None)
+        config["data"].pop("tradable_benchmark", None)
+    return config
+
+
+def _cash_wfa_terms_fixture() -> dict:
+    config = _current_cash_config("walk_forward_analysis")
+    config["data"]["price_adjustment"] = "raw"
+    config["data"]["bar_time"]["price_model"] = {
+        "price_basis": "raw", "corporate_action_policy": "not_available",
+    }
+    simulation = config["simulation"]
+    simulation["cash_quantity_capability"].pop("stock_price_basis_policy", None)
+    simulation["cash_quantity_capability"].pop("corporate_actions", None)
+    simulation["account"].pop("dividend_settlement_policy", None)
+    for terms in simulation["instrument_terms"]:
+        terms["corporate_action_status"] = "none"
+    return config

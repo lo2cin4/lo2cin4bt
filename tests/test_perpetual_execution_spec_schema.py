@@ -7,12 +7,12 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
-VALIDATOR = Draft202012Validator(json.loads((ROOT / "backtester/contracts/runtime/perpetual-execution-spec-v1.schema.json").read_text(encoding="utf-8")))
+VALIDATOR = Draft202012Validator(json.loads((ROOT / "backtester/contracts/runtime/perpetual-execution-spec-v2.schema.json").read_text(encoding="utf-8")))
 
 
 def model():
     return {
-        "schema_version": "perpetual_execution_spec.v1",
+        "schema_version": "perpetual_execution_spec.v2",
         "account": {
             "identity": dict(execution_id="run", candidate_id="candidate", account_id="account",
                 strategy_id="strategy", base_currency="USDT", instrument="ANYUSDT"),
@@ -70,12 +70,12 @@ def test_unsupported_model_shapes_are_rejected(path, replacement):
         VALIDATOR.validate(value)
 
 
-PUBLIC_VALIDATOR = Draft202012Validator(json.loads((ROOT / 'backtester/contracts/runtime/perpetual-execution-request-v1.schema.json').read_text(encoding='utf-8')))
+PUBLIC_VALIDATOR = Draft202012Validator(json.loads((ROOT / 'backtester/contracts/runtime/perpetual-execution-request-v2.schema.json').read_text(encoding='utf-8')))
 
 
 def public_model():
     value = model()
-    value['schema_version'] = 'perpetual_execution_request.v1'
+    value['schema_version'] = 'perpetual_execution_request.v2'
     value['capacity_policy'] = 'known_completed_volume.v1'
     value['liquidation_policy'] = 'reject_unsupported.v1'
     value['account']['initial_wallet'] = '9007199254740993'

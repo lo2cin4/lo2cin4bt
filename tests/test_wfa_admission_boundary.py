@@ -29,7 +29,7 @@ def test_perpetual_result_summary_schema_preserves_legacy_and_native_viability()
 ])
 def test_perpetual_v2_wfa_native_output_admission(name, window, params, count):
     from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
-    config = ConfigLoader().load_config(str(ROOT / 'workspace/wfa' / name))
+    config = ConfigLoader().load_config(str(ROOT / 'backtester/contracts/strategy/examples' / name))
     strategy = config.backtester_config['strategy_run_config']
     request = build_engine_request(strategy, run_scope='validation_train_window', window=window, resolved_parameters=params)
     for mode in ('full', 'summary_only'):
@@ -63,7 +63,7 @@ CONFIGS += [path for path in sorted((ROOT / "workspace/wfa").glob("*.json"))
 def test_allocation_search_validates_complete_vectors_and_preserves_base():
     from copy import deepcopy
     from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
-    path = ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
+    path = ROOT / "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
     base = json.loads(path.read_text(encoding="utf-8"))
     before = deepcopy(base)
     search = {"target": "allocation", "candidates": [
@@ -83,13 +83,13 @@ def test_allocation_search_validates_complete_vectors_and_preserves_base():
 
 def test_allocation_search_allows_eighty_percent_with_unallocated_cash():
     from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
-    base = json.loads((ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8"))
+    base = json.loads((ROOT / "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json").read_text(encoding="utf-8"))
     weights = {"VTI": .2, "AVUV": .1, "VXUS": .2, "SGOL": .1, "DBMF": .2}
     template, checked = prepare_wfa_allocation_search(base, {"target": "allocation", "candidates": [{"id": "keep_cash", "weights": weights}]})
     result = materialize_wfa_allocation_candidate(template, checked, "keep_cash")
     assert result["allocation"]["weights"] == weights
     assert result["allocation"]["cash_policy"] == "keep_unallocated_cash"
-    base = json.loads((ROOT / "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8"))
+    base = json.loads((ROOT / "backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8"))
     base["risk"]["long_short"] = "long_only"
     with pytest.raises(ValueError, match="short policy"):
         prepare_wfa_allocation_search(base, {"target": "action", "action_index": 0, "candidates": [{"id": "negative", "weights": {"SPY": 1, "QQQ": -1}}]})
@@ -98,7 +98,7 @@ def test_allocation_search_allows_eighty_percent_with_unallocated_cash():
 def test_pair_allocation_search_risk_and_identity_rejections():
     from copy import deepcopy
     from backtester.StrategyRunConfig_backtester import prepare_wfa_allocation_search, materialize_wfa_allocation_candidate
-    base = json.loads((ROOT / "workspace/runs/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8"))
+    base = json.loads((ROOT / "backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json").read_text(encoding="utf-8"))
     search = {"target": "action", "action_index": 0, "candidates": [
         {"id": "full", "weights": {"SPY": 1, "QQQ": -1}},
         {"id": "half", "weights": {"SPY": .5, "QQQ": -.5}},
@@ -123,12 +123,12 @@ def test_pair_allocation_search_risk_and_identity_rejections():
         prepare_wfa_allocation_search(no_short, search)
 
 
-def test_allocation_search_loader_validator_share_predata_admission(tmp_path, monkeypatch):
-    source = ROOT / "workspace/runs/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
+def test_allocation_search_loader_validator_share_predata_admission(tmp_path):
+    source = ROOT / "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
     destination = tmp_path / "workspace/runs/base.json"
     destination.parent.mkdir(parents=True)
     shutil.copy2(source, destination)
-    wrapper = json.loads((ROOT / "workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json").read_text(encoding="utf-8"))
+    wrapper = json.loads((ROOT / "backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json").read_text(encoding="utf-8"))
     wrapper["strategy_run_path"] = "workspace/runs/base.json"
     wrapper["allocation_search"] = {"target": "allocation", "candidates": [
         {"id": "baseline", "weights": {"VTI": .3, "AVUV": .1, "VXUS": .2, "SGOL": .2, "DBMF": .2}},
@@ -139,21 +139,23 @@ def test_allocation_search_loader_validator_share_predata_admission(tmp_path, mo
     file = tmp_path / "workspace/wfa/wfa.json"
     file.parent.mkdir(parents=True)
     file.write_text(json.dumps(wrapper))
-    monkeypatch.setattr(ConfigValidator, "_resolve_strategy_run_path", lambda *_args: destination)
-    assert ConfigValidator().validate_config(str(file))
-    packet = ConfigLoader().load_config(str(file))
+    assert ConfigValidator(repo_root=tmp_path).validate_config(str(file))
+    packet = ConfigLoader(repo_root=tmp_path).load_config(str(file))
     assert packet is not None
     assert packet.source_context["allocation_search"]["candidates"][1]["id"] == "equal"
     assert packet.backtester_config["strategy_run_config"]["parameter_domains"]["allocation_profile"]["values"] == ["baseline", "equal"]
     wrapper["allocation_search"]["candidates"][1]["weights"]["VTI"] = .8
     file.write_text(json.dumps(wrapper))
-    assert not ConfigValidator().validate_config(str(file))
-    assert ConfigLoader().load_config(str(file)) is None
+    assert not ConfigValidator(repo_root=tmp_path).validate_config(str(file))
+    assert ConfigLoader(repo_root=tmp_path).load_config(str(file)) is None
 
 
 @pytest.mark.parametrize("path", CONFIGS, ids=lambda path: path.stem)
 def test_app_wfa_admission_reaches_engine_without_inventing_window(tmp_path, monkeypatch, path):
     """Exercise the app entrypoint, not just the already-correct WFA runner."""
+    # The App runtime seeds its catalog from every bundled public example.
+    examples = Path("backtester/contracts/strategy/examples")
+    shutil.copytree(ROOT / examples, tmp_path / examples, dirs_exist_ok=True)
     raw = json.loads(path.read_text(encoding="utf-8"))
     strategy_relative = raw["strategy_run_path"]
     strategy_source = EXAMPLES / Path(strategy_relative).name
@@ -166,7 +168,7 @@ def test_app_wfa_admission_reaches_engine_without_inventing_window(tmp_path, mon
     local_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, local_path)
     path = local_path
-    packet = ConfigLoader().load_config(str(path))
+    packet = ConfigLoader(repo_root=tmp_path).load_config(str(path))
     assert packet is not None
     strategy = packet.backtester_config["strategy_run_config"]
     # A real window execution must still reject missing window bounds.
@@ -193,7 +195,7 @@ def test_app_wfa_admission_reaches_engine_without_inventing_window(tmp_path, mon
 
     runtime = AppRuntimeService(tmp_path)
     monkeypatch.setattr(runtime, "_wfa_dependencies", lambda: (
-        ConfigLoader, ConfigValidator, object, NoNetworkEngine,
+        ConfigLoader, object, NoNetworkEngine,
     ))
     result = runtime.run_wfa_config(str(path), lambda *_: None)
     assert len(reached) == 1
@@ -221,7 +223,7 @@ def test_validation_input_is_not_execution_and_preserves_fold_guards():
     from validation_workflow.WalkForwardEngine_validation_workflow import WalkForwardEngine
     names = ["wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json", "wfa-run-btcusdt-binance-1m-sma-wide-matrix-example.json", "wfa-run-btcusdt-binance-monthly-nth-weekday-same-session-example.json", "wfa-run-qqq-yfinance-daily-sma-cross-example.json"]
     for name in names:
-        config = ConfigLoader().load_config(str(ROOT / "workspace/wfa" / name))
+        config = ConfigLoader().load_config(str(ROOT / "backtester/contracts/strategy/examples" / name))
         strategy = config.backtester_config["strategy_run_config"]
         request = build_engine_request(strategy, run_scope="single")
         assert request["workflow"]["window"] is None
@@ -236,24 +238,24 @@ def test_validation_input_is_not_execution_and_preserves_fold_guards():
             build_engine_request(strategy, run_scope="validation_train_window", window={"history_start": "2021-01-01", "start": "2022-01-01", "end": "2021-01-01"})
     # The owner admits the input; native evidence remains required at selection.
     for name in names[:2]:
-        config = ConfigLoader().load_config(str(ROOT / "workspace/wfa" / name))
+        config = ConfigLoader().load_config(str(ROOT / "backtester/contracts/strategy/examples" / name))
         assert WalkForwardEngine.admission_request(config.backtester_config["strategy_run_config"], config.wfa_config)
 
 @pytest.mark.parametrize('field,value', [('max_drawdown_floor',-.2),('min_profit_factor',1.2),('min_win_rate',.5),('min_trade_count',3)])
 def test_wfa_contract_rejects_unsupported_before_load(field, value, monkeypatch):
-    raw = json.loads((ROOT / 'workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
+    raw = json.loads((ROOT / 'backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
     raw['acceptance'][field] = value
     monkeypatch.setattr(ConfigLoader, '_load_wfa_strategy_run', lambda *_: pytest.fail('strategy read before admission'))
     with pytest.raises(ValueError, match=field):
-        ConfigLoader()._runtime_shell_from_wfa_run(raw, 'unused.json')
+        ConfigLoader()._freeze(raw, Path('unused.json'), json.dumps(raw).encode())
 
 @pytest.mark.parametrize('objectives', [['sortino'], ['sharp'], [''], []])
 def test_wfa_contract_rejects_unknown_before_load(objectives, monkeypatch):
-    raw = json.loads((ROOT / 'workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
+    raw = json.loads((ROOT / 'backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
     raw['optimizer']['objectives'] = objectives
     monkeypatch.setattr(ConfigLoader, '_load_wfa_strategy_run', lambda *_: pytest.fail('strategy read before admission'))
     with pytest.raises(ValueError, match='objective'):
-        ConfigLoader()._runtime_shell_from_wfa_run(raw, 'unused.json')
+        ConfigLoader()._freeze(raw, Path('unused.json'), json.dumps(raw).encode())
 
 
 def test_wfa_contract_direct_engine_rejects_before_build(monkeypatch):
@@ -268,18 +270,19 @@ def test_wfa_contract_saved_configs_admit_without_market_data():
     paths = sorted((ROOT / 'workspace/wfa').glob('wfa-run-*.json'))
     assert paths
     for path in paths:
-        raw = json.loads(path.read_text(encoding='utf-8'))
-        normalized = ConfigLoader()._runtime_shell_from_wfa_run(raw, str(path))
-        objectives = validate_unified_wfa_config(normalized['wfa_config'])
+        loaded = ConfigLoader().load_required(str(path))
+        objectives = validate_unified_wfa_config(loaded.wfa_config)
         from validation_workflow.UnifiedWFAConfig_validation_workflow import objective_identity
         assert all(objective_identity(value)[0] == value for value in objectives)
 
 
-def test_wfa_contract_validator_and_runner_reject_before_data():
+def test_wfa_contract_validator_and_runner_reject_before_data(tmp_path):
     from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import UnifiedPortfolioWFARunner
-    raw = json.loads((ROOT / 'workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
+    raw = json.loads((ROOT / 'backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json').read_text(encoding='utf-8'))
     raw['acceptance']['min_trade_count'] = 3
-    errors = ConfigValidator._check_wfa_run_errors(raw, config_file=ROOT / 'unused.json')
+    path = tmp_path / "wfa.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    errors = ConfigValidator().get_validation_errors(str(path))
     assert any('min_trade_count' in item and 'support' in item for item in errors)
     with pytest.raises(ValueError, match='min_trade_count'):
         UnifiedPortfolioWFARunner(market_data_bundle=None, strategy_config={}, wfa_config=raw)

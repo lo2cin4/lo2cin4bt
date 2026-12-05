@@ -147,37 +147,6 @@ def _atomic_request(root: Path, *, include_quote: bool = True) -> dict[str, Any]
     return request
 
 
-def test_explicit_quote_artifact_flows_into_v3_atomic_request_and_draft(tmp_path: Path) -> None:
-    raw_request = _atomic_request(tmp_path)
-    request = build_v3_atomic_ingress_seal_request(raw_request)
-    materialized = materialize_v3_atomic_ingress_seal_request(request)
-    _validate_v3_atomic_ingress_payload(materialized)
-
-    draft = build_v3_atomic_draft_manifest(_spec(), materialized)
-    quote = raw_request["cash_open_quote_artifact"]
-    assert materialized["cash_open_quote_artifact"] == quote
-    assert draft["tables"]["cash_open_quote_evidence"]["path"] == quote[
-        "artifact_relative_path"
-    ]
-    assert draft["tables"]["cash_open_quote_evidence"]["role"] == (
-        "cash_open_quote_evidence_v1"
-    )
-    assert draft["tables"]["cash_open_quote_evidence"]["row_count"] == 1
-    assert "cash_open_quote_evidence" in draft["lineage"]["source_units"]
-
-
-def test_quote_artifact_omission_preserves_ordinary_v3_shape(tmp_path: Path) -> None:
-    raw_request = _atomic_request(tmp_path, include_quote=False)
-    request = build_v3_atomic_ingress_seal_request(raw_request)
-    materialized = materialize_v3_atomic_ingress_seal_request(request)
-    _validate_v3_atomic_ingress_payload(materialized)
-
-    draft = build_v3_atomic_draft_manifest(_spec(), materialized)
-    assert "cash_open_quote_artifact" not in materialized
-    assert "cash_open_quote_evidence" not in draft["tables"]
-    assert "cash_open_quote_evidence" not in draft["lineage"]["source_units"]
-
-
 def test_explicit_null_quote_artifact_is_rejected(tmp_path: Path) -> None:
     request = _atomic_request(tmp_path)
     request["cash_open_quote_artifact"] = None
@@ -212,74 +181,6 @@ def test_quote_artifact_requires_cash_capacity_sidecar(tmp_path: Path) -> None:
         materialize_v3_atomic_ingress_seal_request(request)
 
     assert getattr(raised.value, "code", None) == "cash_open_quote_requires_cash_evidence"
-
-
-def test_daily_execution_bar_descriptor_does_not_synthesize_quote_evidence(
-    tmp_path: Path,
-) -> None:
-    request = _atomic_request(tmp_path, include_quote=False)
-    request["execution_artifact"]["source_identity"] = {
-        "schema_version": "connector_source_identity.v1",
-        "stream_role": "execution",
-        "source_kind": "provider_bars",
-        "canonical_source_id": "execution_1d",
-        "provider_id": "synthetic-fixture",
-        "connector_id": "synthetic-execution-v1",
-    }
-    daily_spec = _spec()
-    daily_spec["execution_stream"]["bar_spec"] = {"step": 1, "unit": "day"}
-    daily_spec["execution_stream"]["timestamp_semantics"] = {
-        "timestamp_convention": "bar_close",
-        "interval_boundary": "left_open_right_closed",
-        "availability_policy": "bar_close",
-    }
-
-    materialized = materialize_v3_atomic_ingress_seal_request(
-        build_v3_atomic_ingress_seal_request(request)
-    )
-    _validate_v3_atomic_ingress_payload(materialized)
-    draft = build_v3_atomic_draft_manifest(daily_spec, materialized)
-
-    assert "cash_open_quote_artifact" not in materialized
-    assert "cash_open_quote_evidence" not in draft["tables"]
-    assert "cash_open_quote_evidence" not in draft["lineage"]["source_units"]
-
-
-@pytest.mark.parametrize(
-    ("schema_version", "expected_role", "expected_price_fields"),
-    [
-        (None, "cash_execution_evidence", ["raw_price_atoms"]),
-        (
-            "cash_execution_evidence.v2",
-            "cash_execution_evidence_v2",
-            ["open_price_atoms", "close_price_atoms"],
-        ),
-    ],
-)
-def test_cash_evidence_schema_version_selects_manifest_role_without_changing_table_id(
-    tmp_path: Path,
-    schema_version: str | None,
-    expected_role: str,
-    expected_price_fields: list[str],
-) -> None:
-    request = _atomic_request(tmp_path, include_quote=False)
-    if schema_version is not None:
-        request["cash_evidence_artifact"]["evidence_schema_version"] = schema_version
-
-    materialized = materialize_v3_atomic_ingress_seal_request(
-        build_v3_atomic_ingress_seal_request(request)
-    )
-    _validate_v3_atomic_ingress_payload(materialized)
-    draft = build_v3_atomic_draft_manifest(_spec(), materialized)
-    table = draft["tables"]["cash_execution_evidence"]
-
-    assert table["table_id"] == "cash_execution_evidence"
-    assert table["role"] == expected_role
-    assert [
-        field["name"]
-        for field in table["ordered_fields"]
-        if "price_atoms" in field["name"]
-    ] == expected_price_fields
 
 
 def test_cash_v2_handoff_keeps_parent_row_budget_and_counts_encoded_bytes(
@@ -329,3 +230,108 @@ def test_numeric_string_aggregate_reservation_is_rejected_with_typed_error(
 
     with pytest.raises(MarketDataContractError):
         materialize_v3_atomic_ingress_seal_request(request)
+
+
+def test_explicit_quote_artifact_flows_into_v3_atomic_request_and_draft_current(tmp_path: Path) -> None:
+    raw_request = _current_atomic_request(tmp_path)
+    request = build_v3_atomic_ingress_seal_request(raw_request)
+    materialized = materialize_v3_atomic_ingress_seal_request(request)
+    _validate_v3_atomic_ingress_payload(materialized)
+
+    draft = build_v3_atomic_draft_manifest(_spec(), materialized)
+    quote = raw_request["cash_open_quote_artifact"]
+    assert materialized["cash_open_quote_artifact"] == quote
+    assert draft["tables"]["cash_open_quote_evidence"]["path"] == quote[
+        "artifact_relative_path"
+    ]
+    assert draft["tables"]["cash_open_quote_evidence"]["role"] == (
+        "cash_open_quote_evidence_v1"
+    )
+    assert draft["tables"]["cash_open_quote_evidence"]["row_count"] == 1
+    assert "cash_open_quote_evidence" in draft["lineage"]["source_units"]
+
+
+def test_quote_artifact_omission_preserves_ordinary_v3_shape_current(tmp_path: Path) -> None:
+    raw_request = _current_atomic_request(tmp_path, include_quote=False)
+    request = build_v3_atomic_ingress_seal_request(raw_request)
+    materialized = materialize_v3_atomic_ingress_seal_request(request)
+    _validate_v3_atomic_ingress_payload(materialized)
+
+    draft = build_v3_atomic_draft_manifest(_spec(), materialized)
+    assert "cash_open_quote_artifact" not in materialized
+    assert "cash_open_quote_evidence" not in draft["tables"]
+    assert "cash_open_quote_evidence" not in draft["lineage"]["source_units"]
+
+
+def test_daily_execution_bar_descriptor_does_not_synthesize_quote_evidence_current(
+    tmp_path: Path,
+) -> None:
+    request = _current_atomic_request(tmp_path, include_quote=False)
+    request["execution_artifact"]["source_identity"] = {
+        "schema_version": "connector_source_identity.v1",
+        "stream_role": "execution",
+        "source_kind": "provider_bars",
+        "canonical_source_id": "execution_1d",
+        "provider_id": "synthetic-fixture",
+        "connector_id": "synthetic-execution-v1",
+    }
+    daily_spec = _spec()
+    daily_spec["execution_stream"]["bar_spec"] = {"step": 1, "unit": "day"}
+    daily_spec["execution_stream"]["timestamp_semantics"] = {
+        "timestamp_convention": "bar_close",
+        "interval_boundary": "left_open_right_closed",
+        "availability_policy": "bar_close",
+    }
+
+    materialized = materialize_v3_atomic_ingress_seal_request(
+        build_v3_atomic_ingress_seal_request(request)
+    )
+    _validate_v3_atomic_ingress_payload(materialized)
+    draft = build_v3_atomic_draft_manifest(daily_spec, materialized)
+
+    assert "cash_open_quote_artifact" not in materialized
+    assert "cash_open_quote_evidence" not in draft["tables"]
+    assert "cash_open_quote_evidence" not in draft["lineage"]["source_units"]
+
+
+@pytest.mark.parametrize(
+    ("schema_version", "expected_role", "expected_price_fields"),
+    [
+        (None, "cash_execution_evidence", ["raw_price_atoms"]),
+        (
+            "cash_execution_evidence.v2",
+            "cash_execution_evidence_v2",
+            ["open_price_atoms", "close_price_atoms"],
+        ),
+    ],
+)
+def test_cash_evidence_schema_version_selects_manifest_role_without_changing_table_id_current(
+    tmp_path: Path,
+    schema_version: str | None,
+    expected_role: str,
+    expected_price_fields: list[str],
+) -> None:
+    request = _current_atomic_request(tmp_path, include_quote=False)
+    if schema_version is not None:
+        request["cash_evidence_artifact"]["evidence_schema_version"] = schema_version
+
+    materialized = materialize_v3_atomic_ingress_seal_request(
+        build_v3_atomic_ingress_seal_request(request)
+    )
+    _validate_v3_atomic_ingress_payload(materialized)
+    draft = build_v3_atomic_draft_manifest(_spec(), materialized)
+    table = draft["tables"]["cash_execution_evidence"]
+
+    assert table["table_id"] == "cash_execution_evidence"
+    assert table["role"] == expected_role
+    assert [
+        field["name"]
+        for field in table["ordered_fields"]
+        if "price_atoms" in field["name"]
+    ] == expected_price_fields
+
+
+def _current_atomic_request(root: Path, *, include_quote: bool = True) -> dict[str, Any]:
+    request = _atomic_request(root, include_quote=include_quote)
+    request["aggregate_metadata"]["max_rows"] = 65_536
+    return request

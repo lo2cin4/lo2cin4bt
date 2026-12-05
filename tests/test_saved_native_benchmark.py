@@ -397,6 +397,9 @@ def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
         def read_scope(self):
             from contextlib import nullcontext
             return nullcontext()
+        def matrix_snapshot_scope(self):
+            from contextlib import nullcontext
+            return nullcontext()
         def read_verified_json_bytes(self, run, path):
             return self.verify_artifact_path(run, path), Path(path).read_bytes()
         def commit_path(self, _): return commit
@@ -542,8 +545,9 @@ def test_cash_prepare_reuses_shared_inputs_without_cross_candidate_leaks(tmp_pat
             return {"content_hash": "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()}
         def read_verified_json_bytes(self, run, path):
             return self.verify_artifact_path(run, path), Path(path).read_bytes()
-        def load_committed(self, _run):
-            return {"artifacts": [{"artifact_type": "engine_request_collection.v2", "relative_path": str(request_path.relative_to(tmp_path))}]}
+        def matrix_artifacts_by_type(self, _run, artifact_type):
+            assert artifact_type == "engine_request_collection.v2"
+            return [{"artifact_type": artifact_type, "relative_path": str(request_path.relative_to(tmp_path))}]
     registry = SimpleNamespace(result_packages=Store(), resolve_run_paths=lambda _: {"snapshot_dir": snapshot}, app_paths={"root": tmp_path})
     opened = []
     class Bundle:
@@ -576,9 +580,9 @@ def test_matrix_route_asgi_defaults_and_deferred_query(tmp_path, monkeypatch):
     from app.api.service import AppAPIService
     monkeypatch.setattr(AppAPIService, "_prewarm_rust_batch_services", lambda self: None)
     calls = []
-    def matrix(self, run_id, *, include_benchmark=True):
-        calls.append((run_id, include_benchmark))
-        return {"include_benchmark": include_benchmark}
+    def matrix(self, run_id, *, include_benchmark=True, projection="full"):
+        calls.append((run_id, include_benchmark, projection))
+        return {"include_benchmark": include_benchmark, "projection": projection}
     monkeypatch.setattr(AppAPIService, "parameter_matrix", matrix)
     app = create_app(tmp_path)
     async def invoke(query):
@@ -592,9 +596,10 @@ def test_matrix_route_asgi_defaults_and_deferred_query(tmp_path, monkeypatch):
         await app(scope, receive, send)
         assert messages[0]["status"] == 200
         return json.loads(b"".join(m.get("body", b"") for m in messages).decode())
-    assert asyncio.run(invoke(b"")) == {"include_benchmark": True}
-    assert asyncio.run(invoke(b"include_benchmark=false")) == {"include_benchmark": False}
-    assert calls == [("run-1", True), ("run-1", False)]
+    assert asyncio.run(invoke(b"")) == {"include_benchmark": True, "projection": "full"}
+    assert asyncio.run(invoke(b"include_benchmark=false")) == {"include_benchmark": False, "projection": "full"}
+    assert asyncio.run(invoke(b"projection=basic")) == {"include_benchmark": True, "projection": "basic"}
+    assert calls == [("run-1", True, "full"), ("run-1", False, "full"), ("run-1", True, "basic")]
 
 
 def test_wfa_cash_parent_source_reference_is_owned_and_fail_closed(tmp_path):
@@ -659,7 +664,7 @@ def test_wfa_cash_primary_rebuild_rejects_changed_source_terms(monkeypatch,tmp_p
     from backtester.SavedBenchmark_backtester import _validate_wfa_cash_primary_source
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
     repo=Path(__file__).resolve().parents[1]
-    loaded=ConfigLoader().load_config(str(repo/"workspace/wfa/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
+    loaded=ConfigLoader().load_config(str(repo/"backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json"))
     assert loaded is not None
     effective=loaded.backtester_config["strategy_run_config"]
     context=loaded.source_context
@@ -674,7 +679,7 @@ def test_wfa_cash_primary_rebuild_rejects_changed_source_terms(monkeypatch,tmp_p
         _validate_wfa_cash_primary_source(context,declaration,bad,tmp_path/"manifest.json")
 
 
-@pytest.mark.parametrize("profile", ["baseline", "equal_weight"])
+@pytest.mark.parametrize("profile", ["baseline", "vti_35"])
 def test_wfa_cash_primary_rebuild_allocation_profile(profile, monkeypatch, tmp_path):
     import copy
     from backtester import StockPriceBasisConfig_backtester as basis
@@ -684,7 +689,7 @@ def test_wfa_cash_primary_rebuild_allocation_profile(profile, monkeypatch, tmp_p
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
 
     repo = Path(__file__).resolve().parents[1]
-    loaded = ConfigLoader().load_config(str(repo / "workspace/wfa/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
+    loaded = ConfigLoader().load_config(str(repo / "backtester/contracts/strategy/examples/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
     context = loaded.source_context
     config = materialize_wfa_allocation_candidate(loaded.backtester_config["strategy_run_config"], context["allocation_search"], profile)
     window = {"history_start": "2024-01-02", "start": "2024-01-03", "end": "2024-01-04"}
@@ -715,7 +720,7 @@ def test_wfa_cash_primary_rebuild_fixed_rolling(monkeypatch, tmp_path):
     from validation_workflow.ConfigLoader_validation_workflow import ConfigLoader
 
     repo = Path(__file__).resolve().parents[1]
-    loaded = ConfigLoader().load_config(str(repo / "workspace/wfa/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
+    loaded = ConfigLoader().load_config(str(repo / "backtester/contracts/strategy/examples/wfa-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"))
     context = dict(loaded.source_context)
     context.pop("allocation_search")
     config = primary_config(context["normalized_strategy_run"])

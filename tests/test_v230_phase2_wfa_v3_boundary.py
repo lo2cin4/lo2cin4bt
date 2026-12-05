@@ -33,6 +33,7 @@ def test_wfa_rust_window_reuses_the_original_sealed_v3_bundle(
     sealed_v3 = SimpleNamespace(manifest_path=sealed_root / "manifest.json")
     runner = object.__new__(UnifiedPortfolioWFARunner)
     runner.market_data_bundle = sealed_v3
+    runner.artifact_output_dir = tmp_path / "outputs"
     candidate_id = canonical_candidate_id(
         "wfa_v3_contract_probe",
         "walk_forward_analysis",

@@ -18,7 +18,7 @@
 | `indicator.momentum` | 按資料列數計算動能（Momentum） | `source`, `period` |
 | `indicator.calendar_return` | 按已完成月份計算回報；可表達最近一個月及 12-1 動能 | `source`, `sampling`, `start_lag`, `end_lag` |
 | `indicator.volatility` | 滾動年化波動率（Annualized Volatility） | `source`, `period`, `annualize` |
-| `indicator.rsi` | 相對強弱指數（RSI） | `source`, `period` |
+| `indicator.rsi` | 相對強弱指數（RSI） | `source`, `period`, `smoothing`（預設 simple；wilder 以首 N 次連續變動初始化，遇缺值重新暖機，沿用所有依賴的最晚可用時間） |
 | `indicator.macd` | 移動平均匯聚背馳（MACD）的線、訊號線或柱狀值 | `source`, `fastperiod`, `slowperiod`, `signalperiod`, `output` |
 | `indicator.atr` | 平均真實波幅（ATR） | `high_source`, `low_source`, `close_source`, `period`, `method` |
 | `indicator.bollinger` | 保力加通道（Bollinger Bands）的中、上、下、寬度或百分比位置 | `source`, `period`, `stddev`, `band` |
@@ -127,3 +127,51 @@ runnable。
 中央 authority 必須涵蓋 allowed runtime sites 的完整 current `build_registry()` supported
 pair set（目前 71 組），且 focused parity test 必須 exact-set 相等並拒絕重複宣告。這保留
 現有公開積木的可組合性，同時令未同步 authority/evidence 的未來 registry addition fail closed。
+
+
+### Quarterly rebalancing, percentage ranks and partial target adjustment
+
+A daily rank or fixed allocation may use `calendar.quarter_start` and
+`calendar.quarter_end` on official trading sessions. The first observed session
+uses the existing month-start convention. An incomplete final quarter has no
+end signal solely because input data stopped. A next-open rank uses the decision
+from the previous completed session.
+
+For long-only ranks replace `top_n` with `top_pct`. For signed ranks replace
+each fixed side independently with `long_top_pct` or `short_bottom_pct`.
+Percentages are in (0, 1] and their sum cannot exceed one. The Rust selector
+counts only eligible instruments with finite scores on the decision row.
+Rounding defaults to `floor`. `round` breaks halves upward and `ceil` rounds up.
+A zero count leaves that side flat. The long side takes its ranked slots first
+when rounding leaves too few distinct instruments for both tails. An explicit
+holdings cap still applies.
+
+Under `rebalance`, `adjustment_fraction` defaults to 1. An adjustment of 0.25
+moves one quarter of the distance from current marked holdings to the ideal
+target. `initial_entry` defaults to `full`; choose `partial` to apply the same
+fraction on first entry. For example, +0.40 moving toward -0.40 at 0.25
+produces +0.20. Cash and margin accounts size from actual signed quantity and
+the causal reference quote, then round once to the venue lot increment.
+
+### 官方交易日排程與截至本期回報
+
+日線換倉使用封存的交易所 session label。以 `calendar.month_nth_trading_day` 的正整數 `ordinal` 指定月內交易日序數。以 `calendar.weekday` 的 `weekday` 指定英文星期全名，可用 `window.offset_days` 指定相鄰曆日與 `same_week`、`same_month` 限制。官方休市跳過整窗，開市缺行情會拒收。
+
+`return.period_to_date` 取決策價格流的 `close`，`period` 支援 month、quarter、year。以前一週期最後正式交易日收市作基準。基準缺失或價格無效時為 NaN。
+
+百分比選股以股池及 max_positions 的較小值為上限。超額時按取整後兩側需求比例分配，剩餘一席給餘數較大一側，餘數相同則留空。`initial_entry` 依該換倉相位前的實際持倉判斷。整股取整後仍空倉、清倉後再進場，都會重新套用首倉設定。
+
+
+### 決策快照與獨立成交視窗
+
+在 `rebalance.trigger` 指定官方交易日條件，配合 `rebalance.event_window.op = target.event_window`。目標可使用固定 `weights`，或以 `when` 比較具名特徵後，在 `weights_if_true` 與 `weights_if_false` 中選取其一。支援巢狀 `all`、`any` 與 `gt/ge/lt/le/eq`。多標的執行特徵須指定 `symbol`。所有分支限投資池內的非負權重，總和最多為一，全零代表保持現金。
+
+`missing = require_all_inputs` 要求每項輸入都已可用，即使其中一項已足夠決定布林值。每次決策記錄來源交易日、觀察與可用時間、實際輸入、選定權重及預定進出時段。外部觀察按來源交易日查找，可用時間必須早於入場拍賣。使用者應核對資料集聲明的發布時間模型。
+
+`fill_model.actions` 宣告一個 entry/set_target_weights 及一個 exit/flatten。每個動作各自指定 open 或 close。入場偏移以決策後的交易日計算。退出可選 `exit_anchor = entry` 加正交易日偏移，或 `month_end` 加零偏移。窗口內維持原持倉至退出，費用由共用帳本計算。
+
+### 已公告事件與閒置現金
+
+策略可在既有 `target.event_window` 使用 `exit_anchor: announced_end`，提交含 `event_id`、`published_at`、`start`、`end` 的公告修訂紀錄。每個決策收市只讀取此前已公布的最新修訂。入場拍賣落在開始日前一個官方交易日，退場拍賣使用當時鎖定的結束日。同一事件完成決策後不再排程。
+
+現金帳戶可選用 `simulation.account.idle_cash_interest_policy`。以 `rate_feature_id` 指向含顯式發布時間的封存外部欄位，單位為年化小數（精度至十億分之一），以 `day_count` 指定 ACT/360 或 ACT/365。引擎從評分期首列起，以上一收市前已公布且在有效期內的利率，按實際曆日數計算相鄰收市後自由現金的單利，下個交易日開市處理委託前入帳。首列沒有上一期，因此沒有期初利息。共用帳戶每期只入帳一次，金額按貨幣最小增量取最接近的偶數。支援即時交割的 v4／v5 共用帳。未啟用計息的設定維持原有帳本語義。

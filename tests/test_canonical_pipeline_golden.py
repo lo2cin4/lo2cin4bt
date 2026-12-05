@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,26 +12,10 @@ from runtime_transport.rust_core_bridge import (
     run_plot_bundle_via_cli,
 )
 from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
-from tests.test_strategy_run_examples_runtime import (
-    _domain_values,
-    _load_example,
-    _run_example,
-    _with_full_matrix_retention,
-)
-from tests.test_unified_portfolio_wfa_runner import (
-    _canonical_strategy_config,
-    _market_data,
-    _wfa_runner,
-)
+from tests.support.weight_baseline_fixtures import GOLDEN as _GOLDEN, run_weight_baseline_case
+from tests.support.golden_wfa_fixtures import canonical_strategy_config, market_data, wfa_runner
 
 
-_FIXTURE_PATH = (
-    Path(__file__).resolve().parent
-    / "fixtures"
-    / "golden"
-    / "canonical_pipeline_golden_v1.json"
-)
-_GOLDEN = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 _PUBLIC_STRATEGY_KEYS = tuple(_GOLDEN["public_strategies"])
 _RUST_COLD_BUILD_TEST_TIMEOUT_SECONDS = 600
 
@@ -44,42 +27,6 @@ def _assert_optional_approx(actual: Any, expected: Any) -> None:
         assert actual == pytest.approx(expected, rel=1e-12, abs=1e-12)
     else:
         assert actual == expected
-
-
-def _bounded_matrix(
-    config: dict[str, Any],
-    rows: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    out = _with_full_matrix_retention(config)
-    pinned: dict[str, list[Any]] = {}
-    for row in rows or []:
-        for name, value in dict(row.get("resolved_params") or {}).items():
-            bucket = pinned.setdefault(name, [])
-            if value not in bucket:
-                bucket.append(value)
-    out["parameter_domains"] = {
-        name: {
-            "type": "set",
-            "values": pinned[name] if name in pinned else _domain_values(spec)[:2],
-        }
-        for name, spec in dict(out.get("parameter_domains") or {}).items()
-    }
-    if isinstance(out.get("combo_limits"), dict):
-        out["combo_limits"].pop("execution_selection", None)
-    return out
-
-
-def _run_public_strategy(case: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
-    config = _load_example(case["example"])
-    # canonical_pipeline_golden_v1.json pins the weight-based canonical timeline
-    # baseline (starting_balance=100.0) captured before cash_quantity_execution.v3
-    # and tradable_benchmark were added to the public examples.
-    config["simulation"] = {"account": {"starting_balance": 100.0}}
-    if isinstance(config.get("data"), dict):
-        config["data"].pop("tradable_benchmark", None)
-    if case["bounded_matrix"]:
-        config = _bounded_matrix(config, case.get("rows"))
-    return _run_example(config, tmp_path)
 
 
 @pytest.mark.golden
@@ -117,7 +64,7 @@ def test_public_strategy_matches_canonical_rust_golden(
     tmp_path: Path,
 ) -> None:
     case = _GOLDEN["public_strategies"][strategy_key]
-    result = _run_public_strategy(case, tmp_path / strategy_key)
+    result = run_weight_baseline_case(strategy_key, tmp_path / strategy_key)
     actual_rows = result["portfolio_results"]
     assert len(actual_rows) == len(case["rows"])
 
@@ -250,12 +197,12 @@ def test_plotter_matches_plot_bundle_golden() -> None:
 
 
 @pytest.mark.golden
-def test_wfa_matches_selected_optimum_golden() -> None:
+def test_wfa_matches_selected_optimum_golden(tmp_path) -> None:
     expected = _GOLDEN["wfa"]
     runner_mod = importlib.import_module(
         "validation_workflow.UnifiedPortfolioWFARunner_validation_workflow"
     )
-    strategy_config = _canonical_strategy_config(
+    strategy_config = canonical_strategy_config(
         {
             "metadata": {"strategy_id": "golden_wfa_probe"},
             "universe": {"symbols": ["AAA", "BBB"]},
@@ -281,9 +228,9 @@ def test_wfa_matches_selected_optimum_golden() -> None:
             "fill_model": {"cost": {"transaction_cost": 0.0, "slippage": 0.0}},
         }
     )
-    result = _wfa_runner(
-        runner_mod,
-        market_data=_market_data(),
+    result = wfa_runner(
+        runner_mod, tmp_path,
+        market_data=market_data(),
         strategy_config=strategy_config,
         wfa_config={
             "windowing": {"train_size": 35, "test_size": 10, "step_size": 20},
@@ -310,8 +257,7 @@ def test_canonical_pipeline_end_to_end_reaches_metrics_and_plot_bundle(
     tmp_path: Path,
 ) -> None:
     expected = _GOLDEN["end_to_end"]
-    strategy_case = _GOLDEN["public_strategies"][expected["strategy_key"]]
-    run = _run_public_strategy(strategy_case, tmp_path / "end_to_end")
+    run = run_weight_baseline_case(expected["strategy_key"], tmp_path / "end_to_end")
     result = run["portfolio_results"][0]
     validation = result.validation_report["result_validation"]
     metrics = compute_metrics_for_frame(

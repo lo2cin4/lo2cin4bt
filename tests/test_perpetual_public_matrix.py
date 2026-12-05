@@ -58,7 +58,7 @@ def test_matrix_runner_uses_one_normal_native_batch_with_config_variants(
     monkeypatch.setattr(_ENGINE_SERVICE_CLIENT, "execute_engine_request_batch", batch)
     monkeypatch.setattr(_ENGINE_SERVICE_CLIENT, "execute_engine_request", single)
     bundle = SimpleNamespace(
-        read_manifest=lambda: {},
+        read_manifest=lambda: {"tables": {"execution_rows": {"row_count": 1}}},
         manifest_path=tmp_path / "manifest.json",
         validate_against_engine_request=lambda request: None,
     )

@@ -21,6 +21,72 @@ from .cash_financial_detail_contract import CashFinancialDetailError
 from .candidate_detail_contract import CandidateDetailContractError
 
 
+def validate_maximum_drawdown_segment(segment, stats, valuations):
+    """Fail-closed validation of Rust's maximum_drawdown_segment against native rows."""
+    maximum = stats.get('maximum_drawdown')
+    longest = stats.get('longest_observed_duration_ns')
+    has_negative = (
+        type(maximum) in (int, float)
+        and math.isfinite(maximum)
+        and maximum < 0
+    )
+    if not has_negative:
+        if segment is not None:
+            raise ValueError('Rust maximum drawdown segment present without negative drawdown')
+        return
+    if not isinstance(segment, dict):
+        raise ValueError('Rust maximum drawdown segment missing for negative drawdown')
+    dur_str = segment.get('duration_ns')
+    if (
+        not isinstance(dur_str, str)
+        or not re.fullmatch(r'[0-9]{1,20}', dur_str)
+        or int(dur_str) > 2**64 - 1
+        or not isinstance(longest, str)
+        or not re.fullmatch(r'[0-9]{1,20}', longest)
+        or int(dur_str) > int(longest)
+        or segment.get('status') not in ('open', 'recovered')
+    ):
+        raise ValueError('Rust maximum drawdown segment duration/status invalid')
+    peak, first, trough, end = (
+        segment.get(key)
+        for key in (
+            'peak_row_index',
+            'first_underwater_row_index',
+            'trough_row_index',
+            'recovery_row_index',
+        )
+    )
+    if (
+        type(peak) is not int
+        or type(first) is not int
+        or type(trough) is not int
+        or not 0 <= peak < first <= trough < len(valuations)
+        or trough != stats.get('deepest_drawdown_row_index')
+        or segment.get('peak_time_ns') != valuations[peak]['observation_time_ns']
+        or segment.get('trough_time_ns') != valuations[trough]['observation_time_ns']
+    ):
+        raise ValueError('Rust maximum drawdown segment peak/trough source differs')
+    dd = segment.get('drawdown')
+    if type(dd) not in (int, float) or not math.isfinite(dd) or abs(dd - maximum) > 1e-12:
+        raise ValueError('Rust maximum drawdown segment depth differs')
+    if segment['status'] == 'recovered':
+        if (
+            type(end) is not int
+            or not trough < end < len(valuations)
+            or segment.get('recovery_time_ns') != valuations[end]['observation_time_ns']
+            or segment.get('observed_until_time_ns') != valuations[end]['observation_time_ns']
+            or int(dur_str) != int(valuations[end]['observation_time_ns']) - int(valuations[peak]['observation_time_ns'])
+        ):
+            raise ValueError('Rust maximum drawdown recovered endpoint source differs')
+    elif (
+        end is not None
+        or segment.get('recovery_time_ns') is not None
+        or segment.get('observed_until_time_ns') != valuations[-1]['observation_time_ns']
+        or int(dur_str) != int(valuations[-1]['observation_time_ns']) - int(valuations[peak]['observation_time_ns'])
+    ):
+        raise ValueError('Rust maximum drawdown open endpoint source differs')
+
+
 class PerpetualDetailContractService:
     @staticmethod
     def _count_chart_bars(parquet, instrument, stream_id, window, has_sessions, start, end):
@@ -417,7 +483,7 @@ class PerpetualDetailContractService:
                 return dict(schema_version='perpetual_equity_report.v1', run_id=run_id, candidate_id=candidate_id,
                     source_hash=source_hash, scope='candidate', currency=currency, money_scale=scale,
                     available=False, reason=reason, capability_status='unavailable', valuation_row_count=row_count,
-                    definitions={}, statistics=None, months=[], years=[], recovery_segments=[],
+                    definitions={}, statistics=None, months=[], years=[], maximum_drawdown_segment=None, recovery_segments=[],
                     recovery_segments_omitted_count=0, display_points=[])
             if summary.get('result_materialization') == 'summary_only':
                 return unavailable('summary_only_replay_required')
@@ -554,6 +620,9 @@ class PerpetualDetailContractService:
                     or recovered == 0 and (p75 is not None or p90 is not None)
                     or recovered > 0 and (not duration(p75) or not duration(p90) or not int(p75) <= int(p90) <= int(longest))):
                     raise ValueError('Rust recovered duration percentiles invalid')
+                validate_maximum_drawdown_segment(
+                    response.get('maximum_drawdown_segment'), stats, valuations
+                )
                 for segment in response['recovery_segments']:
                     if (not isinstance(segment, dict) or not duration(segment.get('duration_ns'))
                         or int(segment['duration_ns']) > int(longest)
@@ -584,6 +653,7 @@ class PerpetualDetailContractService:
                        for period in response['months'] + response['years']):
                     raise ValueError('Rust observed period coverage differs')
             elif (not isinstance(response.get('reason'), str) or not response['reason'] or response.get('statistics') is not None
+                  or response.get('maximum_drawdown_segment') is not None
                   or any(response[key] for key in ('display_points', 'recovery_segments', 'months', 'years'))):
                 raise ValueError('Rust unavailable equity report is malformed')
             return response

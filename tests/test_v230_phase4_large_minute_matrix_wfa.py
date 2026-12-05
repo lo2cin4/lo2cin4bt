@@ -20,8 +20,10 @@ from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBac
 ROOT = Path(__file__).resolve().parents[1]
 STRATEGY_PATH = (
     ROOT
-    / "workspace"
-    / "runs"
+    / "backtester"
+    / "contracts"
+    / "strategy"
+    / "examples"
     / "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json"
 )
 CONTRACT_PATH = (

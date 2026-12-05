@@ -217,11 +217,17 @@ class CompositionSources:
             )
         account = config.get("simulation", {}).get("account", {})
         currency = account.get("base_currency")
-        if (
-            (account.get("balance_mode") != "cash" or account.get("account_type") != "usdt_perpetual" if perpetual_native else account.get("balance_mode") != "normalized_equity")
-            or not isinstance(currency, str)
-            or not currency.strip()
-        ):
+        mode, account_type = account.get("balance_mode"), account.get("account_type")
+        if perpetual_native:
+            source_account_verified = mode == "cash" and account_type == "usdt_perpetual"
+        elif cash_native:
+            source_account_verified = mode == "normalized_equity" or (
+                mode == "cash" and account_type in {"cash", "margin"}
+            )
+        else:
+            # Historical normalized NAV is retained behind the verified saved-artifact reader.
+            source_account_verified = mode == "normalized_equity"
+        if not source_account_verified or not isinstance(currency, str) or not currency.strip():
             _fail(
                 "source_nav_unsupported",
                 "Require normalized after-cost NAV and an explicit source valuation currency",

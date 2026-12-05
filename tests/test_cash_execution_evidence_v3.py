@@ -169,3 +169,109 @@ def test_v3_prior_capacity_excludes_delayed_same_row_and_open_boundary() -> None
     result = materialize_cash_execution_evidence_v3(parent, _terms(), capacity_bars=capacities)
     assert result.loc[0, "capacity_source_row_id"] == "eligible"
     assert result.loc[0, "capacity_completed_at"] == pd.Timestamp("2026-09-17T20:00:00Z")
+
+
+def test_v3_accepts_exact_us_pre_decimalization_sixtyfourth_ticks_on_subcent_grid() -> None:
+    # Exact SPY 1993-01-29..2001-01-19 Yahoo Finance quotes:
+    # 43.96875 = 1407/32 -> 43969 (nearest mill, residual 0.00025)
+    # 43.9375  = 703/16  -> 43938 (exact midpoint 43937.5 -> round-half-even to 43938)
+    # 44.8125  = 717/16  -> 44812 (exact midpoint 44812.5 -> round-half-even to 44812)
+    # 133.453125 = 8541/64 -> 133453 (nearest mill, residual 0.000125)
+    # 134.015625 = 8577/64 -> 134016 (nearest mill, residual 0.000375)
+    bars = pd.DataFrame(
+        [
+            {
+                "source_row_id": "spy-1993-01-29",
+                "execution_stream_id": "execution_daily",
+                "symbol": "SPY",
+                "session_label": "1993-01-29",
+                "event_timestamp": "1993-01-29T21:00:00Z",
+                "available_timestamp": "1993-01-29T21:00:00Z",
+                "bar_open_timestamp": "1993-01-29T14:30:00Z",
+                "open": 43.96875,
+                "high": 43.96875,
+                "low": 43.75,
+                "close": 43.9375,
+                "volume": 1003200.0,
+            },
+            {
+                "source_row_id": "spy-1993-02-03",
+                "execution_stream_id": "execution_daily",
+                "symbol": "SPY",
+                "session_label": "1993-02-03",
+                "event_timestamp": "1993-02-03T21:00:00Z",
+                "available_timestamp": "1993-02-03T21:00:00Z",
+                "bar_open_timestamp": "1993-02-03T14:30:00Z",
+                "open": 44.40625,
+                "high": 44.84375,
+                "low": 44.375,
+                "close": 44.8125,
+                "volume": 529400.0,
+            },
+            {
+                "source_row_id": "spy-2001-01-19",
+                "execution_stream_id": "execution_daily",
+                "symbol": "SPY",
+                "session_label": "2001-01-19",
+                "event_timestamp": "2001-01-19T21:00:00Z",
+                "available_timestamp": "2001-01-19T21:00:00Z",
+                "bar_open_timestamp": "2001-01-19T14:30:00Z",
+                "open": 133.453125,
+                "high": 136.25,
+                "low": 133.0,
+                "close": 134.015625,
+                "volume": 9000000.0,
+            },
+        ]
+    )
+    terms = replace(_terms(), price_scale=3, price_increment=1, money_scale=9)
+    result = materialize_cash_execution_evidence_v3(bars, terms)
+
+    assert list(result["open_price_atoms"]) == ["43969", "44406", "133453"]
+    assert list(result["close_price_atoms"]) == ["43938", "44812", "134016"]
+    assert list(result["open_source_precision"]) == [
+        "exact_fractional_sixtyfourth_float64",
+        "exact_fractional_sixtyfourth_float64",
+        "exact_fractional_sixtyfourth_float64",
+    ]
+    assert list(result["close_source_precision"]) == [
+        "exact_fractional_sixtyfourth_float64",
+        "exact_fractional_sixtyfourth_float64",
+        "exact_fractional_sixtyfourth_float64",
+    ]
+    assert list(result["open_normalization_method"]) == [
+        "nearest_tick_round_half_even_from_exact_sixtyfourth",
+        "nearest_tick_round_half_even_from_exact_sixtyfourth",
+        "nearest_tick_round_half_even_from_exact_sixtyfourth",
+    ]
+    assert list(result["close_normalization_method"]) == [
+        "nearest_tick_round_half_even_from_exact_sixtyfourth",
+        "nearest_tick_round_half_even_from_exact_sixtyfourth",
+        "nearest_tick_round_half_even_from_exact_sixtyfourth",
+    ]
+    assert result.loc[0, "open_source_f64_bits"] == "4045fc0000000000"
+    assert result.loc[0, "close_source_f64_bits"] == "4045f80000000000"
+
+
+def test_v3_rejects_non_sixtyfourth_bad_prices_and_coarse_cent_grid_fractional_ticks() -> None:
+    terms_scale3 = replace(_terms(), price_scale=3, price_increment=1, money_scale=9)
+
+    # Corrupted arbitrary off-tick price near 43.96875 must fail closed.
+    bars = _bars(43.9688)
+    with pytest.raises(ValueError, match="not exactly widened from binary32"):
+        materialize_cash_execution_evidence_v3(bars, terms_scale3)
+
+    # Binary32-widened price outside half binary32 ULP that is NOT an exact 1/16, 1/32, 1/64 tick must fail closed.
+    bars = _bars(float(struct.unpack("!f", struct.pack("!f", 43.96885))[0]))
+    with pytest.raises(ValueError, match="outside half binary32 ULP"):
+        materialize_cash_execution_evidence_v3(bars, terms_scale3)
+
+    # Finer dyadic denominator (1/128 = 0.0078125) is outside historical 1/64 US equity tick boundary and must fail closed.
+    bars = _bars(43.9765625)
+    with pytest.raises(ValueError, match="outside half binary32 ULP"):
+        materialize_cash_execution_evidence_v3(bars, terms_scale3)
+
+    # Coarse cent grid (price_scale=2, tick=0.01 > 0.001) must NOT silently round 1/32 or 1/16 fractional prices.
+    bars = _bars(43.96875)
+    with pytest.raises(ValueError, match="outside half binary32 ULP"):
+        materialize_cash_execution_evidence_v3(bars, _terms())

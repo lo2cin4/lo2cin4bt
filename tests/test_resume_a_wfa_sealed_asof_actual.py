@@ -26,6 +26,10 @@ def test_resume_a_wfa_sealed_asof_two_candidates_and_oos(
     bundle_mod = __import__("dataloader.market_data_bundle", fromlist=["dummy"])
 
     config = json.loads(KOSPI_SNDK_CONFIG.read_text(encoding="utf-8"))
+    # The retained raw fixture predates stock-basis/settlement evidence. Replay
+    # the historical normalized-equity contract against that exact source.
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
     _bind_fixture_provider(config, start_date="2024-03-01", end_date="2024-07-08")
     config["data"]["provider"] = "yfinance"
     config["platform"]["workflow_id"] = "walk_forward_analysis"
@@ -62,9 +66,10 @@ def test_resume_a_wfa_sealed_asof_two_candidates_and_oos(
     config["parameter_domains"] = {"threshold": [100, 101]}
     config["metadata"]["strategy_id"] = "resume_a_wfa_sealed_asof_two_candidate_actual"
     strategy_config = _canonical_strategy_config(config)
-    _unused_request = request_mod.build_engine_request(
+    request = request_mod.build_engine_request(
         strategy_config, request_id="test:resume_a:sealed-asof", run_scope="single"
     )
+    assert request["simulation"]["account"]["balance_mode"] == "normalized_equity"
     manifest, bundle_root = _seal_kospi_sndk_reference_bundle(
         tmp_path, asof_policy=True
     )
