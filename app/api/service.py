@@ -24,6 +24,7 @@ from uuid import uuid4
 from urllib.parse import urlparse
 
 import pandas as pd
+from app.runtime.file_generation import FileGenerations
 from app.runtime.registry import AppRegistry
 from app.runtime.strategy_series import load_strategy_series_identity
 from app.runtime.result_package import ResultPackageError
@@ -52,6 +53,7 @@ from .candidate_detail_contract import (
     CandidateDetailContractService,
 )
 from .metrics_contract_payload import MetricsContractPayloadService
+from .metrics_selector_index import SelectorEvidence
 from .shared_chart_series import ResponseBudgetExceededError, SharedChartSeriesStore
 from app.runtime.artifact_coordination import registry_scope, serialized_projection
 from .static_result_projections import (
@@ -126,6 +128,8 @@ class AppAPIService:
             datetime.now().astimezone().isoformat(timespec="seconds")
         )
         self._parameter_review_templates_lock = threading.RLock()
+        self._metrics_selector_lock = threading.Lock()
+        self._metrics_selector_entries = {}
         self.registry = AppRegistry(self.repo_root)
         self.runtime = AppRuntimeService(
             self.repo_root,
@@ -641,36 +645,115 @@ class AppAPIService:
         )
         return "xdg-open"
 
+    def prewarm_metrics_selector(self) -> None:
+        try:
+            self.metrics_runs()
+        except Exception:
+            # Startup remains independent of saved results. The HTTP reader
+            # will retry validation and preserve the original rejection.
+            LOGGER.debug("Metrics selector prewarm did not finish", exc_info=True)
+
     def metrics_runs(self) -> List[Dict[str, Any]]:
         with self.registry.result_packages.read_scope():
             return self._metrics_runs_scoped()
 
     def _metrics_runs_scoped(self) -> List[Dict[str, Any]]:
-        autorunner_runs: List[Dict[str, Any]] = []
-        for row in self.registry.list_runs(module="autorunner"):
-            if (
-                row.get("status") not in {"completed", "partial"}
-                or not str(row.get("config_filename", "")).strip()
-                or self._is_hidden_sample_run(row)
-            ):
-                continue
-            run_id = str(row.get("run_id", ""))
-            cash_ledger = self._cash_ledger_run_projection(row)
-            if cash_ledger is not None:
-                autorunner_runs.append(cash_ledger)
-                continue
+        with self._metrics_selector_lock:
+            generations = FileGenerations()
+            current = {}
+            projected = []
+            refreshed = []
+            for row in self.registry.list_runs(module="autorunner", selector_generations=generations):
+                if (
+                    row.get("status") not in {"completed", "partial"}
+                    or not str(row.get("config_filename", "")).strip()
+                    or self._is_hidden_sample_run(row)
+                ):
+                    continue
+                run_id = row["run_id"]
+                cached = self._metrics_selector_entries.get(run_id)
+                try:
+                    if cached is not None:
+                        previous_row, evidence, result = cached
+                        if previous_row == row and evidence.matches(generations):
+                            current[run_id] = cached
+                            projected.append(result)
+                            continue
+                    evidence = SelectorEvidence.inspect(self, row, generations)
+                except OSError:
+                    # A filesystem without trustworthy generations is read
+                    # through the original validators on every request.
+                    evidence = None
+                self._metrics_selector_entries.pop(run_id, None)
+                result = self._metrics_selector_entry(row)
+                if evidence is not None:
+                    refreshed.append((run_id, row, evidence, result))
+                projected.append(result)
+            verified = FileGenerations()
+            for run_id, row, evidence, result in refreshed:
+                if not evidence.matches(verified):
+                    raise ResultPackageError("artifact_changed", run_id)
+                current[run_id] = (row, evidence, result)
+            self._metrics_selector_entries = current
+            return self._metrics_runs_with_history(copy.deepcopy(projected))
+
+    def _metrics_selector_entry(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        run_id = row["run_id"]
+        projected = self._cash_ledger_run_projection(row)
+        candidates = []
+        if projected is None:
             header = self._metrics_navigation_catalog(run_id)
-            manifest = self._artifact_manifest_if_published(run_id, artifact_types=_SELECTOR_ARTIFACT_TYPES)
-            projected = self._metrics_selector_run(row, strategy_summary=header["strategy_summary"], manifest=manifest)
-            projected["navigation_candidates"] = header["candidates"]
-            autorunner_runs.append(projected)
-        return self._metrics_runs_with_history(autorunner_runs)
+            # The manifest name is not part of the dropdown contract. The
+            # catalog above still authenticates its canonical inputs.
+            projected = self._metrics_selector_run(row, strategy_summary=header["strategy_summary"], manifest={"artifacts": []})
+            candidates = header["candidates"]
+        else:
+            # Older cash ledger-only runs may have no committed package. If
+            # one was published, never cache a row over damaged signed inputs.
+            authorities = self._artifact_manifest_if_published(
+                run_id, artifact_types=frozenset({"canonical_result_bundle_json", "engine_request_collection.v2"}),
+            )
+            for record in (authorities or {}).get("artifacts", []):
+                self.registry.result_packages.read_verified_json_bytes(run_id, Path(record["path"]))
+        result = {
+            key: projected[key]
+            for key in (
+                "run_id", "created_at", "completed_at", "status", "display_label",
+                "config_filename", "result_type", "candidate_id", "performance_claims",
+                "metrics_status", "strategy_display_label",
+            )
+            if key in projected
+        }
+        summary = projected.get("strategy_summary") or {}
+        result["strategy_summary"] = {
+            key: summary[key]
+            for key in (
+                "display_label", "asset_label", "strategy_profile_id", "workflow_id",
+                "workflow_label", "parameter_domains", "start_date", "end_date",
+            )
+            if key in summary
+        }
+        if projected.get("result_type") == "cash_ledger_only":
+            result["candidate_count"] = 1
+            result["single_candidate_parameters"] = {}
+            result["strategy_summary"].setdefault(
+                "display_label", projected.get("strategy_display_label") or projected["display_label"],
+            )
+        else:
+            result["candidate_count"] = len(candidates)
+            if len(candidates) == 1:
+                result["single_candidate_parameters"] = candidates[0]["parameters"]
+        identity = load_strategy_series_identity(self.registry, run_id)
+        result.update(series_id=identity.series_id, series_status=identity.status)
+        return result
 
     def _metrics_runs_with_history(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         grouped: Dict[str, List[Dict[str, Any]]] = {}
         for row in rows:
-            identity = load_strategy_series_identity(self.registry, str(row.get("run_id", "")))
-            grouped.setdefault(identity.series_id, []).append({**row, "series_id": identity.series_id, "series_status": identity.status})
+            if "series_id" not in row:
+                identity = load_strategy_series_identity(self.registry, str(row.get("run_id", "")))
+                row = {**row, "series_id": identity.series_id, "series_status": identity.status}
+            grouped.setdefault(row["series_id"], []).append(row)
         output = []
         for group in grouped.values():
             latest = max(group, key=lambda item: (str(item.get("created_at", "")), str(item.get("run_id", ""))))

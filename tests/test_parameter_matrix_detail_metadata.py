@@ -148,8 +148,8 @@ def test_summary_escape_rejected_by_real_package_verifier(tmp_path, monkeypatch)
     outside = tmp_path / "outside.json"
     outside.write_bytes(sp.read_bytes())
     original = service.registry.load_artifact_manifest
-    def manifest(run):
-        value = original(run)
+    def manifest(run, **filters):
+        value = original(run, **filters)
         value["artifacts"][0]["path"] = str(outside)
         return value
     monkeypatch.setattr(service.registry, "load_artifact_manifest", manifest)

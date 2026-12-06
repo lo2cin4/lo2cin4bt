@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from threading import Thread
 import io
 import mimetypes
 import subprocess
@@ -239,7 +241,16 @@ def create_app(
     mimetypes.add_type("font/ttf", ".ttf")
     mimetypes.add_type("font/woff2", ".woff2")
     service = AppAPIService(repo_root, product_root=product_root)
-    app = FastAPI(title="lo2cin4bt App API", version="2.3.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        Thread(
+            target=service.prewarm_metrics_selector,
+            name="metrics-selector-prewarm",
+            daemon=True,
+        ).start()
+        yield
+
+    app = FastAPI(title="lo2cin4bt App API", version="2.3.0", lifespan=lifespan)
     app.state.app_service = service
     app.include_router(composition_router(service))
     app.include_router(composition_export_router(service))

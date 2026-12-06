@@ -241,7 +241,9 @@ class _ParameterMatrixMixin:
         )
         # The committed artifact set, not a possibly empty projection, decides
         # whether canonical matrix metadata and candidate binding are required.
-        manifest = self.registry.load_artifact_manifest(run_id)
+        manifest = self.registry.load_artifact_manifest(
+            run_id, artifact_types=frozenset({"portfolio_matrix_summary_json", "portfolio_metadata_json"}),
+        )
         records = [
             item for item in manifest.get("artifacts", [])
             if item.get("artifact_type") == "portfolio_matrix_summary_json"

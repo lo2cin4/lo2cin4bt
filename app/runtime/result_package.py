@@ -79,6 +79,9 @@ class ResultPackageStore:
     @contextmanager
     def read_scope(self):
         """Reuse only validated manifests while comparing current commit bytes."""
+        if _read_scope_state.get() is not None:
+            yield
+            return
         token = _read_scope_state.set({})
         try:
             yield
@@ -485,8 +488,22 @@ class ResultPackageStore:
             ],
         }
 
-    def load_committed(self, run_id: str) -> dict[str, Any]:
-        """Read the committed manifest for registry/API projection only."""
+    def load_committed(
+        self, run_id: str, *, artifact_types: frozenset[str] | None = None,
+        artifact_filenames: frozenset[str] | None = None,
+    ) -> dict[str, Any]:
+        """Read the verified manifest, copying only requested artifact records."""
+
+        if artifact_types is not None or artifact_filenames is not None:
+            payload = self._verified_entry(run_id)["payload"]
+            return copy.deepcopy({
+                **payload,
+                "artifacts": [
+                    row for row in payload["artifacts"]
+                    if (artifact_types is not None and row["artifact_type"] in artifact_types)
+                    or (artifact_filenames is not None and Path(row["relative_path"]).name in artifact_filenames)
+                ],
+            })
 
         return self._load_committed(run_id)
 

@@ -51,8 +51,11 @@ export function runNavigationOption(run: any, language: Language) {
     || [summary.asset_label, String(summary.strategy_profile_id || '').replace(/_/g, ' ')].filter(Boolean).join(' · ')
     || (language==='zh-Hant'?'結果名稱未提供':'Result name unavailable')
   const candidates = Array.isArray(run?.navigation_candidates) ? run.navigation_candidates : []
-  const singleParams = candidates.length === 1 && candidates[0]?.parameters && typeof candidates[0].parameters === 'object'
-    ? Object.entries(candidates[0].parameters).map(([key, value]) => `${key}=${String(value)}`).join(' · ') : ''
+  const candidateCount = Number.isSafeInteger(run?.candidate_count) && run.candidate_count >= 0
+    ? run.candidate_count : candidates.length
+  const parameters = run?.single_candidate_parameters ?? (candidates.length === 1 ? candidates[0]?.parameters : undefined)
+  const singleParams = candidateCount === 1 && parameters && typeof parameters === 'object' && !Array.isArray(parameters)
+    ? Object.entries(parameters).map(([key, value]) => `${key}=${String(value)}`).join(' · ') : ''
   const domains = summary.parameter_domains && typeof summary.parameter_domains === 'object' ? summary.parameter_domains : {}
   const domainLabel = Object.entries(domains).map(([key, raw]: [string, any]) => {
     if (Array.isArray(raw)) return `${key}: ${raw.join(', ')}`
@@ -65,7 +68,8 @@ export function runNavigationOption(run: any, language: Language) {
   const rawDate = String(run?.created_at || '').trim()
   const match = rawDate.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
   const date = match ? `${match[1]} ${match[2]}` : rawDate.slice(0, 10)
-  const count = language==='zh-Hant' ? `${candidates.length}組` : `${candidates.length} candidates`
+  const count = language === 'zh-Hant' ? `${candidateCount}組`
+    : candidateCount === 1 ? '1 candidate' : `${candidateCount} candidates`
   const period = summary.start_date && summary.end_date ? `${summary.start_date} – ${summary.end_date}` : ''
   const runId = String(run.run_id || '')
   const suffix = runId.match(/^\d{8}_(.+)$/)?.[1] || runId

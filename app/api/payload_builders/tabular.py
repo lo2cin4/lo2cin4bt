@@ -282,7 +282,7 @@ class _TabularMixin:
 
     def _artifact_paths(self, run_id: str, artifact_type: str) -> List[Path]:
         try:
-            manifest = self.registry.load_artifact_manifest(run_id)
+            manifest = self.registry.load_artifact_manifest(run_id, artifact_types=frozenset({artifact_type}))
         except ResultPackageError as exc:
             if exc.is_preverification_absence:
                 return []

@@ -71,9 +71,19 @@ def test_cash_ledger_only_run_is_selectable_without_metrics_payload(tmp_path: Pa
         }
     )
 
+    service.registry.write_snapshot_file(run_id, "run_snapshot.json", {
+        "resolved_configs": {
+            "dataloader_config": {"fixture_payload": "x" * 25000},
+            "backtester_config": {"fixture_payload": "x" * 25000},
+            "wfa_config": {"fixture_payload": "x" * 25000},
+        },
+    })
     runs = service.metrics_runs()
     assert runs[0]["run_id"] == run_id
     assert runs[0]["result_type"] == "cash_ledger_only"
+    assert runs[0]["candidate_count"] == 1
+    assert runs[0]["single_candidate_parameters"] == {}
+    assert {"dataloader_config", "backtester_config", "wfa_config", "navigation_candidates"}.isdisjoint(runs[0])
     overview = service.metrics_overview(run_id)
     assert overview["result_type"] == "cash_ledger_only"
     assert overview["rows"][0]["backtest_id"] == candidate_id

@@ -17,6 +17,7 @@ from utils.path_resolver import (
 )
 from .module_identity import canonical_module_id, module_matches
 from .process_owner import current_boot_time, current_owner, interruption_code
+from .file_generation import FileGenerations
 from .result_package import ResultPackageStore
 from .result_dependencies import ResultDependencies
 
@@ -31,6 +32,7 @@ class AppRegistry:
         self.app_paths = ensure_app_outputs_structure(self.repo_root)
         self.result_packages = ResultPackageStore(self.app_paths["root"])
         self.result_dependencies = ResultDependencies(self.app_paths["root"])
+        self._selector_registry_rows = {}
 
     @staticmethod
     def _read_json(path: Path, default: Any) -> Any:
@@ -107,8 +109,10 @@ class AppRegistry:
         *,
         module: Optional[str] = None,
         status: Optional[str] = None,
+        selector_generations: FileGenerations | None = None,
     ) -> List[Dict[str, Any]]:
-        latest_runs = self._refresh_latest_runs_cache()
+        latest_runs = (self._refresh_latest_runs_cache() if selector_generations is None
+                       else self._read_selector_registry(selector_generations))
         rows: List[Dict[str, Any]] = []
         for item in latest_runs:
             if not isinstance(item, dict):
@@ -152,15 +156,12 @@ class AppRegistry:
         return self._read_json(path, {})
 
     def load_artifact_manifest(self, run_id: str, *, artifact_types: frozenset[str] | None = None, artifact_filenames: frozenset[str] | None = None) -> Dict[str, Any]:
-        package = self.result_packages.load_committed(run_id)
+        package = self.result_packages.load_committed(
+            run_id, artifact_types=artifact_types, artifact_filenames=artifact_filenames,
+        )
         artifacts = []
         for record in package["artifacts"]:
             relative = str(record["relative_path"])
-            if artifact_types is not None or artifact_filenames is not None:
-                type_match = artifact_types is not None and record["artifact_type"] in artifact_types
-                filename_match = artifact_filenames is not None and Path(relative).name in artifact_filenames
-                if not type_match and not filename_match:
-                    continue
             artifacts.append(
                 {
                     **record,
@@ -402,6 +403,37 @@ class AppRegistry:
             "error_count": registry_payload.get("error_count", 0),
             "registry_path": str(registry_path),
         }
+
+    def _read_selector_registry(self, generations: FileGenerations) -> List[Dict[str, Any]]:
+        """Read the same authoritative rows without rewriting latest_runs.json."""
+        root = self.app_paths["run_registry"]
+        with self._latest_runs_lock:
+            try:
+                entries = generations.directory(root)
+            except OSError:
+                return self._registry_summaries()
+            current = {}
+            for entry in entries.values():
+                name = entry[0]
+                if not name.endswith(".json"):
+                    continue
+                cached = self._selector_registry_rows.get(name)
+                if cached is not None and cached[0] == entry:
+                    current[name] = cached
+                    continue
+                try:
+                    generations.validate_entry(entry)
+                except OSError:
+                    return self._registry_summaries()
+                path = root / name
+                payload = self._read_json(path, {})
+                if isinstance(payload, dict) and payload.get("run_id"):
+                    current[name] = (entry, self._registry_summary(payload, path))
+            self._selector_registry_rows = current
+            return sorted(
+                (item[1] for item in current.values()),
+                key=lambda item: str(item.get("created_at") or ""), reverse=True,
+            )
 
     def _registry_summaries(self) -> List[Dict[str, Any]]:
         summaries: List[Dict[str, Any]] = []

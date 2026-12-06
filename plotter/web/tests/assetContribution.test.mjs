@@ -83,6 +83,16 @@ test('results sort by execution time and preserve descriptive labels',()=>{
   const option=sandbox.exports.runNavigationOption({run_id:'20261116_abc',created_at:'2026-11-16T10:42:00Z',strategy_summary:{display_label:'Alpha'},navigation_candidates:[{parameters:{period:50}}]},'en')
   assert.match(option.shortLabel,/2026-11-16 10:42.*Alpha.*period=50.*#abc/)
   assert.equal(option.value,'20261116_abc')
+  const labelFor = (fields, language) => sandbox.exports.runNavigationOption({
+    run_id: 'verified-run', strategy_summary: {display_label: 'Saved strategy'}, ...fields,
+  }, language).label
+  const ledger = {result_type: 'cash_ledger_only', candidate_count: 1}
+  assert.match(labelFor(ledger, 'zh-Hant'), /(?:^| \| )1組(?: \| |$)/)
+  assert.match(labelFor(ledger, 'en'), /(?:^| \| )1 candidate(?: \| |$)/)
+  assert.match(labelFor({candidate_count: 1, single_candidate_parameters: {period: 50}}, 'zh-Hant'), /period=50 \| 1組/)
+  assert.match(labelFor({candidate_count: 20}, 'zh-Hant'), /(?:^| \| )20組(?: \| |$)/)
+  assert.match(labelFor({candidate_count: 20}, 'en'), /(?:^| \| )20 candidates(?: \| |$)/)
+  assert.match(option.label, /(?:^| \| )1 candidate(?: \| |$)/)
   const fallback=sandbox.exports.unlistedRunLabel({runId:'20261116_abc',language:'en',detailMatches:true,detailSummary:{name:'Alpha'},overviewMatches:false,pending:false})
   assert.match(fallback,/2026-11-16.*Alpha.*#abc/)
   const legacy=sandbox.exports.runNavigationOption({run_id:'20261116_abc',created_at:'2026-11-16T10:42:00Z',display_label:'2026-11-16 | Alpha',strategy_summary:{display_label:'2026-11-16 | Alpha'}},'en')
