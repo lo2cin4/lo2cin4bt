@@ -2,6 +2,10 @@ export type PortfolioSortKey = 'sharpe' | 'rebalance_count' | 'avg_gross_exposur
 export type PortfolioSortDirection = 'asc' | 'desc'
 export type MetricsLanguage = 'en' | 'zh-Hant'
 
+export function metricHasFiniteValue(rows: readonly Record<string, unknown>[], key: string): boolean {
+  return rows.some(row => typeof row[key] === 'number' && Number.isFinite(row[key]))
+}
+
 export function loadAllBacktestButtonLabel(language: MetricsLanguage, showingAll: boolean): string {
   if (showingAll) return language === 'zh-Hant' ? '只顯示前 20' : 'Top 20 Only'
   return language === 'zh-Hant' ? '載入全部回測結果' : 'Load All Backtest Results'

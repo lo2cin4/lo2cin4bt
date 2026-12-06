@@ -29,10 +29,8 @@ html[data-embed-framed], html[data-embed-framed] body {
   --bg-panel: var(--member-panel);
   --solid: var(--member-panel);
 }
-[data-embed="member"] body::before, [data-embed="member"] body::after,
-[data-embed="member"] .metrics-cosmos::before, [data-embed="member"] .app-main::before { background: transparent !important; }
-
 [data-embed="member"] :is(body::before, body::after, .metrics-cosmos::before, .app-main::before) {
+  background: transparent !important;
   display: none;
 }
 
@@ -67,10 +65,26 @@ html[data-embed-framed], html[data-embed-framed] body {
   .matrix-results-page .research-detail-rows,.matrix-results-page .research-detail-json) { max-height: none; }
 
 [data-embed="member"] .trade-analysis-grid.trade-board { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
-[data-embed="member"] .trade-board :is(.trade-board-main,.member-trade-summary) { grid-column: auto !important; min-height: 0 !important; }
-[data-embed="member"] .member-trade-summary { order: 0; min-width: 0; }
+[data-embed="member"] .trade-board .trade-board-main:not(.trade-quality-primary) { grid-column: auto; min-height: 0; }
+[data-embed="member"] .member-trade-summary { order: 0; min-width: 0; grid-column: 1 / -1; }
 [data-embed="member"] .member-trade-summary > .kpi-panel { height: 100%; padding: 12px; }
-[data-embed="member"] .member-trade-summary:only-child { grid-column: 1 / -1 !important; }
+[data-embed="member"] .member-trade-kpis {
+  grid-column: 1 / -1;
+  order: 7;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px 10px;
+  align-items: start;
+}
+[data-embed="member"] .trade-board .member-trade-kpis :is(.metric-card, .trade-analysis-stat) {
+  padding: 5px 8px;
+}
+[data-embed="member"] .member-trade-kpis .metric-label { margin-bottom: 4px; }
+[data-embed="member"] .member-trade-kpis :is(.metric-value, .trade-analysis-stat strong) {
+  display: inline;
+  font-size: 16px;
+  line-height: 1.35;
+}
 [data-embed="member"] .trade-board-main .trade-analysis-header { min-height: 0; margin-bottom: 6px; }
 [data-embed="member"] .trade-board .trade-board-main { padding: 10px; }
 [data-embed="member"] :is([data-testid="selected-native-analysis"], [data-testid="selected-cash-cycles"]) .kpi-compact-list {
@@ -89,6 +103,7 @@ html[data-embed-framed], html[data-embed-framed] body {
     grid-template-columns: minmax(0,1fr);
   }
   [data-embed="member"] .trade-board-footnote { flex-wrap: wrap; }
+  [data-embed="member"] .member-trade-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 [data-embed="member"] [data-testid="selected-native-analysis"] .kpi-compact-list {

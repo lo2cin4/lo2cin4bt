@@ -15,6 +15,7 @@ from backtester.RustEffectiveContext_backtester import (
 )
 from tests.test_engine_request_rust_runtime import (
     KOSPI_SNDK_CONFIG,
+    _bind_historical_weight_account,
     _seal_kospi_sndk_reference_bundle,
 )
 from tests.test_rust_effective_context import _candidate
@@ -38,6 +39,7 @@ def _supported_request() -> dict:
         "destination_execution_stream_id"
     ] = "execution_1d"
     config["metadata"]["strategy_id"] = "f2d5a_transport_identity"
+    _bind_historical_weight_account(config)
     request = request_mod.build_engine_request(config)
     alignment = request["data_requirements"]["external_features"][0]["alignment"]
     alignment.update(
@@ -176,8 +178,8 @@ def test_f2d5a_direct_bridge_records_loaded_binary_and_sealed_response(
             identity["runtime_error_message"] = str(exc)
             identity["recent_stderr"] = list(owned_client.recent_stderr)
             print(json.dumps(identity, sort_keys=True))
-            assert getattr(exc, "code", None) == "operation_failed"
-            assert "position_decision requires" in str(exc)
+            assert getattr(exc, "code", None) == "unsupported_runtime_route"
+            assert "allocation.method=position_state" in str(exc)
             return
         identity["response_keys"] = sorted(result)
         identity["response_engine_request_hash"] = result.get("engine_request_hash")

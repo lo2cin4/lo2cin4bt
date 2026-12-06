@@ -556,7 +556,7 @@ export function RunCenterPage() {
       mergeLiveBatch(data)
       setRunCenterFeedback('')
       setLastDebugError(null)
-      queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
       queryClient.invalidateQueries({ queryKey: ['live-status'] })
     },
     onError: (error: unknown) => {
@@ -586,7 +586,7 @@ export function RunCenterPage() {
       clearOptimisticStop(id)
       setRunCenterFeedback('')
       setLastDebugError(null)
-      queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
       queryClient.invalidateQueries({ queryKey: ['live-status'] })
     },
     onError: (error: unknown, id) => {
@@ -658,7 +658,7 @@ export function RunCenterPage() {
         setSelectedMetricsRunId(latestAutorunnerRunId)
       }
       queryClient.invalidateQueries({ queryKey: ['metrics-runs'] })
-      queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
       queryClient.invalidateQueries({ queryKey: ['live-status'] })
     }
 
@@ -668,7 +668,7 @@ export function RunCenterPage() {
         setSelectedWfaRunId(latestWfaRunId)
       }
       queryClient.invalidateQueries({ queryKey: ['wfa-runs'] })
-      queryClient.invalidateQueries({ queryKey: ['command-center'] })
+      queryClient.invalidateQueries({ queryKey: ['live-status'] })
       queryClient.invalidateQueries({ queryKey: ['live-status'] })
     }
   }, [queryClient, setSelectedMetricsRunId, setSelectedWfaRunId])

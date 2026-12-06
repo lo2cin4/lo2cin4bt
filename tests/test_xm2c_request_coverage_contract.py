@@ -8,7 +8,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 import pytest
 
-from backtester.EngineRequest_backtester import (
+from runtime_contracts.request_coverage import (
     build_materialized_coverage,
     build_window_identity,
     validate_request_coverage_contract,

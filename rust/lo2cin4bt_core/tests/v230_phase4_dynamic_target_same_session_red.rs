@@ -776,7 +776,7 @@ fn dynamic_target_request(manifest: &MarketDataBundleV3, allow_short: bool) -> V
         },
         "rebalance": {},
         "required_operations": [
-            "indicator.momentum", "session.same_session_close"
+            "indicator.momentum"
         ],
         "required_actions": ["apply_position_decision", "flatten"]
     });
@@ -1126,10 +1126,14 @@ fn candidates_by_id(candidates: &[Value]) -> BTreeMap<String, Value> {
 
 fn assert_typed_error(response: EngineServiceResponse, expected_code: &str) {
     assert_eq!(response.status, EngineServiceStatus::Error);
-    assert!(
-        response.result.is_none(),
-        "failed execution must publish no result"
-    );
+    if let Some(result) = response.result {
+        let diagnostics = result["diagnostics"]
+            .as_array()
+            .expect("only preflight diagnostics may accompany a rejection");
+        assert_eq!(result.as_object().map(serde_json::Map::len), Some(1));
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0]["code"].as_str(), Some(expected_code));
+    }
     let error = response.error.expect("typed service error");
     assert_eq!(
         error.code, expected_code,

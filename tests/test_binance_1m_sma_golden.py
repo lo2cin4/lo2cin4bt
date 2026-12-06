@@ -86,6 +86,9 @@ def test_binance_1m_sma_10_20_complete_month_golden(tmp_path: Path) -> None:
     # This fixture has no separate benchmark ingress; the benchmark label is
     # descriptive only and must not be sent as an unsealed v3 reference.
     run_config["data"].pop("benchmark", None)
+    # Pin the historical normalized account capital; the public UI default varies.
+    account = run_config.setdefault("simulation", {}).setdefault("account", {})
+    account["starting_balance"] = 100.0
     engine_request = build_engine_request(run_config)
     assert engine_request["schema_version"] == "engine_request.v2"
     assert engine_request["strategy"]["stream_binding"] == {

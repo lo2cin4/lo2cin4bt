@@ -10,15 +10,13 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ## 2.3.0 - Simulated accounts and backtest analysis
 
-Status: Draft / Unreleased.
-
-Release date: TBD.
+Release date: 2026-12-06.
 
 ### 繁體中文
 
-已實作已保存策略的資金配置研究模式。再平衡總成本由使用者輸入手續費及估計滑點；來源成本已包含在淨值內，不會再次扣除，系統不自動推算滑點或換匯。
+2.3.0 加入模擬帳戶回測、股息再投資選項、已保存策略資金配置研究模式與獨立基準帳戶比較，並改善執行中心、參數矩陣、前向分析及總覽頁的結果檢視與載入體驗。
 
-2.3.0 草稿加入模擬帳戶回測與股息再投資選項，並修正回測、參數矩陣及總覽頁的結果檢視。版本尚未發布，發佈日期待定。
+已實作已保存策略的資金配置研究模式。再平衡總成本由使用者輸入手續費及估計滑點；來源成本已包含在淨值內，不會再次扣除，系統不自動推算滑點或換匯。
 
 #### 回測與策略設定
 
@@ -32,9 +30,10 @@ Release date: TBD.
 
 - 可在 CONFIG 啟用獨立的買入持有基準帳戶，支援現金、永續合約及多資產的已支援配置。已有結果可重用保存資料補建基準，無須重跑主策略。系統按商品、期間與設定檢查所需報價、成本及公司事件紀錄；資料不足會明示或停止，不會自動下載補齊。基準績效包含設定中的模擬成本，模擬下單會等到所需歷史報價可用後才執行；市場價格參考另外顯示。
 
+- 執行中心提供全選、反選與清除操作，並直接提供 11 份內建回測與 11 份 WFA 示範；總覽頁的回測結果清單會快速載入並準確顯示每份結果的候選組數。
 - 回測頁可查看訂單、實際模擬成交、完整交易週期、現金、持倉及成本，並檢視資金曲線、回撤、月度圖和逐筆紀錄。
 - 可從總覽、參數矩陣開啟所選候選的回測結果；已平倉週期勝率可用於篩選候選，零值與缺值分開顯示。沒有符合計算條件的數據時，相關指標標示未提供。
-- 已支援的永續合約路由中，參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；現金帳戶 WFA 使用完整產物。已保存矩陣結果的讀取可重用已驗證的快照及摘要，仍須核對來源與新鮮度。
+- 已支援的永續合約路線中，參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；現金帳戶 WFA 保存完整紀錄。已保存矩陣結果的讀取會持續核對來源與新鮮度。
 
 - 選取候選的重播取消請求若失敗，介面會顯示錯誤並容許重試；取消成功後以後端狀態更新畫面。取消採協作檢查，不能保證立即中斷正在進行的單次操作。
 
@@ -48,9 +47,9 @@ Release date: TBD.
 
 ### English
 
-Saved-strategy composition is implemented as a research mode. Users enter total rebalancing fees and estimated slippage; source NAV already includes source costs. Slippage and currency conversion are not inferred automatically.
+2.3.0 adds simulated-account backtests, optional dividend reinvestment, saved-strategy composition research mode, and independent buy-and-hold benchmark accounts, while improving Run Center, Parameter Matrix, WFA, and Overview result loading and inspection.
 
-The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestment, and fixes result views in Backtests, Parameter Matrix and Overview. The version remains unreleased, with its release date to be determined.
+Saved-strategy composition is implemented as a research mode. Users enter total rebalancing fees and estimated slippage; source NAV already includes source costs. Slippage and currency conversion are not inferred automatically.
 
 #### Backtests and strategy settings
 
@@ -64,9 +63,10 @@ The 2.3.0 draft adds simulated-account backtests and optional dividend reinvestm
 
 - Enable an independent buy-and-hold benchmark account through CONFIG for supported cash, perpetual-contract and multi-asset configurations. Existing results can reuse saved data to add a benchmark without rerunning the primary strategy. The system checks the quotes, costs and corporate-action records required for the instruments, period and settings. Insufficient data is reported or stops execution; missing data is not downloaded automatically. Benchmark performance includes the configured simulated costs, and simulated orders wait until the required historical quotes are available. Market-price references are shown separately.
 
+- Run Center provides select-all, invert-selection, and clear controls and makes the 11 included backtest and 11 WFA examples directly available; the Overview result selector loads quickly and shows the accurate candidate count for every result.
 - View orders, actual simulated fills, complete trade cycles, cash, positions and costs on the backtest page, alongside equity, drawdown, monthly charts and individual records.
 - Open the selected candidate's backtest from Overview or Parameter Matrix. Filter candidates by closed-cycle win rate, with zero values distinguished from missing values. Metrics are marked unavailable when their calculation requirements are not met.
-- For supported perpetual-contract routes, Parameter Matrix and WFA training results can retain a Summary first; use the same source to inspect a selected candidate's detailed records when needed. Cash-account WFA uses full artifacts. Saved matrix reads can reuse verified snapshots and summaries while retaining source and freshness checks.
+- For supported perpetual-contract studies, Parameter Matrix and WFA training results can retain a Summary first; use the same source to inspect a selected candidate's detailed records when needed. Cash-account WFA retains full records. Saved matrix reads continue to check source integrity and freshness.
 
 - If a selected-candidate replay cancellation request fails, the interface shows the error and permits a retry; after success it refreshes the backend state. Cancellation is cooperative and cannot guarantee interruption of an operation already in progress.
 

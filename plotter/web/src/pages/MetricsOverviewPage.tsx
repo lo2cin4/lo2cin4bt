@@ -41,6 +41,7 @@ import {
   PortfolioSortKey,
   sortPortfolioRows,
   loadAllBacktestButtonLabel,
+  metricHasFiniteValue,
 } from './metricsOverviewTableLogic'
 
 const CORE_KPIS = [
@@ -563,9 +564,13 @@ export function hasUnavailableNativeBenchmark(payload: any): boolean {
 }
 
 function publishedOverviewCategories(payload: any): any[] {
-  const ids = new Set((payload?.rows || []).map((row: any) => row.backtest_id))
-  return (payload?.available_categories || []).filter((category: any) =>
-    (payload?.categories?.[category.id] || []).some((id: string) => ids.has(id)))
+  const rows = payload?.rows || []
+  const ids = new Set(rows.map((row: any) => row.backtest_id))
+  return (payload?.available_categories || []).filter((category: any) => {
+    const metric = CATEGORY_OBJECTIVES[category.id]?.key
+    return (!metric || metricHasFiniteValue(rows, metric))
+      && (payload?.categories?.[category.id] || []).some((id: string) => ids.has(id))
+  })
 }
 
 function overviewCandidateLabel(row: any, summary: any, candidates: any[] = []): string {
@@ -730,6 +735,7 @@ function RankedMetricsOverview({ overviewQuery }: {
   const [sortDirection,setSortDirection] = useState<PortfolioSortDirection>('desc')
   const [tableSortKey,setTableSortKey] = useState('')
   const rows = overviewQuery.data?.rows || []
+  const availableAdvancedKpis = useMemo(() => ADVANCED_KPIS.filter(([, key]) => metricHasFiniteValue(rows, key)), [rows])
   const multipleCandidates = rows.length > 1
   const [filtersOpen, setFiltersOpen] = useState(false)
   const activeFilters = [
@@ -985,7 +991,7 @@ function RankedMetricsOverview({ overviewQuery }: {
                   return <PortfolioSortableHeader key={category} language={language} label={labelText(language,category==='top_3_lowest_mdd'?'Max Drawdown':item.label)}
                     hint={metricHelp[category==='top_3_lowest_mdd'?'Max Drawdown':item.label]?.[language] ? <InfoHint label={labelText(language,item.label)} body={metricHelp[category==='top_3_lowest_mdd'?'Max Drawdown':item.label][language]} /> : null}
                     sortKey={item.key} activeKey={tableSortKey || objective.key} direction={sortDirection}
-                    disabled={!rows.some((row:any)=>typeof row[item.key]==='number' && Number.isFinite(row[item.key]))}
+                    disabled={!metricHasFiniteValue(rows, item.key)}
                     onChange={()=>{setSortDirection((tableSortKey || objective.key)===item.key && sortDirection==='desc'?'asc':'desc');setTableSortKey(item.key);setPage(1)}} />
                 })}
                 {!['sharpe','sortino','max_drawdown'].includes(objective.key) && <th>{objectiveDisplay}</th>}
@@ -1235,9 +1241,9 @@ function RankedMetricsOverview({ overviewQuery }: {
                 </div>
               </div>}
 
-            <div className="advanced-metrics snapshot-context-grid">
+            <div className="advanced-metrics snapshot-context-grid" data-testid="overview-advanced-kpis">
               {(() => {
-                const items=ADVANCED_KPIS.filter(([,key])=>!displayedOverviewKeys.has(key) && (!cashOverview && !nativeOverview || !STRATEGY_PERFORMANCE_METRICS.some(metric=>metric.key===key) && hasValue(selectedRow[key])) && (!nativeOverview || !['average_drawdown','recovery_factor'].includes(key)))
+                const items=availableAdvancedKpis.filter(([,key])=>!displayedOverviewKeys.has(key) && (!cashOverview && !nativeOverview || !STRATEGY_PERFORMANCE_METRICS.some(metric=>metric.key===key)) && (!nativeOverview || !['average_drawdown','recovery_factor'].includes(key)))
                 return items.length ? <div className="kpi-panel"><div className="kpi-panel-title">{language==='zh-Hant'?'其他績效指標':'Other performance metrics'}</div><div className="kpi-compact-list">{items.map(([label,key])=><div key={key} className="kpi-compact-row"><span className="kpi-compact-label">{cashPriceReference && key.startsWith('bah_') ? referenceMetricLabel(label) : metricLabel(language,label)}</span><span className={`kpi-compact-value ${metricTone(key,selectedRow[key])}`}>{formatMetricValue(key,selectedRow[key])}</span></div>)}</div></div> : null
               })()}
             </div>
@@ -1461,9 +1467,13 @@ function PortfolioMetricsOverview({
     ['Excess Return', 'excess_return'],
   ] as const
   const headlineToneClass = metricTone
+  const benchmarkSensitivity = ([
+    ['Alpha', 'alpha'], ['Beta', 'beta'],
+  ] as const).filter(([, key]) => metricHasFiniteValue(rows.length ? rows : [summary], key))
   const diagnosticChips = [
     ['Benchmark', benchmarkLabel || '-'],
     ['Benchmark Return', portfolioMetricDisplay(summary, 'bah_total_return')],
+    ...benchmarkSensitivity.map(([label, key]) => [label, portfolioMetricDisplay({...selectedRow, ...summary}, key)] as const),
     ['Active Rebalances', portfolioMetricDisplay(summary, 'active_rebalance_count')],
     ['Checkpoints', portfolioMetricDisplay(summary, 'rebalance_count')],
     ['Avg Holdings', portfolioMetricDisplay(summary, 'avg_holdings')],

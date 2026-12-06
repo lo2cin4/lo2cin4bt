@@ -354,6 +354,23 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
   const currency = account.identity.base_currency
   const scale = account.scales.money_scale
   const amount = (value: unknown) => exactPerpetualAmount(value,scale) + ' ' + currency
+  const amountStats = stats && <div className="trade-stat-group" style={{display:'contents'}}>
+    <div className="metric-grid metric-grid-tight">{([
+      ['positive_net_realized_atoms',text('正損益合計','Positive PnL')],['negative_net_realized_atoms',text('負損益合計','Negative PnL')],
+    ] as const).map(([key,label])=><div className="metric-card compact" key={key}><div className="metric-label">{label}</div><ReportMoneyValue value={stats[key]} scale={scale} currency={currency} testId={'trade-report-'+key} tone={pnlTone(stats[key])} /></div>)}</div>
+    {([
+      [stats.positive_net_realized_atoms, stats.winning_count, text('平均盈利金額','Mean winning PnL')],
+      [stats.negative_net_realized_atoms, stats.losing_count, text('平均虧損金額','Mean losing PnL')],
+    ] as const).map(([sum, count, label]) => <div className="metric-card compact" key={label}>
+      <div className="metric-label">{label}</div>
+      <strong className={`metric-value ${count ? pnlTone(sum) : 'tone-neutral'}`} title={count ? amount(sum)+' / '+count : undefined}>
+        {groupMoney(meanPerpetualAmount(sum,count,scale))}
+      </strong> <small className="chart-metadata">{currency}</small>
+    </div>)}
+  </div>
+  const streakStats = !query.isFetching && valid && report && <div className="trade-board-streak" style={{display:'contents'}}>
+    <NativeStreaks report={report} language={language} />
+  </div>
   return <SectionCard captureId={summaryOnly ? undefined : 'perpetual_trade_quality'}
     {...captureStatus(query.isFetching,Boolean(query.error || report && !valid || report && failedReport === report),report?.available,
       Boolean(valid && report.available && (!report.histogram.length || renderedReport === report)
@@ -374,20 +391,7 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
           <p data-testid="trade-report-zero">{text('未有已平倉交易，勝率及交易報酬暫不適用。','There are no completed trades; win rate and trade returns do not apply yet.')}</p>
         </> : <>
         <NativeCycleMetrics report={report} language={language} account={account} />
-        <div className="trade-stat-group" style={{display:'contents'}}>
-        <div className="metric-grid metric-grid-tight">{([
-          ['positive_net_realized_atoms',text('正損益合計','Positive PnL')],['negative_net_realized_atoms',text('負損益合計','Negative PnL')],
-        ] as const).map(([key,label])=><div className="metric-card compact" key={key}><div className="metric-label">{label}</div><ReportMoneyValue value={stats[key]} scale={account.scales.money_scale} currency={account.identity.base_currency} testId={'trade-report-'+key} tone={pnlTone(stats[key])} /></div>)}</div>
-        {([
-          [stats.positive_net_realized_atoms, stats.winning_count, text('平均盈利金額','Mean winning PnL')],
-          [stats.negative_net_realized_atoms, stats.losing_count, text('平均虧損金額','Mean losing PnL')],
-        ] as const).map(([sum, count, label]) => <div className="metric-card compact" key={label}>
-          <div className="metric-label">{label}</div>
-          <strong className={`metric-value ${count ? pnlTone(sum) : 'tone-neutral'}`} title={count ? amount(sum)+' / '+count : undefined}>
-            {groupMoney(meanPerpetualAmount(sum,count,scale))}
-          </strong> <small className="chart-metadata">{currency}</small>
-        </div>)}
-        </div>
+        {!memberEmbed && amountStats}
         <div className="trade-board-footnote">
         <div className="metric-card compact" data-testid="trade-report-mean-amount" title={stats.mean_pnl ? `${exactPerpetualAmount(stats.mean_pnl.atoms_numerator,account.scales.money_scale)} ${account.identity.base_currency} / ${stats.mean_pnl.completed_cycle_denominator}` : undefined}><div className="metric-label">{labelHelp(text('平均交易損益','Mean trade PnL'),text('淨損益合計除以已平倉交易數，四捨五入至小數點後兩位；精確分數保留在提示。','Total net PnL divided by completed trades, rounded to two decimal places; the exact fraction remains in the tooltip.'))}</div><strong className={`metric-value ${stats.mean_pnl && stats.mean_pnl.completed_cycle_denominator>0?pnlTone(stats.completed_net_realized_atoms):'tone-neutral'}`}>{stats.mean_pnl
           ? groupMoney(meanPerpetualAmount(stats.mean_pnl.atoms_numerator,stats.mean_pnl.completed_cycle_denominator,account.scales.money_scale)) : '—'}</strong> <span className="chart-metadata">{account.identity.base_currency}</span>{!stats.mean_pnl && <span className="chart-metadata">{text('未提供：沒有已平倉交易','Not provided: no completed trades')}</span>}</div>
@@ -396,7 +400,7 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
           ? nativeNumber(top.fraction,language,'percent')
           : text('未提供','Not provided')}</strong></div>
         </div>
-        <div className="trade-analysis-panel trade-board-main" style={{order:7}}>
+        {!memberEmbed && <div className="trade-analysis-panel trade-board-main" style={{order:7}} data-chart="mean-realized-pnl">
           <header className="trade-analysis-header"><h4>{text('平均已實現損益','Mean realized PnL')} <small>{currency}</small></h4></header>
           <Plot className="trade-analysis-plot" useResizeHandler config={plotConfig} data={[{
             type:'bar',
@@ -408,12 +412,15 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
             marker:{color:['#7ae0a4','#ff9b8d']},
             hovertemplate:'%{x}<br>%{y:,.2f}<br>%{customdata}<extra></extra>',
           }]} layout={makeChartLayout({autosize:true,margin:{l:64,r:20,t:18,b:48}})} />
-        </div>
+        </div>}
         <PerpetualTradeAnalysisCharts report={report} language={language} onRendered={kind=>{
           if(kind==='outcome') setRenderedOutcome((current:unknown)=>current===report?current:report)
           else setRenderedLorenz((current:unknown)=>current===report?current:report)
         }} onError={()=>setFailedReport(report)} />
-        <PerpetualPercentageAnalysis report={report} verifiedSourceHashes={verifiedSourceHashes} language={language} onRendered={kind=>{
+        <PerpetualPercentageAnalysis report={report} verifiedSourceHashes={verifiedSourceHashes} language={language}
+          renderStats={memberEmbed ? returnStats => <div className="member-trade-kpis" data-testid="member-trade-kpis">
+            {amountStats}{returnStats}{streakStats}
+          </div> : undefined} onRendered={kind=>{
           if(kind==='percentage')setRenderedPercentage((current:unknown)=>current===report?current:report)
           else setRenderedAcf((current:unknown)=>current===report?current:report)
         }} onError={()=>setFailedReport(report)} />
@@ -429,7 +436,7 @@ export function NativeTradeReportCard({query,account,summaryOnly=false,runId,can
         </div>
         </>}
       </> : null}
-      {!query.isFetching && valid && report ? <div className="trade-board-streak" style={{display:'contents'}}><NativeStreaks report={report} language={language} /></div> : null}
+      {(!memberEmbed || !stats?.completed_count) && streakStats}
 
     </div>
   </SectionCard>
@@ -813,7 +820,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
   const query = useQuery({ queryKey: ['perpetual-page', queryIdentity, cursor],
     queryFn: ({ signal }) => api.perpetualDetailPage(runId, candidateId, section, { cursor, pageSize, ...filter, ...cycleRequest.query, signal }),
     retry: (count, error) => !(error instanceof AppApiError && error.status === 409) && count < 3,
-    staleTime: 60000, gcTime: 0, enabled:detail.result_materialization !== 'summary_only' && !cycleRequest.error })
+    staleTime: 60000, gcTime: 0, enabled:!memberEmbed && detail.result_materialization !== 'summary_only' && !cycleRequest.error })
   const seriesQuery = useQuery({
     queryKey: ['perpetual-equity-report', runId, candidateId],
     queryFn: ({ signal }) => api.perpetualEquityReport(runId, candidateId, signal),
@@ -927,7 +934,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
     marketReference: <MarketPriceReferenceCard detail={detail} runId={runId} candidateId={candidateId} language={language} />,
     tradeQuality: <PerpetualTradeQualityCard detail={detail} runId={runId} candidateId={candidateId} language={language} tradeSummary={tradeSummary} />,
     equityReport: <PerpetualEquityReportCard detail={detail} runId={runId} candidateId={candidateId} language={language} />,
-    ledger: <details className="account-records" data-testid="perpetual-account-records" open={recordsOpen} onToggle={event=>setRecordsOpen(event.currentTarget.open)}><summary>{text('帳戶記錄','Account records')}</summary><SectionCard captureId="perpetual_event_detail"
+    ledger: memberEmbed ? null : <details className="account-records" data-testid="perpetual-account-records" open={recordsOpen} onToggle={event=>setRecordsOpen(event.currentTarget.open)}><summary>{text('帳戶記錄','Account records')}</summary><SectionCard captureId="perpetual_event_detail"
       {...captureStatus(query.isFetching,Boolean(query.error || cycleRequest.error),query.data?.available !== false && pageData ? true : query.data?.available === false ? false : undefined,
         Boolean(pageData),query.data?.available === false ? query.data.reason : 'event_detail_invalid')}
       title={text('逐筆紀錄', "Record details")} actions={<select data-testid="perpetual-family" className="text-input text-input-compact" value={section}

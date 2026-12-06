@@ -118,6 +118,14 @@ def test_phase6_drop_hold_unmanaged_run_preserves_all_full_candidates(
     config["data"]["start_date"] = "2026-06-01T00:00:00Z"
     config["data"]["end_date"] = "2026-06-02T00:00:00Z"
     config["data"].pop("benchmark", None)
+    # The original retention oracle exercises the weight-based reset timer
+    # and uses an execution-only bundle. The public example is now native V2.
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    for key in ("tradable_benchmark", "market_type", "provider_options", "evaluation_policy"):
+        config["data"].pop(key, None)
+    for key in ("execution_model", "adjacent_bar_boundary", "time_in_force"):
+        config["fill_model"].pop(key, None)
+    config["fill_model"]["cost"] = {"transaction_cost": 0.001, "slippage": 0.0005}
     config["parameter_domains"] = {
         "entry_drop_pct": {"type": "set", "values": [2.1]},
         "hold_bars": {

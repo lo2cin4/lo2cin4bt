@@ -2453,7 +2453,7 @@ export function BacktestsPage() {
         riskReturns={sections.riskReturns} trades={sections.trades}
         allocationExtras={<>{validCashAttribution(detail,formalAvailable) ? <AssetContributionCard detail={detail} language={language} cash mosaic={mosaic} /> : null}
         <CashTargetPlans key={`${runId}:${backtestId}`} audit={detail.rebalance_audit} verified={formalAvailable} language={language} /></>}
-        records={<CashAccountRecords key={JSON.stringify([runId,backtestId])} runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />}
+        records={!memberEmbed && <CashAccountRecords key={JSON.stringify([runId,backtestId])} runId={runId} candidateId={backtestId} language={language} formalPerformanceAvailable={formalAvailable} />}
       />}</CashNativeAnalysis>
   }
   if (detail?.result_type === 'portfolio' || detail?.contract_id === 'lo2cin4bt-app-portfolio-detail-payload-v1') {

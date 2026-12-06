@@ -374,6 +374,7 @@ const JOB_STAGE_LABELS: LabelMap = {
   metrics_tracker: { en: 'Metrics Tracker', 'zh-Hant': '指標追蹤器' },
   app_export: { en: 'App Export', 'zh-Hant': '應用匯出' },
   partial: { en: 'Partial', 'zh-Hant': '部分完成' },
+  postprocessing: { en: 'Preparing Results', 'zh-Hant': '結果整理' },
   queued: { en: 'Queued', 'zh-Hant': '排隊中' },
   starting: { en: 'Starting', 'zh-Hant': '開始執行' },
   statanalyser: { en: 'Stat Analyser', 'zh-Hant': '統計分析器' },

@@ -12,7 +12,7 @@
 
 lo2cin4bt is a quantitative strategy backtesting framework built by lo2cin4 using AI. Describe the strategy you want to AI, and you can create a local backtest and inspect its results in the browser app without writing any code.
 
-The current 2.3.0 version is a draft and has not been released; see the [changelog](docs/CHANGELOG.md).
+Current version: 2.3.0; see the [changelog](docs/CHANGELOG.md).
 
 Note: lo2cin4bt does not provide investment advice.
 
@@ -31,7 +31,7 @@ Note: lo2cin4bt does not provide investment advice.
 
 Configs can opt into a buy-and-hold benchmark account; some bundled examples explicitly enable it. After the primary result, the app attempts to create a configured supported benchmark. Recovery for saved results requires sufficient sealed sources and does not rerun the primary strategy. A market-price reference is separate from an account benchmark. See [benchmark configuration](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in).
 
-Strategy composition is an implemented research mode in the unreleased 2.3.0 candidate. The page selects compatible saved strategies, allocates weights, submits the job, and reopens its saved result and curve. Initial-only weights drift after allocation. Its starting value of 100 is an unconverted research index, not a shared-cash or jointly executed account; each underlying stock backtest retains its own capital and whole-share policy.
+Strategy composition is an implemented research mode in 2.3.0. The page selects compatible saved strategies, allocates weights, submits the job, and reopens its saved result and curve. Initial-only weights drift after allocation. Its starting value of 100 is an unconverted research index, not a shared-cash or jointly executed account; each underlying stock backtest retains its own capital and whole-share policy.
 
 ## ⚡ Three-Step Quick Start
 

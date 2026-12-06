@@ -11,8 +11,8 @@ use_when:
 
 # lo2cin4bt
 
-The 2.3.0 repository version is a draft and is not a release claim. Load only
-task-relevant references; do not scan unrelated private data or generated caches.
+Current repository version: 2.3.0. Load only task-relevant references; do not
+scan unrelated private data or generated caches.
 
 ## Purpose
 

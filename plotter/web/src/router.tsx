@@ -162,11 +162,13 @@ function MetricsLayout({ children }: PropsWithChildren) {
   const language = useAppStore((state) => state.language)
   const t = useCopy(language)
   const requestedRunId = search.runId || ''
+  const isBacktestsPage = pathname === '/metrics/backtests'
+  const needsLatestRun = isBacktestsPage && !requestedRunId && !search.backtestId
   const [runSelectorOpened, setRunSelectorOpened] = useState(false)
   const runsQuery = useQuery({
     queryKey: ['metrics-runs'],
     queryFn: api.metricsRuns,
-    enabled: runSelectorOpened,
+    enabled: runSelectorOpened || needsLatestRun,
     staleTime: 60000,
   })
   const availableRunIds = useMemo(
@@ -175,7 +177,6 @@ function MetricsLayout({ children }: PropsWithChildren) {
   )
   const resolvedRunId = requestedRunId
   const selectedMetricsRun = (runsQuery.data || []).find((run: any) => run.run_id === resolvedRunId) || {}
-  const isBacktestsPage = pathname === '/metrics/backtests'
   const needsHeaderForLayout = isBacktestsPage || pathname === '/metrics/parameter-matrix'
   const fullOverviewQuery = useQuery({
     queryKey: ['metrics-overview', resolvedRunId],
@@ -233,6 +234,12 @@ function MetricsLayout({ children }: PropsWithChildren) {
     : overviewMatches ? {...overviewStrategySummary,annualization:(layoutData as any)?.annualization??overviewStrategySummary.annualization}
     : runStrategySummary
   const strategyLoading = !overviewMatches && (runsQuery.isLoading || Boolean(resolvedRunId && !layoutData && !layoutQuery.error))
+
+  useEffect(() => {
+    if (!needsLatestRun || !runsQuery.data?.length) return
+    const latestRun = sortRunsByCreatedAt(runsQuery.data)[0]
+    navigate({ to: pathname, search: { ...search, runId: latestRun.run_id }, replace: true })
+  }, [navigate, needsLatestRun, pathname, runsQuery.data, search])
 
   useEffect(() => {
     if (resolvedRunId && resolvedRunId !== runId) {

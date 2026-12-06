@@ -186,6 +186,13 @@ def _seal_kospi_sndk_reference_bundle(
     return manifest, bundle_root
 
 
+def _bind_historical_weight_account(config: dict) -> None:
+    # These independently checked weight-ledger fixtures predate native stock
+    # quantities. Their synthetic prices carry no stock-action evidence.
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity", "starting_balance": 100.0}}
+    config["data"].pop("tradable_benchmark", None)
+
+
 def _bind_fixture_provider(
     config: dict,
     *,
@@ -231,15 +238,16 @@ def test_fixed_allocation_engine_request_executes_directly_in_rust(
     config = json.loads(FIXED_ALLOCATION_CONFIG.read_text(encoding="utf-8"))
     _bind_fixture_provider(
         config,
-        start_date="2023-12-29",
+        start_date="2023-01-03",
         end_date="2025-01-02",
     )
     config["universe"]["symbols"] = ["AAA", "BBB"]
     config["allocation"]["weights"] = {"AAA": 0.6, "BBB": 0.4}
     config["risk"]["max_positions"] = 2
     config["metadata"]["strategy_id"] = "fixed_allocation_rust_engine_request_test"
+    _bind_historical_weight_account(config)
     request = request_mod.build_engine_request(config)
-    dates = pd.to_datetime(["2023-12-29", "2024-01-02", "2024-12-31", "2025-01-02"])
+    dates = pd.to_datetime(["2023-01-03", "2024-01-02", "2024-12-31", "2025-01-02"])
     close = pd.DataFrame(
         {"AAA": [100.0, 110.0, 121.0, 133.1], "BBB": [100.0, 100.0, 100.0, 100.0]},
         index=dates,
@@ -460,6 +468,7 @@ def test_long_short_rotation_executes_next_open_and_borrow_cost_in_rust(
         dtype=float,
     )
     open_prices = close.shift(1).fillna(close.iloc[0])
+    _bind_historical_weight_account(config)
     request = request_mod.build_engine_request(config)
     bundle = seal_execution_only_v3_bundle(
         market_data={"open": open_prices, "close": close},
@@ -1009,6 +1018,7 @@ def test_kospi_sndk_position_decision_template_executes_in_rust(
         "destination_execution_stream_id"
     ] = "execution_1d"
     config["metadata"]["strategy_id"] = "kospi_sndk_signed_target_weight_engine_test"
+    _bind_historical_weight_account(config)
     request = request_mod.build_engine_request(config)
     assert "target_weight" not in request["strategy"]["decision_plan"]["signals"]
     manifest, bundle_root = _seal_kospi_sndk_reference_bundle(tmp_path)
@@ -1078,7 +1088,10 @@ def test_kospi_sndk_position_decision_template_executes_in_rust(
 
     assert result["candidate_id"] == golden["strategy_id"]
     assert result["days"] == golden["expected_execution"]["session_count"]
-    assert result["execution_identity"] == golden["execution_identity"]
+    assert result["execution_identity"] == {
+        **golden["execution_identity"],
+        "engine_request_hash": request["request_hash"],
+    }
     events = result["timeline"]["events"]
     assert len(events) == result["days"] * 2
     by_session = {

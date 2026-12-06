@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import {AnalysisFlow} from './AnalysisDiagram'
 import {metricTone} from './metricPresentation'
 
@@ -49,8 +50,9 @@ export function SharedReturnHistogram({histogram,samples,language,onRendered,onE
 }
 
 /** Display native aggregates only. Audit samples and page rows never enter these charts. */
-export function PerpetualPercentageAnalysis({report,language,onRendered,onError,verifiedSourceHashes}:{
+export function PerpetualPercentageAnalysis({report,language,onRendered,onError,verifiedSourceHashes,renderStats}:{
   report:AccountTradeReport;verifiedSourceHashes?:string[];language:'en'|'zh-Hant';onRendered:(kind:'percentage'|'acf')=>void;onError:()=>void
+  renderStats?: (stats: ReactNode) => ReactNode
 }) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
   const p=percentageAnalysis(report,verifiedSourceHashes)
@@ -69,14 +71,13 @@ export function PerpetualPercentageAnalysis({report,language,onRendered,onError,
   const heading = <header className="trade-analysis-header"><h3>{text('已平倉交易報酬','Completed trade returns')} <InfoHint label={text('交易報酬計算方式','Trade return basis')} body={text('每筆淨損益除以開倉成交金額；非年化或帳戶總報酬。','Per trade: net PnL / opening consideration; not annualized or account return.')} /></h3>
       {p.available && <p className="trade-analysis-population" data-testid="trade-percentage-population">{text(`已平倉 ${p.completed_count} 筆 · 成交 ${p.fill_row_count} 筆`,`${p.completed_count} completed trades · ${p.fill_row_count} fills`)}</p>}
     </header>
-  return <div className="trade-analysis trade-analysis-returns" style={{display:'contents'}} data-testid="trade-percentage-analysis">
-
-
-    {!p.available ? <><div style={{order:8,gridColumn:'1 / -1'}}>{heading}</div>{method}<p className="trade-board-percent-unavailable" style={{order:9,gridColumn:'1 / -1'}} data-testid="trade-percentage-unavailable">{text('未提供：','Not provided: ')}{percentageReason(p.reason,language)}</p></> : <>
-      <div className="trade-analysis-comparison trade-board-percent-stats" style={{display:'contents'}}>
+  const stats = p.available ? <div className="trade-analysis-comparison trade-board-percent-stats" style={{display:'contents'}}>
         <div className="trade-analysis-stat"><div className="metric-label">{text('平均盈利報酬','Mean winning return')} <InfoHint label={text('平均盈利報酬','Mean winning return')} body={text('盈利交易平均報酬。','Mean winning trade return.')} /></div><strong className={metricTone('avg_trade_return',p.mean_winning_fraction)} title={String(p.mean_winning_fraction)} data-testid="trade-percentage-mean-win">{p.mean_winning_fraction===null?text('未提供：沒有盈利交易','Not provided: no winning trades'):signedPercent(p.mean_winning_fraction)}</strong></div>
         <div className="trade-analysis-stat"><div className="metric-label">{text('平均虧損報酬','Mean losing return')} <InfoHint label={text('平均虧損報酬','Mean losing return')} body={text('虧損交易平均報酬。','Mean losing trade return.')} /></div><strong className={metricTone('avg_trade_return',p.mean_losing_fraction)} title={String(p.mean_losing_fraction)} data-testid="trade-percentage-mean-loss">{p.mean_losing_fraction===null?text('未提供：沒有虧損交易','Not provided: no losing trades'):signedPercent(p.mean_losing_fraction)}</strong></div>
-      </div>
+      </div> : null
+  return <div className="trade-analysis trade-analysis-returns" style={{display:'contents'}} data-testid="trade-percentage-analysis">
+    {renderStats ? renderStats(stats) : stats}
+    {!p.available ? <><div style={{order:8,gridColumn:'1 / -1'}}>{heading}</div>{method}<p className="trade-board-percent-unavailable" style={{order:9,gridColumn:'1 / -1'}} data-testid="trade-percentage-unavailable">{text('未提供：','Not provided: ')}{percentageReason(p.reason,language)}</p></> : <>
     {method}
       <div className="trade-analysis-grid" style={{display:'contents'}}>
       <section className="trade-analysis-panel trade-board-percent-hist trade-board-main" style={{order:3}}>{heading}

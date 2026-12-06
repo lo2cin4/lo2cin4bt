@@ -1,7 +1,8 @@
 //! Data-independent admission and request-to-seal identity for native execution.
+use crate::config::ConfigError;
 use crate::engine_request::{BalanceMode, EngineRequestV2};
 use crate::market_data_kernel::{MarketDataBundleV3, MarketDataBundleV3ReplayInput};
-use crate::runtime_market_data_view::RuntimeMarketDataBundle;
+use crate::runtime_market_data_view::{validate_v3_reference_identity_binding, RuntimeMarketDataBundle};
 use crate::runtime_route::{classify_runtime_route, RuntimeRoute, RuntimeRouteError};
 mod capabilities;
 mod terms;
@@ -240,7 +241,17 @@ fn prepare(
     }
     request
         .validate_v3_preparation()
-        .map_err(|e| Diagnostic::new(e.error_code(), "request", e))?;
+        .map_err(|error| {
+            let code = match &error {
+                ConfigError::InvalidEngineRequest(message)
+                    if message == "request_hash does not match canonical request content" =>
+                {
+                    "sealed_execution_identity_mismatch"
+                }
+                _ => error.error_code(),
+            };
+            Diagnostic::new(code, "request", error)
+        })?;
     let mut required = vec!["execution_rows".to_string(), "session_windows".to_string()];
     required.extend(
         request
@@ -358,8 +369,13 @@ pub(crate) fn bind_manifest(
             "adjusted stock prices require sealed corporate-action evidence",
         ));
     }
-    RuntimeMarketDataBundle::validate_cash_batch_source_request(request, manifest)
-        .map_err(|e| Diagnostic::new("invalid_bundle", "sealed_manifest.execution_stream", e))?;
+    RuntimeMarketDataBundle::validate_cash_batch_source_request(request, manifest).map_err(
+        |error| Diagnostic::new(
+            "sealed_execution_identity_mismatch",
+            "sealed_manifest.execution_stream",
+            error,
+        ),
+    )?;
     if request.simulation.perpetual_execution_spec.is_some()
         != manifest.execution_stream.account_inputs.is_some()
     {
@@ -417,7 +433,23 @@ pub(crate) fn execution_guard(
     terms::validate(&raw)?;
     let summary = capabilities::summary(&raw, options)?;
     let version = prepared.map_or(RULES_VERSION, |a| a.rules_version.as_str());
-    let plan = prepare(request, version, summary, options.new_account_only)?;
+    let plan = prepare(request, version, summary, options.new_account_only).map_err(|mut diagnostic| {
+        if diagnostic.code == "invalid_computed_field_domain" {
+            // A computed field can become unbound because the request removed a
+            // reference still present in the seal. Preserve the identity failure.
+            if let Err(error) = validate_v3_reference_identity_binding(request, manifest) {
+                return Diagnostic::new(
+                    "sealed_execution_identity_mismatch",
+                    "sealed_manifest.reference_streams",
+                    error,
+                );
+            }
+        }
+        if diagnostic.code.starts_with("reference_max_age_duration_") {
+            diagnostic.message = format!("invalid EngineRequest: {}", diagnostic.message);
+        }
+        diagnostic
+    })?;
     if let Some(admission) = prepared {
         check_hash(&plan, &admission.plan_hash)?;
     }

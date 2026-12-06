@@ -237,6 +237,10 @@ fn source_domain_engine_request() -> Value {
     request["strategy"]["decision_plan"]["allocation"]["position_limit"] = json!(1.0);
     request["strategy"]["decision_plan"]["required_operations"] =
         json!(["calendar.every_session", "gt", "indicator.momentum"]);
+    // Observe each destination-session score on that session. A next-open
+    // fill reports the previous destination decision, even when the source
+    // already has a newer close before the fill.
+    request["simulation"]["fill_model"]["price"] = json!("close_to_close");
     request["simulation"]["risk"]["max_positions"] = json!(1);
     rehash_engine_request(request)
 }
