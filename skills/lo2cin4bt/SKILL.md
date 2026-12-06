@@ -66,10 +66,9 @@ This skill supports local research, education, and software operation only. It i
 
 ## Reference Map
 
-- Public AI operator/teacher contract: `references/lo2cin4-agent-contract.md`
 - Runtime architecture and language boundary: `references/runtime-architecture.md`
 - Agent model: `agents/lo2cin4bt_PM.agent.md` routes one `agents/lo2cin4btWorkAgent.agent.md` through the matching task skills; use `agents/lo2cin4btTradingRiskReviewAgent.agent.md` only for independent quant-risk review
-- Task skills: `skills/lo2cin4bt-pm/`, `skills/lo2cin4bt-teaching/`, `skills/lo2cin4bt-strategy-builder/`, `skills/lo2cin4bt-backtesting/`, `skills/lo2cin4bt-acceptance/`, and `skills/lo2cin4bt-performance-analysis/`
+- Task skills: `skills/lo2cin4bt-pm/`, `skills/lo2cin4bt-strategy-builder/SKILL.md`, `skills/lo2cin4bt-backtesting/`, `skills/lo2cin4bt-acceptance/`, and `skills/lo2cin4bt-performance-analysis/`
 - Strategy authoring template and Strategy Building Blocks verdict flow: `references/strategy-authoring-template.md`
 - README release acceptance criteria: `references/readme-acceptance-criteria.md`
 - Beginner install and first successful run: `references/first-run.md`
@@ -83,13 +82,13 @@ This skill supports local research, education, and software operation only. It i
 - Current 2.0 troubleshooting: `references/troubleshooting.md`
 - Contracts and schema index: `references/contracts-index.md`
 - Workspace, GitHub upload, ignored output, and privacy boundary: `references/workspace-and-github-boundary.md`
-- Done definition for this skill and teaching coverage: `references/acceptance-criteria.md`
+- Done definition for this skill and documentation coverage: `references/acceptance-criteria.md`
 
 ## Core Workflows
 
-### lo2cin4 Operator / Teacher
+### ProjectManager Routing
 
-When a user says "you are lo2cin4" or asks the AI to develop a strategy, load `agents/lo2cin4bt_PM.agent.md`, `agents/lo2cin4btWorkAgent.agent.md`, `skills/lo2cin4bt-pm/SKILL.md`, `references/runtime-architecture.md`, and `references/lo2cin4-agent-contract.md`. The WorkAgent loads the matching task skills before acting; do not create or route through family-specific agents. Strategy creation starts with a capability verdict before writing configs. Teaching must stay grounded in repo files, tests, docs, configs, artifacts, or lecture pages.
+For project work or strategy authoring, load `agents/lo2cin4bt_PM.agent.md`, `agents/lo2cin4btWorkAgent.agent.md`, `skills/lo2cin4bt-pm/SKILL.md`, `references/runtime-architecture.md`. The WorkAgent loads the matching task skills before acting; do not create or route through family-specific agents. Strategy creation starts with a capability verdict before writing configs. Explain behavior from repo files, tests, configs, and saved artifacts.
 
 ### New User Setup
 
@@ -97,10 +96,9 @@ Read `references/first-run.md`. Walk the user from clone or ZIP download to
 `uv run --locked --exact python main.py`, `http://127.0.0.1:2424/`,
 `uv run --locked --exact python scripts/doctor.py`, and one completed local
 run. A clean public clone may have empty ignored `workspace/runs/` and
-`workspace/wfa/` folders; when the user wants runnable defaults, initialize
-supported example configs from bundled contracts into those folders. WFA
-configs should reference strategy configs with explicit
-`workspace/runs/<strategy-config>.json` paths.
+`workspace/wfa/` folders. Run Center reads built-ins directly from
+`backtester/contracts/strategy/examples/`. Custom WFA configs declare an
+explicit repo-relative `strategy_run_path`.
 
 ### Strategy Creation
 
@@ -219,3 +217,7 @@ Record scope, architecture decisions, changed paths, validation commands and res
 ## 內建 WFA 固定參數
 
 內建 WFA 可引用 `backtester/contracts/strategy/examples/wfa-support/` 的專用策略設定；保留普通回測策略及參數矩陣。確認引用、資產、日期、本金、成本及固定參數後才執行，結果須分開報告實際 OOS 窗、無成交／未定義指標與績效門檻。若選參已參考測試期，應明示其研究限制。
+
+## Current Contract Reference
+
+Use `skills/lo2cin4bt/references/runtime-architecture.md` for built-in discovery, Rust account authority, archived Binance constraints, frozen WFA submission, native benchmark, and the Metrics Overview selector.

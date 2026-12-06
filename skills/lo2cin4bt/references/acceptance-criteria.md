@@ -31,3 +31,5 @@ Pass when:
 - Run a docs coverage test that checks all `METRIC_KEY_MAP` keys appear in the dictionary.
 - Check links and file paths referenced in the skill exist.
 - Keep a local closeout note for scope caveats; public docs should include only user-relevant summaries.
+
+Check the [current runtime checkpoints](runtime-architecture.md#current-runtime-checkpoints), including frozen WFA inputs and independent verification for selector and financial detail.

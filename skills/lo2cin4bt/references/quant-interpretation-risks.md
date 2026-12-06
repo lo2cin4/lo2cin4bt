@@ -69,3 +69,5 @@ If universe provenance is weak, lead with the risk before quoting performance.
 ## Stale Artifact Policy
 
 If an old run lacks fields required by current verification, delete it from the validation set and rerun the strategy with the current version. Do not mix old and new artifact contracts for final evidence.
+
+A `cash_ledger_only` result establishes ledger evidence only. A valid selector row or archived contract does not prove performance. Evaluate a separately verified native benchmark independently of the market-price reference.

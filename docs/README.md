@@ -7,8 +7,7 @@
 第一次安裝、執行回測或理解結果時，建議依次閱讀：
 
 1. [安裝與首次啟動](INSTALL.md)
-2. [入門教學](TUTORIAL.md)
-3. [執行流程](runtime-flow.md)
+2. [執行流程](runtime-flow.md)
 4. [版本更新紀錄](CHANGELOG.md)
 5. [疑難排解](../Troubleshooting.md)
 
@@ -32,6 +31,5 @@
 - [命名規則](NAMING.md)
 - [前端中英文字詞表](i18n/frontend-copy-zh-Hant-en.md)
 - [AI 可讀輸出合約](ai/AI_READABLE_OUTPUT_CONTRACT.md)
-- [AI 技能與課程指南](ai/AI_SKILL_LECTURE_GUIDE.md)
 
 一般用戶毋須先讀維護文件，亦不需要理解內部合約才可使用執行中心。

@@ -19,8 +19,7 @@ uv run --locked --exact --group dev python -m pytest -q
 ```
 
 This is the release authority. It includes the 20-case Golden suite, runtime
-contracts, strategy examples, WFA, app payloads, Agent/Skill alignment, Lecture
-contracts, and interface audits.
+contracts, strategy examples, WFA, app payloads, Agent/Skill alignment, and interface audits.
 
 To isolate deterministic result regressions:
 
@@ -28,8 +27,7 @@ To isolate deterministic result regressions:
 uv run --locked --exact --group dev python -m pytest -m golden -q
 ```
 
-The Golden gate covers the content-addressed dataloader bundle, all eight public
-strategy examples, Rust accounting and metrics, WFA selected optimum,
+The Golden gate covers the content-addressed dataloader bundle, its pinned strategy fixture set, Rust accounting and metrics, WFA selected optimum,
 `PlotBundle.v1`, and the canonical end-to-end route.
 
 ## Runtime Example Gate
@@ -49,10 +47,10 @@ uv run --locked --exact --group dev python -m pytest tests/test_unified_portfoli
 
 This checks walk-forward analysis and the app runtime smoke path.
 
-## Focused Agent, Skill, And Lecture Gate
+## Focused Agent, Skill, And Public Documentation Gate
 
 ```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_ai_skill_docs.py tests/test_agent_skill_lecture_alignment.py tests/test_lecture_contracts.py -q
+uv run --locked --exact --group dev python -m pytest tests/test_ai_skill_docs.py tests/test_agent_skill_lecture_alignment.py tests/test_readme_authority_boundary.py tests/test_uv_dependency_route_contract.py tests/test_allocation_acceptance.py -q
 ```
 
 This checks repo-local AI instructions, skills, and documentation references.
@@ -114,6 +112,5 @@ gate.
 - Frontend build passes when UI or payload contracts changed.
 - Playwright route and contract tests pass when the frontend or payload
   contracts changed.
-- Built-in examples and WFA configs remain present under `workspace/runs` and
-  `workspace/wfa`.
+- Run Center discovers 11 strategy examples and 11 corresponding WFA configurations directly from `backtester/contracts/strategy/examples/`. Ignored workspace folders contain user-authored configs.
 - No generated run outputs, build caches, or local toolchains are staged.

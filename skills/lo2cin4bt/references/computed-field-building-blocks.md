@@ -1,7 +1,7 @@
 # 計算欄位積木總表
 
 版本：1.0
-更新日期：2026-07-22
+更新日期：2026-12-06
 
 ## 用途
 
@@ -16,6 +16,7 @@
 | `indicator.sma` | 簡單移動平均線（Simple Moving Average） | `source`, `period` |
 | `indicator.ema` | 指數移動平均線（Exponential Moving Average） | `source`, `period` |
 | `indicator.momentum` | 按資料列數計算動能（Momentum） | `source`, `period` |
+| `return.period_to_date` | 用官方交易日曆計算月、季或年初至今回報 | `source`, `period`；可用時間包含基準價 |
 | `indicator.calendar_return` | 按已完成月份計算回報；可表達最近一個月及 12-1 動能 | `source`, `sampling`, `start_lag`, `end_lag` |
 | `indicator.volatility` | 滾動年化波動率（Annualized Volatility） | `source`, `period`, `annualize` |
 | `indicator.rsi` | 相對強弱指數（RSI） | `source`, `period`, `smoothing`（預設 simple；wilder 以首 N 次連續變動初始化，遇缺值重新暖機，沿用所有依賴的最晚可用時間） |

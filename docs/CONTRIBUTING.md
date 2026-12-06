@@ -5,9 +5,9 @@ the public repo easy to install, safe to run, and clear for first-time users.
 
 ## Before You Change Code
 
-- Read `README.md`, `docs/INSTALL.md`, and `docs/TUTORIAL.md`.
+- Read `README.md` and `docs/INSTALL.md`.
 - For AI-assisted work, also read `AGENTS.md`, `skills/lo2cin4bt/SKILL.md`,
-  `docs/ai/AI_MANUAL_SKILL.md`, and `docs/ai/AI_SKILL_LECTURE_GUIDE.md`.
+  and `docs/ai/AI_MANUAL_SKILL.md`.
 - Keep runtime configs, downloaded datasets, logs, caches, and output artifacts
   out of Git.
 

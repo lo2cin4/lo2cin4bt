@@ -87,3 +87,16 @@ Every strategy profile must reach the same accepted result contract. Payload bui
 ## Cache Note
 
 The app may cache JSON payloads by schema version. If a payload schema changes, the schema version should bump so stale cached payloads rebuild automatically.
+
+## Selector and matrix provenance
+
+| 欄位 | 來源與用途 |
+| --- | --- |
+| `candidate_count`, `single_candidate_parameters` | 清單傳權威候選數。僅單一候選傳參數摘要，沒有參數時為空物件。詳細候選另外讀取。 |
+| `projection_readiness`, `trade_summary`, `research` | 分別標記交易摘要與研究投影是否就緒。基本候選表可以先顯示。 |
+| `projection_authority`, `summary`, `canonical` | 基本與完整矩陣必須具有相同候選集合及摘要、原生結果證據身分。 |
+| `execution_counts`, `domain_count`, `selected_count`, `executed_count` | 記錄網格、選入與已執行候選數，沿用後端計數。 |
+| `Native_result_hash`, `cash_trade_summary_context`, `available` | 現金交易摘要需標為可用，原生結果雜湊和所選矩陣列一致。 |
+| `candidate_id`, `native_result_hash`, `request_hash`, `source_bundle_id`, `source_content_hash`, `source_hashes` | 綁定候選、原生結果、引擎請求及封存來源。來源雜湊缺失或身分不符時，前端不顯示該組交易統計。 |
+| `pre_review_status`, `acceptance_basis` | 初步入圍狀態及比較依據，不能視作樣本外結果或實盤核准。 |
+| `metric_basis`, `mean_sharpe` | 標明群組的樣本內或樣本外口徑。前者使用已保存的平均 Sharpe，後者使用對應的 OOS 欄位。 |

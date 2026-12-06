@@ -13,23 +13,12 @@ from backtester.ExecutionCapabilityPreflight_backtester import (
 from dataloader.market_data_loader import market_data_spec_from_requirements
 
 
-def _short_temp_root():
-    # Keep Windows test artifacts in the project's short local cache.
-    if os.name != "nt":
-        return None
-    root = Path(__file__).resolve().parents[2] / ".cache" / "test-tmp"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
 @pytest.fixture(scope="module")
 def produced_allocation():
-    import tempfile
-    import os
+    from tempfile import mkdtemp
 
-    tmp_path = Path(
-        tempfile.mkdtemp(prefix="lo2a22", dir=_short_temp_root())
-    )
+    # Keep native artifact paths short without requiring a parent workspace.
+    tmp_path = Path(mkdtemp(prefix="lo2a22"))
     config = json.loads(prepare(tmp_path).read_text(encoding="utf-8"))
     request = build_engine_request(config)
     preflight_execution_capability(request)
@@ -147,7 +136,7 @@ def test_saved_allocation_metadata_paths_stay_resolvable():
     from app.runtime.runtime import AppRuntimeService
 
     root = Path(
-        tempfile.mkdtemp(prefix="lo2a22", dir=_short_temp_root())
+        tempfile.mkdtemp(prefix="lo2a22")
     )
     config_path = prepare(root)
     config = json.loads(config_path.read_text())

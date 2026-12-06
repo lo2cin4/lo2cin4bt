@@ -37,7 +37,6 @@ is helping with this repository.
   selectable root until the applicable checks pass.
 - Repo-local Codex skill: `skills/lo2cin4bt/SKILL.md`
 - AI operation manual: `docs/ai/AI_MANUAL_SKILL.md`
-- AI teaching guide: `docs/ai/AI_SKILL_LECTURE_GUIDE.md`
 - Install guide: `docs/INSTALL.md`
 - Runtime flow map: `docs/runtime-flow.md`
 - Naming notes: `docs/NAMING.md`
@@ -48,3 +47,7 @@ is helping with this repository.
 This repository is intended to be publishable. Generated artifacts belong in
 ignored runtime folders such as `outputs/`, `logs/`, `plotter/web/dist/`, and
 `verification/*` output folders.
+
+## Current Runtime Contracts
+
+Use the [architecture checkpoints](skills/lo2cin4bt/references/runtime-architecture.md#current-runtime-checkpoints) for current account admission, archived instrument metadata, the WFA submission boundary, native benchmark, and the result selector.

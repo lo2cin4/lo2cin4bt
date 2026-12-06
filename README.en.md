@@ -53,8 +53,7 @@ Tell me which agents and skills are available, what each one does, and what I ca
 - Find and run the built-in strategy examples.
 - Try the 11 public built-in backtest examples.
 - Review results, charts, metrics, holdings, and trade records.
-- Open the HTML lecture or related tutorial docs.
-- Let `lo2cin4btWorkAgent` use the `lo2cin4bt-teaching` skill to teach how the platform works.
+- Ask `lo2cin4btWorkAgent` to explain Run Center and saved results using the repository skills.
 - Let `lo2cin4btWorkAgent` use the `lo2cin4bt-strategy-builder` skill to try building a strategy.
 - Let `lo2cin4bt_PM` assign the same `lo2cin4btWorkAgent` the required skills, and request the independent risk reviewer when bias or result validity needs review.
 
@@ -207,7 +206,7 @@ Full English walkthrough: <https://youtu.be/03CduKFc4sg?si=GE7Y2EFKnsiF3HFV>
 
 ## 🧩 Supported Strategies and Research Workflows
 
-The public version includes eleven selectable built-in backtest examples. They are not eleven separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
+The repository includes 11 selectable built-in backtest examples and 11 corresponding WFA configurations. They are not eleven separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.
 
 | Public example | Strategy capability demonstrated |
 | --- | --- |
@@ -227,7 +226,7 @@ Parameter Matrix, Walk-Forward Analysis (WFA), and rolling validation are resear
 
 ### 🧱 Reusable Strategy Building Blocks
 
-AI translates a strategy idea into data sources, computed fields, signals, asset filters and rankings, allocation, rebalancing, fill modeling, trading costs, risk controls, and parameter domains within one strategy config. The Rust core currently provides 30 reusable computed-field operations:
+AI translates a strategy idea into data sources, computed fields, signals, asset filters and rankings, allocation, rebalancing, fill modeling, trading costs, risk controls, and parameter domains within one strategy config. The Rust core currently provides 31 reusable computed-field operations:
 
 | Building-block group | Example capabilities |
 | --- | --- |
@@ -277,7 +276,8 @@ lo2cin4bt aims to keep strategy ideas inside a documented, checkable research wo
 
 ## 📚 Docs
 
-- [Tutorial](docs/TUTORIAL.md)
+This repository maintains the backtest engine, application, and technical references for agents. Human tutorials will be maintained separately on the website.
+
 - [Install](docs/INSTALL.md)
 - [Runtime Flow](docs/runtime-flow.md)
 - [Backtest Testing](docs/BACKTEST_TESTING.md)
@@ -292,7 +292,6 @@ lo2cin4bt aims to keep strategy ideas inside a documented, checkable research wo
 
 - [`skills/lo2cin4bt/SKILL.md`](skills/lo2cin4bt/SKILL.md)
 - [`docs/ai/AI_MANUAL_SKILL.md`](docs/ai/AI_MANUAL_SKILL.md)
-- [`docs/ai/AI_SKILL_LECTURE_GUIDE.md`](docs/ai/AI_SKILL_LECTURE_GUIDE.md)
 - [`skills/lo2cin4bt/agents/openai.yaml`](skills/lo2cin4bt/agents/openai.yaml)
 
 ## 📄 License

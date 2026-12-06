@@ -7,6 +7,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SYMBOLS = ["VTI", "AVUV", "VXUS", "SGOL", "DBMF"]
 DATES = [
+    "2023-01-03",  # First official XNYS session of the year.
     "2023-12-28",
     "2023-12-29",
     "2024-01-02",
@@ -16,6 +17,7 @@ DATES = [
     "2025-01-03",
 ]
 PRICES = [
+    [100, 100, 100, 100, 100],
     [100, 100, 100, 100, 100],
     [100, 100, 100, 100, 100],
     [110, 90, 100, 120, 80],
@@ -63,8 +65,16 @@ def prepare(root: Path) -> Path:
         "Annual same-close full fills; fee .001 plus slippage .0005; no benchmark claim.",
     ]
     config["allocation"]["weights"] = dict(zip(SYMBOLS, WEIGHTS))
+    # The independent oracle verifies the historical fractional-weight ledger
+    # from a 100-unit account. The public example now runs a whole-share cash
+    # account and requires corporate-action evidence that raw synthetic CSV
+    # cannot provide. Pin the historical test-only account explicitly.
+    config["simulation"] = {
+        "account": {"balance_mode": "normalized_equity", "starting_balance": 100},
+    }
     data = config["data"]
     data.pop("benchmark")
+    data.pop("tradable_benchmark", None)
     data.update(provider="csv", start_date=DATES[0], end_date="2025-01-04")
     data["bar_time"]["streams"][0]["source"] = {
         "kind": "external",

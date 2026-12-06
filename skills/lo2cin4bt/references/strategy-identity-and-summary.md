@@ -142,3 +142,5 @@ precisely, return `needs_clarification` or revise the config.
   allocation, execution, costs, risk, and parameters where applicable.
 - After an app-managed run, `/api/app/metrics/runs` shows the expected selector
   identity and the run snapshot contains the exact reviewed config.
+
+Keep the result selector lightweight. `candidate_count` is the explicit count of saved candidates. `single_candidate_parameters` summarizes a single candidate. Detail readers still require an exact candidate identity.

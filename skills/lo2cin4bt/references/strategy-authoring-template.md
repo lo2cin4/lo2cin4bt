@@ -147,3 +147,5 @@ For `unsupported_needs_new_building_block`, `config_status` must be `no_runnable
 ## Config visibility and authoring
 
 Keep development and validation copies in the task-owned temporary workspace. If a manual UI validation requires a new copy in `workspace/runs`, declare `platform.visibility` as `internal` at creation. For already sealed historical configs, preserve their bytes and path and use the approved hash-bound `workspace/config-visibility.json` sidecar instead. A changed hash remains visible for review. `platform.is_default` in a copied file does not make it an official built-in. Normal reruns add results, not picker CONFIGs. Create a new strategy entry only for an explicit user-requested new CONFIG or Save As; use the existing strategy building blocks and JSON configuration.
+
+Validate account admission and sealed evidence before calling a strategy runnable. Select built-ins directly from Run Center and use workspace for custom configs.

@@ -1,6 +1,15 @@
 # Current Runtime Architecture
 
-This file is the runtime truth that every lo2cin4bt agent, skill, and lecture must follow.
+This file is the runtime truth that every lo2cin4bt agent and skill must follow.
+
+## Current Runtime Checkpoints
+
+- **Run Center catalogue.** `backtester/contracts/strategy/examples/` is the authoritative catalogue. Its top level contains 11 `strategy_run` examples and 11 matching `wfa_run` wrappers. Subdirectory support files are referenced inputs. Workspace folders contain custom configs.
+- **Native accounts.** Python calls Rust prepare and bind for request admission and sealed evidence. New runs require an admitted cash, margin, or perpetual contract. `cash_ledger_only` carries ledger evidence without performance claims. Cash performance uses `cash_valuation_result.v1`. `rust_perpetual_account` uses the unified signed V2 timeline. `normalized_equity` remains a historical compatibility read.
+- **Binance USD-M evidence.** `dataloader/contracts/binance-usdm-archived-contract-spec.v1.json` captures 522 contract specifications. `scripts/refresh_binance_contract_spec.py` is the explicit refresh tool. These instrument and order constraints do not establish historical funding, prices, or live readiness.
+- **WFA submission.** The loader uses an explicit `repo_root` and reads the wrapper and strategy once to freeze source bytes and normalized content. The parent checks the frozen inputs at the submission boundary. A mismatch fails as `wfa_frozen_config_mismatch`.
+- **Native benchmark.** `account-benchmark-report` reads a separately verified benchmark account. Admitted multi-asset cash benchmarks share the native account ledger for weight switching and supported `reset_timer` scheduling. The market-price reference uses a separate read contract.
+- **Metrics selector.** `GET /api/app/metrics/runs` returns a compact `candidate_count` and `single_candidate_parameters` for a single result. Its process-local index checks registry state and filesystem generations, including NTFS change time. Changed evidence returns to the original validation readers. Selected headers and financial detail keep their separate verified paths.
 
 ## One Public Flow
 

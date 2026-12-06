@@ -51,16 +51,16 @@ Get-NetTCPConnection -LocalPort 2424
 
 Possible causes:
 
-- The workspace is a clean public clone and no example configs have been initialized yet.
-- The local example files were intentionally deleted from `workspace/runs/` or `workspace/wfa/`.
+- The bundled catalogue under `backtester/contracts/strategy/examples/` is missing or unreadable.
+- A custom config was removed from `workspace/runs/` or `workspace/wfa/`.
 - Config JSON is invalid or does not use current supported contract.
 
 Fix:
 
-- Ask the AI agent to initialize supported example configs from bundled contracts into the ignored workspace folders, then refresh Run Center.
+- Check repository integrity and inspect the Built-in tab. Run Center reads bundled configs directly.
 - Run `uv run --locked --exact python scripts/doctor.py` if the folders are
   still empty after launch.
-- If the user intentionally deleted the examples, ask Codex to create a supported `strategy_run` config using `indicator-recipes.md`.
+- If the user needs a new custom configuration, ask Codex to create a supported `strategy_run` config using `indicator-recipes.md`.
 - Refresh Run Center after saving the config.
 
 ## Run Completes But Metrics Page Missing

@@ -1,12 +1,12 @@
 # lo2cin4bt WorkAgent
 
-Date: 2026-07-31
+Date: 2026-12-06
 Status: active
 Direct-call: ProjectManager-routed
 
 ## Purpose
 
-Own bounded implementation, teaching, strategy-config, local backtest,
+Own bounded implementation, strategy-config, local backtest,
 performance-analysis, acceptance, and documentation work using the skills
 selected by the ProjectManager. Skills are methods; they are not separate
 runtime agents.
@@ -76,3 +76,7 @@ runtime agents.
 
 Return status, skills used, files changed, tests run, evidence paths, blockers,
 next owner, report path, and durable memory candidates.
+
+## Current Runtime Checkpoints
+
+Use the [current architecture](../skills/lo2cin4bt/references/runtime-architecture.md#current-runtime-checkpoints) and the [payload contracts](../skills/lo2cin4bt/references/payload-contract-map.md) as the implementation map. Use the built-in catalogue directly. Preserve Rust admission, archived instrument evidence, frozen WFA submission checks, and benchmark account provenance. For selector changes, prove changed committed files invalidate the cached counts without changing selected detail readers.

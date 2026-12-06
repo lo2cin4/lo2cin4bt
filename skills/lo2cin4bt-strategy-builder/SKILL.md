@@ -203,3 +203,7 @@ Record the capability verdict, building blocks checked, config paths, semantic s
 在產品 Repo 使用 `python -m scripts.strategy_config check workspace/runs/<檔名>.json` 檢查現有 CONFIG。用文字編輯器編寫 draft 後，使用 `python -m scripts.strategy_config save workspace/runs/<檔名>.json --draft <draft路徑>`：程式以目標路徑語義驗證 draft 的同一份 bytes，經共用 `prepare_strategy_run` 靜態預檢後才寫入；替換前的檔案移至 Company `.trash`，輸出 backup 路徑與 content/request hash。錯誤或資料待核對不可稱已完成回測。這是 CLI 檔案入口，非圖形編輯器。
 
 Company 之外的獨立 Repo 若沒有 Company 根目錄，儲存前版本保留於目標旁的隱藏 `.backup` 檔；寫入失敗時如原路徑仍空，程式恢復原檔。
+
+## Current Contract Reference
+
+Use `skills/lo2cin4bt/references/runtime-architecture.md` for built-in discovery, Rust account authority, archived Binance constraints, frozen WFA submission, native benchmark, and the Metrics Overview selector.

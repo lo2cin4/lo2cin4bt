@@ -231,3 +231,7 @@ Fail action: label the analysis partial, list the exact missing artifact or fail
 ## Report Requirements
 
 Record run identity, artifacts and payloads read, data/benchmark caveats, generated metrics, missing fields, allowed and blocked claims, validation, and quant-review status.
+
+## Current Contract Reference
+
+Use `skills/lo2cin4bt/references/runtime-architecture.md` for built-in discovery, Rust account authority, archived Binance constraints, frozen WFA submission, native benchmark, and the Metrics Overview selector.

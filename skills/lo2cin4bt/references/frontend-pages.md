@@ -243,3 +243,5 @@ There is currently no dedicated React route or page for this output. The API is 
   must survive future UI redesigns.
 - Acceptance: `backtestDetailDelivery.test.ts` protects the UI boundary;
   `tests/test_detail_records_paging.py` protects the retained section APIs.
+
+The Metrics Overview picker consumes `candidate_count` and optional `single_candidate_parameters` from `GET /api/app/metrics/runs`. The selected Overview or navigation header supplies candidate detail.

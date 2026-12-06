@@ -436,3 +436,12 @@ These additive report fields are derived by Rust from saved verified populations
 | streaks.max_consecutive_wins / losses | completed native cycles | Consecutive sign of exact net_realized_atoms including native fees/funding; open excluded, zero breaks both. Sort native exit_time_ns and only attested closing-fill order for equal times; unavailable if tie order missing, never identity/file order. |
 
 Distribution method: saved_account_return_population_moments_and_nearest_rank_p01.v1. Streak method: closed_cycle_net_realized_streaks.v1. Reports carry source identity/hash, sample_count, frequency/unit, definition and reason. Same-time perpetual closes lack attested sequence in current evidence and truthfully return chronology_tie_order_unavailable; no reader expansion or fabricated order.
+
+## Outcome and window status
+
+| 欄位 | 解讀 |
+| --- | --- |
+| `trade_outcome_basis` | 交易結果的統計分母。組合價值區間以 NAV 變化統計，不能當作已平倉的資產交易。 |
+| `oos_closed_trade_count`, `oos_winning_trade_count` | 樣本外視窗中已平倉及獲利平倉的筆數。零筆與未記錄分開呈現。 |
+| `review_status` | 已保存的 WFA 審視狀態。零平倉或指標未定義時，優先顯示資料狀態。 |
+| `rankable_count` | 具有可排名目標值的候選數，與該視窗的候選總數分開。 |

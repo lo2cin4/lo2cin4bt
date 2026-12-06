@@ -65,13 +65,7 @@ Then open:
 http://127.0.0.1:2424/
 ```
 
-On first app launch, Run Center seeds included examples into `workspace/runs/`.
-If you ever need to recreate the QQQ SMA Cross example manually:
-
-```powershell
-New-Item -ItemType Directory -Force workspace\runs
-Copy-Item backtester\contracts\strategy\examples\strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json workspace\runs\strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json
-```
+Run Center reads included examples directly from `backtester/contracts/strategy/examples/`. Select the QQQ SMA example in the Built-in tab.
 
 ## macOS / Linux Quick Start
 
@@ -82,13 +76,7 @@ bash scripts/setup.sh
 uv run --locked --exact python main.py
 ```
 
-On first app launch, Run Center seeds included examples into `workspace/runs/`.
-If you ever need to recreate the QQQ SMA Cross example manually:
-
-```bash
-mkdir -p workspace/runs
-cp backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json workspace/runs/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json
-```
+Run Center reads included examples directly from `backtester/contracts/strategy/examples/`. Select the QQQ SMA example in the Built-in tab.
 
 ## Manual Install
 
@@ -188,28 +176,24 @@ Ask your AI CLI or IDE assistant to read these files first:
 Advanced references after the first run:
 
 1. `docs/ai/AI_MANUAL_SKILL.md`
-2. `docs/ai/AI_SKILL_LECTURE_GUIDE.md`
-3. `workspace/README.md`
+2. `workspace/README.md`
 
 A good first prompt is:
 
 ```text
 Use $lo2cin4bt. Read AGENTS.md, README.md, README.en.md,
 skills/lo2cin4bt/SKILL.md, docs/ai/AI_MANUAL_SKILL.md,
-docs/ai/AI_SKILL_LECTURE_GUIDE.md, agents/lo2cin4bt_PM.agent.md,
+agents/lo2cin4bt_PM.agent.md,
 and skills/lo2cin4bt/references/first-run.md.
-Help me run the simplest local backtest available in workspace/runs, then
-explain the output using only repo files and generated artifacts. If workspace
-configs are missing, create one supported beginner config first and tell me
-where you saved it.
+Select the built-in QQQ daily SMA example from the bundled contracts, run it locally,
+and explain the output using only repo files and generated artifacts.
 ```
 
 Expected first-run evidence:
 
 - `http://127.0.0.1:2424/api/app/health` returns `{"status":"ok"}`.
 - Run Center opens in the browser.
-- One Backtest run completes, or Codex clearly explains that no local config is
-  present and creates/imports one.
+- One built-in Backtest run completes, or the agent reports the contract or data error.
 - Metrics Overview shows at least one strategy table row.
 - Local runtime output appears under `outputs/app/`.
 
@@ -218,8 +202,7 @@ Expected first-run evidence:
 For deeper automation or maintenance work, ask the assistant to also read:
 
 1. `docs/ai/AI_MANUAL_SKILL.md`
-2. `docs/ai/AI_SKILL_LECTURE_GUIDE.md`
-3. `workspace/README.md`
+2. `workspace/README.md`
 
 ## Troubleshooting
 

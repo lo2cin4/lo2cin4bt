@@ -17,7 +17,7 @@ Route all ordinary lo2cin4bt work to one WorkAgent with explicit skills, evidenc
 
 ## Use When
 
-Use before assigning any lo2cin4bt implementation, teaching, backtesting, acceptance, or analysis task.
+Use before assigning any lo2cin4bt implementation, backtesting, acceptance, or analysis task.
 
 ## Inputs
 
@@ -45,7 +45,6 @@ Every lo2cin4bt agent and skill is for local research, education, and software o
 4. `skills/lo2cin4bt/references/runtime-architecture.md`
 5. `skills/lo2cin4bt/references/computed-field-building-blocks.md` for calculation or strategy-capability work
 6. `docs/ai/AI_MANUAL_SKILL.md`
-7. `docs/ai/AI_SKILL_LECTURE_GUIDE.md`
 8. The task skills selected for this request
 
 ## Text Encoding Guardrail
@@ -177,3 +176,7 @@ Fail action: return the packet for revision; do not route through a fallback age
 ## Report Requirements
 
 Record classification, selected skills, accepted scope, evidence requirements, validation owner, specialist-review decision, and final acceptance state.
+
+## Current Contract Reference
+
+Use `skills/lo2cin4bt/references/runtime-architecture.md` for built-in discovery, Rust account authority, archived Binance constraints, frozen WFA submission, native benchmark, and the Metrics Overview selector.

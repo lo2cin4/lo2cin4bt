@@ -97,7 +97,7 @@ uv run --locked --exact python main.py
 ## First Successful Run
 
 1. Open Run Center.
-2. Pick one Backtest config from `workspace/runs/`.
+2. Pick a built-in Backtest config in Run Center or use a custom config from `workspace/runs/`.
 3. Click the run button for Backtests.
 4. Wait until the batch completes.
 5. Open Metrics Overview from the result.
@@ -117,7 +117,7 @@ Good evidence:
 ```text
 Use $lo2cin4bt. Read AGENTS.md, README.md, README.en.md,
 skills/lo2cin4bt/SKILL.md, and skills/lo2cin4bt/references/first-run.md.
-Help me run the simplest local backtest available in workspace/runs, then explain
+Help me run the built-in QQQ daily SMA backtest, then explain
 the result using only repo files and generated artifacts. If workspace configs are
 missing, create one supported beginner config first and tell me where you saved it.
 ```

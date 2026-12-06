@@ -54,7 +54,6 @@ ACTIVE_PUBLIC_DOCS = [
     "Troubleshooting.md",
     "docs/INSTALL.md",
     "docs/CONTRIBUTING.md",
-    "docs/TUTORIAL.md",
     "docs/CHANGELOG.md",
     "docs/backtest-config-and-contracts.md",
     "docs/contracts/README.md",
@@ -74,7 +73,6 @@ PUBLIC_BRAND_SCAN_ROOTS = [
     "backtester",
     "dataloader",
     "docs",
-    "Lecture",
     "metricstracker",
     "plotter/web/index.html",
     "scripts",
@@ -100,13 +98,7 @@ PUBLIC_BRAND_SCAN_EXTENSIONS = {
 PUBLIC_INDICATOR_NAMING_FILES = [
     "README.md",
     "README.en.md",
-    "Lecture/index.html",
-    "Lecture/Module_02_Data_Providers/index.html",
-    "Lecture/Module_03_Strategy_Run_Config/index.html",
-    "Lecture/Module_04_Backtest_Basics/index.html",
-    "Lecture/Module_07_Backtests_Report/index.html",
     "docs/ai/AI_MANUAL_SKILL.md",
-    "docs/ai/AI_SKILL_LECTURE_GUIDE.md",
     "backtester/contracts/strategy/mode-registry-v1.json",
     "backtester/contracts/strategy/examples/strategy-run-us-sector-etf-yfinance-monthly-12-1-long-short-rotation-example.json",
     "skills/lo2cin4bt/references/indicator-recipes.md",
@@ -231,21 +223,19 @@ def test_lo2cin4bt_skill_has_required_frontmatter_and_references() -> None:
     assert "references/first-run.md" in text
     assert "references/metric-dictionary.md" in text
     assert "references/troubleshooting.md" in text
-    assert "references/lo2cin4-agent-contract.md" in text
     assert "references/strategy-authoring-template.md" in text
     assert "references/readme-acceptance-criteria.md" in text
 
 
 def test_lo2cin4bt_workagent_suite_and_skills_are_declared() -> None:
     agent_names = {
-        "lo2cin4.agent.md",
         "lo2cin4bt_PM.agent.md",
         "lo2cin4btWorkAgent.agent.md",
         "lo2cin4btTradingRiskReviewAgent.agent.md",
     }
     skill_names = [
+        "lo2cin4bt",
         "lo2cin4bt-pm",
-        "lo2cin4bt-teaching",
         "lo2cin4bt-strategy-builder",
         "lo2cin4bt-backtesting",
         "lo2cin4bt-acceptance",
@@ -254,6 +244,8 @@ def test_lo2cin4bt_workagent_suite_and_skills_are_declared() -> None:
 
     assert {path.name for path in (REPO_ROOT / "agents").glob("*.md")} == agent_names
     assert not list((REPO_ROOT / "agents").glob("*SubAgent*"))
+
+    assert {path.parent.name for path in (REPO_ROOT / "skills").glob("*/SKILL.md")} == set(skill_names)
 
     for skill_name in skill_names:
         skill_path = REPO_ROOT / "skills" / skill_name / "SKILL.md"
@@ -276,9 +268,6 @@ def test_strategy_authoring_template_defines_ai_building_block_flow() -> None:
 
     template = template_path.read_text(encoding="utf-8")
     skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
-    contract = (REFERENCE_ROOT / "lo2cin4-agent-contract.md").read_text(
-        encoding="utf-8"
-    )
     agent = (REPO_ROOT / "agents" / "lo2cin4bt_PM.agent.md").read_text(encoding="utf-8")
     ai_manual = (REPO_ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md").read_text(
         encoding="utf-8"
@@ -310,9 +299,7 @@ def test_strategy_authoring_template_defines_ai_building_block_flow() -> None:
         assert phrase in template
 
     assert "references/strategy-authoring-template.md" in skill
-    assert (
-        "Strategy authoring: `skills/lo2cin4bt-strategy-builder/SKILL.md`" in contract
-    )
+    assert "skills/lo2cin4bt-strategy-builder/SKILL.md" in skill
     assert "lo2cin4bt-strategy-builder" in agent
     for phrase in ["Strategy Building Blocks", "unsupported_needs_new_building_block"]:
         assert phrase in skill
@@ -340,7 +327,6 @@ def test_public_user_facing_brand_uses_lowercase_lo2cin4bt() -> None:
         "indicator-recipes.md",
         "first-run.md",
         "frontend-pages.md",
-        "lo2cin4-agent-contract.md",
         "metric-dictionary.md",
         "payload-contract-map.md",
         "quant-interpretation-risks.md",
@@ -419,24 +405,6 @@ def test_public_strategy_config_copy_uses_computed_fields_not_legacy_features() 
     files = [REPO_ROOT / path for path in PUBLIC_INDICATOR_NAMING_FILES]
 
     forbidden_by_file = {
-        "Lecture/index.html": ["features"],
-        "Lecture/Module_02_Data_Providers/index.html": [
-            "features",
-            "benchmark?ndicators",
-        ],
-        "Lecture/Module_03_Strategy_Run_Config/index.html": [
-            "features + signals",
-            "<code>features</code>",
-            '"features":',
-            "price_above_feature",
-            '"feature": "sma"',
-            "<code>indicators</code>",
-            '"indicators":',
-            "<code>execution</code>",
-            '"execution":',
-        ],
-        "Lecture/Module_04_Backtest_Basics/index.html": ["features", "?Ｙ? indicators"],
-        "Lecture/Module_07_Backtests_Report/index.html": ["feature warmup"],
         "README.md": ["`indicators`", "indicators[]", "`execution`"],
         "README.en.md": ["`indicators`", "indicators[]", "`execution`"],
         "docs/ai/AI_MANUAL_SKILL.md": [
@@ -445,7 +413,6 @@ def test_public_strategy_config_copy_uses_computed_fields_not_legacy_features() 
             "execution.cost",
             "execution.session_scope",
         ],
-        "docs/ai/AI_SKILL_LECTURE_GUIDE.md": ["`indicators`", "`execution`"],
         "backtester/contracts/strategy/mode-registry-v1.json": ["feature matrices"],
         "backtester/contracts/strategy/examples/strategy-run-us-sector-etf-yfinance-monthly-12-1-long-short-rotation-example.json": [
             '"features":',
@@ -517,7 +484,7 @@ def test_beginner_first_run_mentions_current_runtime_contract() -> None:
         assert "outputs/app" in text
 
 
-def test_frontend_teaching_reference_covers_major_pages() -> None:
+def test_frontend_reference_covers_major_pages() -> None:
     pages = (SKILL_ROOT / "references" / "frontend-pages.md").read_text(
         encoding="utf-8"
     )
@@ -557,8 +524,7 @@ def test_public_repository_boundaries_are_documented() -> None:
     assert (REPO_ROOT / "docs" / "CONTRIBUTING.md").exists()
     assert not (REPO_ROOT / "docs" / "ROADMAP.md").exists()
 
-    for filename in ["TUTORIAL.md", "CHANGELOG.md"]:
-        assert (REPO_ROOT / "docs" / filename).exists()
+    assert (REPO_ROOT / "docs" / "CHANGELOG.md").is_file()
 
     contributing = (REPO_ROOT / "docs" / "CONTRIBUTING.md").read_text(encoding="utf-8")
 
@@ -721,7 +687,6 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
 
     for article in [readme_zh, readme_en]:
         for link in [
-            "docs/TUTORIAL.md",
             "docs/INSTALL.md",
             "Troubleshooting.md",
         ]:
@@ -743,7 +708,6 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "三步快速開始",
         "skills/lo2cin4bt/SKILL.md",
         "docs/ai/AI_MANUAL_SKILL.md",
-        "docs/ai/AI_SKILL_LECTURE_GUIDE.md",
         "agents/lo2cin4bt_PM.agent.md",
         "opencode",
         "claude",
@@ -751,20 +715,20 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "assets/readme/zh-Hant/01-overview.png",
         "assets/readme/zh-Hant/02-run-center-first-run.png",
         "執行中心",
-        "短均線 `20` 到 `100`",
-        "長均線 `120` 到 `300`",
+        "短均線 `20` 到 `50`",
+        "長均線 `120` 到 `240`",
         "可連接資料來源",
         "| 標誌 | 資料來源 | 資料 | 狀態 | 說明 |",
         "| --- | --- | --- | --- | --- |",
         "assets/readme/logos/binance.svg",
         "assets/readme/logos/ibkr-icon.png",
         "目前支援的策略與研究流程",
-        "公開版本提供 12 個可初始化的回測示範",
+        "目前提供 11 個公開內建回測範例",
         "橫截面多空排名與動量輪動",
         "參數矩陣（Parameter Matrix）",
         "前向分析（Walk-Forward Analysis，WFA）",
         "通用策略積木",
-        "目前 Rust 核心提供 30 個通用計算積木",
+        "目前 Rust 核心提供 31 個通用計算積木",
         "skills/lo2cin4bt/references/computed-field-building-blocks.md",
         "backtester/contracts/strategy/examples/",
         "workspace/runs/",
@@ -796,7 +760,6 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "Copy this prompt to AI",
         "skills/lo2cin4bt/SKILL.md",
         "docs/ai/AI_MANUAL_SKILL.md",
-        "docs/ai/AI_SKILL_LECTURE_GUIDE.md",
         "agents/lo2cin4bt_PM.agent.md",
         "Three-Step Quick Start",
         "opencode",
@@ -806,24 +769,24 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         "assets/readme/en/01-overview.png",
         "assets/readme/en/02-run-center-first-run.png",
         "Run Center",
-        "Short MA from `20` to `100`",
-        "Long MA from `120` to `300`",
+        "Short MA from `20` to `50`",
+        "Long MA from `120` to `240`",
         "Connected Data Sources",
         "| Logo | Source | Data | Status | Entry / Notes |",
         "| --- | --- | --- | --- | --- |",
         "assets/readme/logos/binance.svg",
         "assets/readme/logos/ibkr-icon.png",
         "Supported Strategies and Research Workflows",
-        "twelve backtest examples that can be initialized locally",
+        "11 selectable built-in backtest examples and 11 corresponding WFA configurations",
         "Cross-sectional long-short ranking and momentum rotation",
         "Walk-Forward Analysis (WFA)",
         "Reusable Strategy Building Blocks",
-        "30 reusable computed-field operations",
+        "31 reusable computed-field operations",
         "skills/lo2cin4bt/references/computed-field-building-blocks.md",
         "read-only market data",
         "account setting changes",
         "backtester/contracts/strategy/examples/",
-        "initialize the current supported examples",
+        "Human tutorials will be maintained separately on the website.",
         "workspace/runs/",
         "does not provide investment advice",
         "does not support order placement",
@@ -1078,9 +1041,7 @@ def test_broker_docs_are_optional_market_data_not_first_run_or_live_trading() ->
     corpus = "\n".join(
         [
             (REPO_ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8"),
-            (REPO_ROOT / "docs" / "ai" / "AI_SKILL_LECTURE_GUIDE.md").read_text(
-                encoding="utf-8"
-            ),
+            (REPO_ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md").read_text(encoding="utf-8"),
             (REPO_ROOT / "Troubleshooting.md").read_text(encoding="utf-8"),
             (SKILL_ROOT / "references" / "first-run.md").read_text(encoding="utf-8"),
         ]

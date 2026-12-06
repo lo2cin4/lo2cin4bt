@@ -58,3 +58,5 @@ Use this to find schemas and contract docs before creating or interpreting confi
 - `tests/test_unified_portfolio_wfa_runner.py`
 - `tests/test_rust_accounting_golden.py`
 - `tests/test_calendar_event_strategy_backtester.py`
+
+Use the [runtime checkpoints](runtime-architecture.md#current-runtime-checkpoints) to locate the Binance archive, native prepare/bind, frozen WFA inputs, native benchmark, and selector contract.

@@ -18,7 +18,7 @@ Use this checklist before promoting README changes or a GitHub demo snapshot.
 - Both include an AI-assisted install path where the user can ask AI to perform
   setup and local launch.
 - The beginner documentation section should stay short. Required user-facing
-  links are install, tutorial, and troubleshooting. Changelog, roadmap, release
+  links are install and troubleshooting. Changelog, roadmap, release
   notes, README acceptance criteria, and raw skill contract links are optional
   maintainer references and should not be pushed into the beginner flow unless
   explicitly requested.

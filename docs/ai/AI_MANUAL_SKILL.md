@@ -242,9 +242,7 @@ explanation is: no current completed run result has been generated yet.
 
 The public repository does not track local runnable workspace configs or
 outputs. A fresh clone may have empty `workspace/runs/` and `workspace/wfa/`.
-That is normal. If the user wants the built-in examples, the AI agent should
-create or copy supported example configs from bundled contracts into the ignored
-workspace folders, then run them locally.
+Run Center reads bundled strategies and WFA wrappers directly from `backtester/contracts/strategy/examples/`. Use workspace folders for custom configurations.
 
 ## Safety Boundary
 
@@ -262,3 +260,7 @@ exchange accounts, or present results as investment advice.
 - Unsupported strategy logic must be reported as
   `unsupported_needs_new_building_block` until code, tests, and documentation
   exist.
+
+## Current Runtime Map
+
+See the [runtime checkpoints](../../skills/lo2cin4bt/references/runtime-architecture.md#current-runtime-checkpoints) and [payload map](../../skills/lo2cin4bt/references/payload-contract-map.md) for the 11 built-in strategies and 11 WFA wrappers, native account admission, archived instrument rules, frozen WFA submission, native benchmark, and result selector.

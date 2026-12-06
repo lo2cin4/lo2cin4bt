@@ -65,7 +65,7 @@ external archive if the owner wants Git history for them.
   `docs/phase6-factor-strategy-development-plan.md` unless explicitly promoted
   to a reviewed public document.
 
-Included strategy and WFA examples live under `backtester/contracts/strategy/examples/`. The public repo does not track local runnable workspace copies, so a clean clone may need an AI agent to initialize supported examples into ignored `workspace/runs/` and `workspace/wfa/` folders. Runnable WFA configs must reference their strategy config with an explicit repo-relative `workspace/runs/<strategy-config>.json` path, not a bare filename. Extra private configs may still be distributed outside GitHub when needed.
+Included strategy and WFA examples live under `backtester/contracts/strategy/examples/`. Run Center reads the bundled catalogue directly. Ignored `workspace/runs/` and `workspace/wfa/` folders contain custom configs only. WFA wrappers declare an explicit repo-relative `strategy_run_path`, including paths under the bundled catalogue. Extra private configs may still be distributed outside GitHub when needed.
 
 ## README Visual Assets
 

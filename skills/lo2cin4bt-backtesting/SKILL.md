@@ -148,3 +148,7 @@ Fail action: keep the run failed, preserve evidence, diagnose the shared boundar
 ## Report Requirements
 
 Record config, command, timings, run id, stage failure or success, artifacts, API checks, validation, and the structural root cause of any repair.
+
+## Current Contract Reference
+
+Use `skills/lo2cin4bt/references/runtime-architecture.md` for built-in discovery, Rust account authority, archived Binance constraints, frozen WFA submission, native benchmark, and the Metrics Overview selector.

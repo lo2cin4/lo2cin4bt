@@ -6,7 +6,7 @@
 
 ![lo2cin4bt 霓虹平台預覽](assets/readme/lo2cin4btneon.jpg)
 
-> 你現在是 lo2cin4bt 的專案經理（Project Manager，PM）。請檢查本機環境、初始化內建策略示範，並幫我執行 QQQ 日線簡單移動平均線（Simple Moving Average，SMA）穿越回測。整個流程只做本機研究，不要實盤交易或下單。
+> 你現在是 lo2cin4bt 的專案經理（Project Manager，PM）。請檢查本機環境、選取內建策略示範，並幫我執行 QQQ 日線簡單移動平均線（Simple Moving Average，SMA）穿越回測。整個流程只做本機研究，不要實盤交易或下單。
 
 ## 🧭 甚麼是 lo2cin4bt
 
@@ -55,8 +55,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 - 找到並執行內建策略示範。
 - 試跑目前 11 個公開內建回測範例。
 - 查看結果、圖表、績效指標、持倉與交易紀錄。
-- 打開網頁（HTML）教學或相關教學文件（tutorial）。
-- 由 `lo2cin4btWorkAgent` 使用 `lo2cin4bt-teaching` 技能（skill）學習平台操作方式。
+- 由 `lo2cin4btWorkAgent` 依據專案技能說明執行中心及已保存結果。
 - 由 `lo2cin4btWorkAgent` 使用 `lo2cin4bt-strategy-builder` 技能開發策略。
 - 讓 `lo2cin4bt_PM` 分派同一個 `lo2cin4btWorkAgent` 使用所需技能，並在涉及偏誤或結果有效性時交由獨立風險審查員（reviewer）檢查。
 
@@ -190,7 +189,7 @@ backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfin
 
 ## 🧩 目前支援的策略與研究流程
 
-目前提供 11 個可初始化的回測示範。它們以不同策略積木組合設定，再交由同一個 Rust 核心執行。
+目前提供 11 個公開內建回測範例。它們以不同策略積木組合設定，再交由同一個 Rust 核心執行。
 
 | 公開示範 | 展示的策略能力 |
 | --- | --- |
@@ -206,11 +205,11 @@ backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfin
 | VOO、GLD 動量與均線篩選 | 多資產輪動與市場狀態篩選 |
 | VTI、AVUV、VXUS、SGOL、DBMF 年度配置 | 固定權重與定期再平衡 |
 
-參數矩陣（Parameter Matrix）、前向分析（Walk-Forward Analysis，WFA）及滾動驗證（rolling validation）是可套用到策略上的研究流程，不是另一種策略家族。現有 11 份普通設定各有一份對應 WFA 設定：六份先在樣本內（IS）搜尋候選，再以選出的參數測試配對的樣本外（OOS）窗口；五份以固定規則滾動驗證，不做參數搜尋。使用固定規則範例前，先在 workspace 建立其引用的策略 CONFIG。每次研究仍受資料、暖機與設定限制；歷史結果不代表全部現行設定或參數網格已完成最新驗收。自訂計算欄位（computed fields）和指標擴充則用來增加策略能力。
+參數矩陣（Parameter Matrix）、前向分析（Walk-Forward Analysis，WFA）及滾動驗證（rolling validation）是可套用到策略上的研究流程，不是另一種策略家族。現有 11 份普通設定各有一份對應 WFA 設定：六份先在樣本內（IS）搜尋候選，再以選出的參數測試配對的樣本外（OOS）窗口；五份以固定規則滾動驗證，不做參數搜尋。內建 WFA 直接引用公開契約中的策略設定。每次研究仍受資料、暖機與設定限制；歷史結果不代表全部現行設定或參數網格已完成最新驗收。自訂計算欄位（computed fields）和指標擴充則用來增加策略能力。
 
 ### 🧱 通用策略積木
 
-AI 會把你的策略概念拆成資料來源、計算欄位、訊號、資產篩選與排名、配置、再平衡、成交模型、交易成本、風控及參數範圍，再寫進同一種策略設定（strategy config）。目前 Rust 核心提供 30 個通用計算積木：
+AI 會把你的策略概念拆成資料來源、計算欄位、訊號、資產篩選與排名、配置、再平衡、成交模型、交易成本、風控及參數範圍，再寫進同一種策略設定（strategy config）。目前 Rust 核心提供 31 個通用計算積木：
 
 | 積木類別 | 可用能力示例 |
 | --- | --- |
@@ -260,8 +259,9 @@ lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢�
 
 ## 📚 文件
 
+本倉庫維護回測引擎、應用介面及供 Agent 閱讀的技術規格。人類教學會由官網另行維護。
+
 - [文件導覽](docs/README.md)
-- [教學（Tutorial）](docs/TUTORIAL.md)
 - [安裝（Install）](docs/INSTALL.md)
 - [執行流程（Runtime Flow）](docs/runtime-flow.md)
 - [中英文版本更新紀錄（Changelog）](docs/CHANGELOG.md)
@@ -277,7 +277,6 @@ lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢�
 
 - [`skills/lo2cin4bt/SKILL.md`](skills/lo2cin4bt/SKILL.md)
 - [`docs/ai/AI_MANUAL_SKILL.md`](docs/ai/AI_MANUAL_SKILL.md)
-- [`docs/ai/AI_SKILL_LECTURE_GUIDE.md`](docs/ai/AI_SKILL_LECTURE_GUIDE.md)
 - [`skills/lo2cin4bt/agents/openai.yaml`](skills/lo2cin4bt/agents/openai.yaml)
 
 ## 📄 授權
@@ -288,6 +287,6 @@ lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢�
 
 如需合作、教學、研究流程設計或商務查詢，請透過 [Telegram](https://t.me/lo2cin4group) 或 [Discord](https://discord.gg/sSnZuq3DNu) 聯絡 lo2cin4。
 
-## 內建前向分析設定
+## 🔁 內建前向分析設定
 
-目前提供 11 份內建回測設定及 11 份對應的前向分析設定：六份於樣本內搜尋、五份以固定規則滾動驗證。使用前請建立各設定的 `strategy_run_path` 所引用的策略 CONFIG；普通策略矩陣保持獨立。檢查結果時，請分開看實際測試窗口、成交、指標及通過門檻的情況。固定參數若參考過測試期間，結果不能作為純樣本外選參證據。
+目前提供 11 份內建回測設定及 11 份對應的前向分析設定：六份於樣本內搜尋、五份以固定規則滾動驗證。內建包裝檔由載入器直接解析到公開策略來源；普通策略矩陣保持獨立。檢查結果時，請分開看實際測試窗口、成交、指標及通過門檻的情況。固定參數若參考過測試期間，結果不能作為純樣本外選參證據。

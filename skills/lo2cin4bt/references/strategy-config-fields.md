@@ -1,6 +1,6 @@
 # Strategy Config Fields
 
-Preferred user-editable backtest configs use `strategy_run`. Validation workflow configs use `wfa_run` and reference a reusable strategy run instead of duplicating it. For seeded or user-facing workspace runs, put the executable strategy config in `workspace/runs/` and set `strategy_run_path` to an explicit repo-relative path such as `workspace/runs/my-strategy.json`; do not use a bare filename.
+Preferred user-editable backtest configs use `strategy_run`. Validation workflow configs use `wfa_run` and reference a reusable strategy run instead of duplicating it. For custom workspace runs, put the executable strategy config in `workspace/runs/` and set `strategy_run_path` to an explicit repo-relative path such as `workspace/runs/my-strategy.json`; do not use a bare filename.
 
 ## Required Thinking Before Writing Config
 
@@ -274,3 +274,5 @@ Do not compare Sharpe, CAGR, Calmar, or annualized volatility across runs unless
 - Start with one small config.
 - Confirm Metrics Overview and Backtests payloads exist.
 - Only then run a large Parameter Matrix or WFA.
+
+New submissions declare an admitted cash, margin or unified perpetual V2 contract. Read `normalized_equity` only as historical compatibility. The WFA loader resolves the declared `strategy_run_path` against the explicit project root and freezes both sources.

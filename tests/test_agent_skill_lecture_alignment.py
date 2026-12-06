@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ACTIVE_DOC_ROOTS = (ROOT / "agents", ROOT / "skills", ROOT / "Lecture")
+ACTIVE_DOC_ROOTS = (ROOT / "agents", ROOT / "skills", ROOT / "docs")
 
 RETIRED_ACTIVE_REFERENCES = (
     "lo2cin4bt_TeachingSubAgent",
@@ -38,7 +38,6 @@ def _active_text_files() -> list[Path]:
 def test_active_agent_set_has_no_family_subagents() -> None:
     names = {path.name for path in (ROOT / "agents").glob("*.md")}
     assert names == {
-        "lo2cin4.agent.md",
         "lo2cin4bt_PM.agent.md",
         "lo2cin4btWorkAgent.agent.md",
         "lo2cin4btTradingRiskReviewAgent.agent.md",
@@ -60,7 +59,6 @@ def test_core_skills_require_canonical_runtime_architecture() -> None:
     skill_paths = (
         ROOT / "skills" / "lo2cin4bt" / "SKILL.md",
         ROOT / "skills" / "lo2cin4bt-pm" / "SKILL.md",
-        ROOT / "skills" / "lo2cin4bt-teaching" / "SKILL.md",
         ROOT / "skills" / "lo2cin4bt-strategy-builder" / "SKILL.md",
         ROOT / "skills" / "lo2cin4bt-backtesting" / "SKILL.md",
         ROOT / "skills" / "lo2cin4bt-acceptance" / "SKILL.md",
@@ -229,26 +227,6 @@ def test_public_docs_do_not_route_to_retired_family_agents() -> None:
     assert not failures, "\n".join(failures)
 
 
-def test_lecture_teaches_exact_workflow_and_required_parameter_domains() -> None:
-    module_03 = (
-        ROOT / "Lecture" / "Module_03_Strategy_Run_Config" / "index.html"
-    ).read_text(encoding="utf-8")
-    module_04 = (
-        ROOT / "Lecture" / "Module_04_Backtest_Basics" / "index.html"
-    ).read_text(encoding="utf-8")
-    lab_02 = (ROOT / "Lecture" / "Lab_02_Parameter_Matrix" / "index.html").read_text(
-        encoding="utf-8"
-    )
-    assert "<code>strategy_run</code> 是人類與人工智能（AI）共用的策略輸入" in module_03
-    assert "每份 <code>strategy_run</code> 都要有" in module_03
-    assert "由 <code>platform.workflow_id</code> 設定" in module_04
-    assert "<code>parameter_matrix</code> 需要非空參數範圍" in module_04
-    assert "空物件會成為沒有參數範圍（no-domain）狀態" in module_04
-    assert "值為 <code>parameter_matrix</code>" in lab_02
-    assert "不要從檔名或參數有無推斷" in module_04
-    assert "可省略 <code>parameter_domains</code>" not in module_03
-
-
 def test_frontend_reference_matches_current_router_boundary() -> None:
     router = (ROOT / "plotter" / "web" / "src" / "router.tsx").read_text(
         encoding="utf-8"
@@ -311,7 +289,6 @@ def test_agents_and_ai_guides_lock_current_time_identity_and_uv_contracts() -> N
         ROOT / "agents" / "lo2cin4bt_PM.agent.md",
         ROOT / "agents" / "lo2cin4btWorkAgent.agent.md",
         ROOT / "docs" / "ai" / "AI_MANUAL_SKILL.md",
-        ROOT / "docs" / "ai" / "AI_SKILL_LECTURE_GUIDE.md",
     )
     combined = "\n".join(path.read_text(encoding="utf-8") for path in sources)
     required = (
@@ -334,61 +311,6 @@ def test_agents_and_ai_guides_lock_current_time_identity_and_uv_contracts() -> N
     assert "`python scripts/cleanup_app_run.py" not in pm
 
 
-def test_lecture_teaches_current_intraday_provider_and_artifact_contracts() -> None:
-    pages = [
-        path.read_text(encoding="utf-8")
-        for path in (
-            ROOT / "Lecture" / "Module_02_Data_Providers" / "index.html",
-            ROOT / "Lecture" / "Module_03_Strategy_Run_Config" / "index.html",
-            ROOT / "Lecture" / "Module_06_Parameter_Matrix" / "index.html",
-            ROOT / "Lecture" / "Module_07_Backtests_Report" / "index.html",
-            ROOT / "Lecture" / "Module_08_WFA_Rolling_Validation" / "index.html",
-        )
-    ]
-    combined = "\n".join(pages)
-    required = (
-        "只接受日線",
-        "行情週期契約（bar_time）",
-        "執行資料流（execution stream）",
-        "決策資料流（decision stream）",
-        "日內最大回撤（Intraday Max Drawdown）",
-        "候選識別碼（candidate_id）",
-        "base_strategy_id:workflow_id:parameter_suffix",
-        "未被保留的候選沒有完整圖表，不代表回測失敗",
-        "研究方法沒有改寫",
-    )
-    assert not [phrase for phrase in required if phrase not in combined]
-    assert '"frequency"' not in combined
-
-
-def test_lecture_teaches_shared_rust_route_and_explicit_wfa() -> None:
-    system_map = (ROOT / "Lecture" / "Module_01_System_Map" / "index.html").read_text(
-        encoding="utf-8"
-    )
-    wfa = (
-        ROOT / "Lecture" / "Module_08_WFA_Rolling_Validation" / "index.html"
-    ).read_text(encoding="utf-8")
-    assert "CanonicalResultBundle" in system_map
-    assert "result_validator.rs" in system_map
-    assert "validation_workflow" in system_map
-    assert "Parameter Matrix" in wfa
-    assert "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py" in wfa
-
-
-def test_lecture_local_links_resolve() -> None:
-    attr_pattern = re.compile(r'(?:href|src)="([^"]+)"')
-    failures: list[str] = []
-    for page in (ROOT / "Lecture").rglob("*.html"):
-        text = page.read_text(encoding="utf-8")
-        for value in attr_pattern.findall(text):
-            if value.startswith(("#", "http://", "https://", "mailto:", "data:")):
-                continue
-            target = (page.parent / value.split("#", 1)[0]).resolve()
-            if not target.exists():
-                failures.append(f"{page.relative_to(ROOT)} -> {value}")
-    assert not failures, "\n".join(failures)
-
-
 def test_active_docs_are_valid_utf8_without_replacement_characters() -> None:
     failures = [
         str(path.relative_to(ROOT))
@@ -396,3 +318,25 @@ def test_active_docs_are_valid_utf8_without_replacement_characters() -> None:
         if "\ufffd" in path.read_text(encoding="utf-8")
     ]
     assert not failures, f"replacement characters found: {failures}"
+
+
+def test_active_agent_skill_and_core_docs_links_resolve() -> None:
+    sources = _active_text_files() + [ROOT / name for name in (
+        "AGENTS.md", "README.md", "README.en.md",
+    )]
+    paths = ROOT.resolve()
+    broken = []
+    for source in sources:
+        if source.suffix != ".md":
+            continue
+        text = source.read_text(encoding="utf-8")
+        # Relative Markdown links are repository references. Ignore the
+        # separately tested inline HTML/media and remote URL contracts.
+        for raw in re.findall(r"!?\[[^]\n]*]\(([^)\n]+)\)", text):
+            target = raw.strip().split("#", 1)[0]
+            if not target or re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):
+                continue
+            resolved = (source.parent / target).resolve()
+            if not resolved.is_relative_to(paths) or not resolved.exists():
+                broken.append(f"{source.relative_to(ROOT)} -> {raw}")
+    assert not broken, "\\n".join(broken)

@@ -17,7 +17,7 @@ Provide skill-owned acceptance for user intent, shared Rust architecture, artifa
 
 ## Use When
 
-Use before closing meaningful lo2cin4bt code, config, agent, skill, Lecture, frontend, or release work.
+Use before closing meaningful lo2cin4bt code, config, agent, skill, frontend, or release work.
 
 ## Inputs
 
@@ -43,7 +43,7 @@ Acceptance review checks deliverable quality only. It does not endorse any strat
 - The agent and skill contracts touched by the task
 - Relevant README/doc/config/test artifacts
 - `skills/lo2cin4bt/references/readme-acceptance-criteria.md` when README or public docs are touched
-- `skills/lo2cin4bt/references/lo2cin4-agent-contract.md` when AI agent discoverability is touched
+- `agents/lo2cin4bt_PM.agent.md` and `docs/ai/AI_MANUAL_SKILL.md` when AI agent discoverability is touched
 - `skills/lo2cin4bt/references/workspace-and-github-boundary.md` when GitHub/public boundaries are touched
 - `skills/lo2cin4bt/references/strategy-identity-and-summary.md` when strategy config, selector, summary, or result payloads are touched
 - Public GitHub boundary docs when release readiness is involved
@@ -116,3 +116,7 @@ Fail action: return `revise` or `block` with exact evidence; never waive a resul
 ## Report Requirements
 
 Record requirements checked, evidence paths, commands, verdict, scope drift, residual risks, and the next required owner.
+
+## Current Contract Reference
+
+Use `skills/lo2cin4bt/references/runtime-architecture.md` for built-in discovery, Rust account authority, archived Binance constraints, frozen WFA submission, native benchmark, and the Metrics Overview selector.

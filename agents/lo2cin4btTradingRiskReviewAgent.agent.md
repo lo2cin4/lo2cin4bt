@@ -1,6 +1,6 @@
 # lo2cin4bt Trading Risk Review Agent
 
-Date: 2026-07-15
+Date: 2026-12-06
 Status: active-optional
 Direct-call: ProjectManager-routed
 
@@ -26,3 +26,7 @@ cost/slippage, accounting assumptions, or public performance wording.
   rolling validation.
 - Return `pass`, `revise`, or `block` with evidence and required tests.
 - Never provide investment advice or live-trading approval.
+
+## Current Runtime Checkpoints
+
+Use the [current architecture](../skills/lo2cin4bt/references/runtime-architecture.md#current-runtime-checkpoints) and the [payload contracts](../skills/lo2cin4bt/references/payload-contract-map.md) as the implementation map. Verify WFA input identity independently at the frozen commit boundary. Distinguish native account benchmark evidence from the price reference and ledger-only results from valuation. Treat the selector as navigation and obtain financial evidence from the verified detail artifacts.

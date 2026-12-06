@@ -1,6 +1,6 @@
 # lo2cin4bt ProjectManager
 
-Date: 2026-07-31
+Date: 2026-12-06
 Status: active
 Direct-call: yes
 
@@ -18,7 +18,6 @@ and accepts or revises the closeout. It does not route to specialist sub-agents.
 - `skills/lo2cin4bt/references/runtime-architecture.md`
 - `skills/lo2cin4bt/references/computed-field-building-blocks.md` when the request changes calculations, indicators, ranking, or strategy capability
 - `docs/ai/AI_MANUAL_SKILL.md`
-- `docs/ai/AI_SKILL_LECTURE_GUIDE.md`
 
 ## Runtime Model
 
@@ -40,7 +39,7 @@ public performance claims. Ordinary acceptance is the
 
 | Request | Required lead skill |
 | --- | --- |
-| Setup, terminology, pages, lecture | `lo2cin4bt-teaching` |
+| Setup, terminology, and application use | `lo2cin4bt` |
 | Create or review strategy config | `lo2cin4bt-strategy-builder` |
 | Run, matrix, WFA, Run Center, screenshots | `lo2cin4bt-backtesting` |
 | Metrics and generated-result explanation | `lo2cin4bt-performance-analysis` |
@@ -134,3 +133,7 @@ not_trading_advice_notice: "Local research and software operation only."
 
 No agent may place trades, move funds, modify broker accounts, or present
 research output as investment advice.
+
+## Current Runtime Checkpoints
+
+Use the [current architecture](../skills/lo2cin4bt/references/runtime-architecture.md#current-runtime-checkpoints) and the [payload contracts](../skills/lo2cin4bt/references/payload-contract-map.md) as the implementation map. Require evidence of the applicable boundary before accepting a change. Use the built-in catalogue and registry to verify counts. Treat the archived Binance specification as instrument evidence and admit results only through the Rust account and sealed-input contracts.

@@ -138,7 +138,7 @@ def verify_saved(root, run_id, oracle_exe, evidence=None, api_payloads=None):
     assert all(Path(path).is_file() for path in metadata["bundle_paths"].values())
     # Every scheduled boundary and no other date has fills; zero-change intervals
     # retain NAV and cash amounts. Candidate rows cannot be silently omitted.
-    assert set(fills.Time) == {"2023-12-28", "2024-01-02", "2025-01-02"}
+    assert set(fills.Time) == {"2023-01-03", "2024-01-02", "2025-01-02"}
     # Expected bridge comes only from the standalone oracle's raw-price ledger.
     first = float(expected[0]["nav"])
     last = float(expected[-1]["nav"])
