@@ -82,8 +82,25 @@ def test_matrix_executable_scope_rechecks_new_request_and_resets(tmp_path, monke
     def counted(path):
         calls.append(path)
         return original(path)
-    monkeypatch.setattr(service.os, "name", "nt")
     monkeypatch.setattr(Path, "read_bytes", counted)
+    if os.name != "nt":
+        # Non-Windows platforms deliberately re-hash on every call because the OS
+        # does not lock the running executable image against replacement.
+        with service._matrix_executable_read_scope():
+            first = service._matrix_executable_hash(proc, image)
+            assert service._matrix_executable_hash(proc, image) == first
+            assert len(calls) == 2
+        stamp = image.stat().st_mtime_ns
+        image.write_bytes(b"wxyz")
+        os.utime(image, ns=(stamp, stamp))
+        with service._matrix_executable_read_scope():
+            assert service._matrix_executable_hash(proc, image) != first
+        assert len(calls) == 3
+        with pytest.raises(RuntimeError):
+            with service._matrix_executable_read_scope():
+                raise RuntimeError("reset")
+        assert service._matrix_executable_scope.get() is None
+        return
     with service._matrix_executable_read_scope():
         first = service._matrix_executable_hash(proc, image)
         assert service._matrix_executable_hash(proc, image) == first
