@@ -251,7 +251,7 @@ If a strategy needs behavior the engine does not support yet, AI should stop and
 | Logo | Source | Data | Status | Entry / Notes |
 | --- | --- | --- | --- | --- |
 | <img src="assets/readme/logos/yfinance.svg" alt="Yahoo Finance" height="26"> | `yfinance` | ETF, stocks, beginner examples | Available | No account required for market data. |
-| <img src="assets/readme/logos/binance.svg" alt="Binance" height="26"> | `binance` | Crypto spot klines / OHLCV, such as BTCUSDT | Available | No account is required for market data. |
+| <img src="assets/readme/logos/binance.svg" alt="Binance" height="26"> | `binance` | Crypto spot and perpetual klines / OHLCV, such as BTCUSDT | Available | No account is required for market data. |
 | <img src="assets/readme/logos/coinbase.svg" alt="Coinbase" height="26"> | `coinbase` | Coinbase product format, such as `BTC-USD` | Available | No account required for market data. |
 | <img src="assets/readme/logos/files.svg" alt="Local files" height="26"> | Local files | CSV, Parquet, research datasets | Available | Put private datasets under `workspace/datasets/`. |
 | <img src="assets/readme/logos/futu-display.svg" alt="FUTU" height="26"> | `futu` | Advanced HK / US market data | Advanced | Market-data use only; follow the official documentation for read-only data setup. |
@@ -273,7 +273,7 @@ lo2cin4bt aims to keep strategy ideas inside a documented, checkable research wo
 
 ## 🎯 Future Goals
 
-- Maintain the original nine-strategy Golden regression coverage target and continue checking WFA, Rust metrics, and plot payloads. The current catalogue has eleven examples; that count does not establish Golden coverage for all eleven.
+- Maintain Golden regression coverage across all 11 built-in example strategies, and continue checking WFA, Rust metrics, and plot payloads.
 - Raise core module coverage.
 - Improve first-time installation and startup checks.
 - Simplify custom indicator onboarding.
