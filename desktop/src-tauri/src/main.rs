@@ -291,7 +291,7 @@ fn main() {
                 if !backend_ready {
                     if let Some(splash_window) = handle.get_webview_window("splash") {
                         let _ = splash_window.eval(
-                            "window.__lo2cin4btSetStatus?.('無法連線本機核心 (:2424)，請確認 .venv 與 main.py 可正常啟動', true)",
+                            "window.__lo2cin4btSetStatus?.('Unable to reach local engine (:2424). Please check .venv and main.py.', true)",
                         );
                     }
                     return;
