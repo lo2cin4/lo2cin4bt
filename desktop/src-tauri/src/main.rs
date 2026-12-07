@@ -1,18 +1,18 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod catalog;
+mod gateway;
+mod http_server;
+mod worker;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewWindow};
 
-const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 2424;
 const WINDOW_STATE_VERSION: u8 = 2;
 const MIN_MAIN_WIDTH: f64 = 1080.0;
@@ -21,10 +21,8 @@ const MAX_DEFAULT_WIDTH: f64 = 1920.0;
 const MAX_DEFAULT_HEIGHT: f64 = 1140.0;
 const MIN_SPLASH_VISIBLE_MS: u64 = 900;
 
-struct BackendChild(Mutex<Option<Child>>);
-
 struct SplashSync {
-    painted: AtomicBool,
+    painted: OnceLock<Instant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,20 +36,9 @@ struct SavedWindowState {
     maximized: bool,
 }
 
-impl BackendChild {
-    fn shutdown(&self) {
-        if let Ok(mut guard) = self.0.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-}
-
 #[tauri::command]
 fn splash_painted(state: tauri::State<'_, SplashSync>) {
-    state.painted.store(true, Ordering::SeqCst);
+    let _ = state.painted.set(Instant::now());
 }
 
 fn window_state_path(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -138,34 +125,6 @@ fn apply_optimal_window_geometry(app: &tauri::AppHandle, window: &WebviewWindow)
     }
 }
 
-fn is_backend_healthy(host: &str, port: u16) -> bool {
-    let addr: SocketAddr = match format!("{host}:{port}").parse() {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(350)) {
-        Ok(conn) => conn,
-        Err(_) => return false,
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let request = format!(
-        "GET /api/app/health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
-    // Read only the initial status-line chunk instead of waiting for TCP EOF,
-    // which avoids false timeouts on keep-alive HTTP servers.
-    let mut buf = [0u8; 512];
-    let n = match stream.read(&mut buf) {
-        Ok(bytes) if bytes > 0 => bytes,
-        _ => return false,
-    };
-    let head = String::from_utf8_lossy(&buf[..n]);
-    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
-}
-
 fn locate_repo_root() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("LO2CIN4BT_REPO_ROOT") {
         let candidate = PathBuf::from(explicit);
@@ -196,125 +155,188 @@ fn locate_repo_root() -> Option<PathBuf> {
     None
 }
 
-fn resolve_python_executable(repo_root: &Path) -> PathBuf {
-    #[cfg(windows)]
-    let venv_python = repo_root.join(".venv").join("Scripts").join("python.exe");
-    #[cfg(not(windows))]
-    let venv_python = repo_root.join(".venv").join("bin").join("python");
+struct Settings {
+    gateway: SocketAddr,
+    worker: SocketAddr,
+}
 
-    if venv_python.is_file() {
-        return venv_python;
-    }
-    #[cfg(windows)]
-    {
-        PathBuf::from("python")
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("python3")
+impl Settings {
+    fn load() -> io::Result<Self> {
+        let host = std::env::var("LO2CIN4BT_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+        let host: IpAddr = match host.trim().to_ascii_lowercase().as_str() {
+            "127.0.0.1" | "localhost" => Ipv4Addr::LOCALHOST.into(),
+            "[::1]" | "::1" => Ipv6Addr::LOCALHOST.into(),
+            _ => {
+                return Err(io::Error::other(
+                    "LO2CIN4BT_HOST must be a loopback address",
+                ))
+            }
+        };
+        let port = read_port("LO2CIN4BT_PORT")?.unwrap_or(DEFAULT_PORT);
+        let python_port = read_port("LO2CIN4BT_PYTHON_PORT")?
+            .or_else(|| port.checked_add(1))
+            .ok_or_else(|| {
+                io::Error::other("Set LO2CIN4BT_PYTHON_PORT when using gateway port 65535")
+            })?;
+        if port == python_port {
+            return Err(io::Error::other(
+                "Gateway and Python worker ports must differ",
+            ));
+        }
+        Ok(Self {
+            gateway: SocketAddr::new(host, port),
+            worker: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), python_port),
+        })
     }
 }
 
-fn spawn_local_backend(host: &str, port: u16) -> Option<Child> {
-    let repo_root = locate_repo_root()?;
-    let python = resolve_python_executable(&repo_root);
-    let mut cmd = Command::new(python);
-    cmd.current_dir(&repo_root)
-        .arg("main.py")
-        .arg("--host")
-        .arg(host)
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("--no-browser")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+fn read_port(name: &str) -> io::Result<Option<u16>> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .map(Some)
+            .ok_or_else(|| io::Error::other(format!("{name} must be between 1 and 65535"))),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
 
-    if std::env::var_os("CARGO_TARGET_DIR").is_none() {
-        if let Some(parent) = repo_root.parent() {
-            let shared_target = parent.join(".cache").join("rust-target");
-            if shared_target.is_dir() {
-                cmd.env("CARGO_TARGET_DIR", shared_target);
+async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Result<()> {
+    use tokio::{net::TcpListener, sync::watch, time::timeout};
+
+    let listener = match TcpListener::bind(settings.gateway).await {
+        Ok(listener) => listener,
+        Err(error) if attach && error.kind() == io::ErrorKind::AddrInUse => {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if matches!(
+                    timeout(
+                        Duration::from_millis(200),
+                        gateway::probe_health(settings.gateway)
+                    )
+                    .await,
+                    Ok(Ok(true))
+                ) {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other(format!(
+                        "{} is occupied by an unhealthy service",
+                        settings.gateway
+                    )));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    cmd.spawn().ok()
+        Err(error) => return Err(error),
+    };
+    let root = locate_repo_root().ok_or_else(|| {
+        io::Error::other("Unable to find the repository. Set LO2CIN4BT_REPO_ROOT.")
+    })?;
+    let (ready, readiness) = watch::channel(false);
+    tokio::spawn(gateway::Gateway::new(root.clone(), settings.worker, readiness).serve(listener));
+    tokio::spawn(worker::supervise(
+        root,
+        settings.worker,
+        url.to_owned(),
+        ready,
+    ));
+    Ok(())
 }
 
 fn main() {
-    let host = std::env::var("LO2CIN4BT_HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string());
-    let port: u16 = std::env::var("LO2CIN4BT_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
+    if let Err(error) = run() {
+        eprintln!("lo2cin4bt: {error}");
+        std::process::exit(1);
+    }
+}
 
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let headless = std::env::args_os().any(|argument| argument == "--headless")
+        || std::env::var("LO2CIN4BT_HEADLESS").as_deref() == Ok("1");
+    #[cfg(windows)]
+    configure_console(headless);
+    let settings = Settings::load()?;
+    let url = format!("http://{}", settings.gateway);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(start_gateway(&settings, &url, !headless))?;
+
+    if headless {
+        println!("gateway={url}");
+        runtime.block_on(wait_for_shutdown())?;
+        return Ok(());
+    }
+
+    run_gui(Url::parse(&url)?)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn configure_console(headless: bool) {
+    use windows_sys::Win32::System::Console::{
+        FreeConsole, GetConsoleProcessList, SetConsoleCtrlHandler,
+    };
+
+    if headless {
+        // A Windows parent can pass down its ignore-Ctrl-C setting.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+        return;
+    }
+    let mut processes = [0; 2];
+    // The console subsystem lets headless callers use their existing terminal.
+    // Close the private console allocated by Explorer for a GUI-only launch.
+    if unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) } == 1 {
+        unsafe { FreeConsole() };
+    }
+}
+
+async fn wait_for_shutdown() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut interrupt = tokio::signal::windows::ctrl_c()?;
+        let mut console_break = tokio::signal::windows::ctrl_break()?;
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = console_break.recv() => {}
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    tokio::signal::ctrl_c().await
+}
+
+fn run_gui(url: Url) -> tauri::Result<()> {
     let app = tauri::Builder::default()
-        .manage(BackendChild(Mutex::new(None)))
         .manage(SplashSync {
-            painted: AtomicBool::new(false),
+            painted: OnceLock::new(),
         })
         .invoke_handler(tauri::generate_handler![splash_painted])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let host_bg = host.clone();
+            let url = url.clone();
             std::thread::spawn(move || {
                 let splash_started = Instant::now();
 
-                // Probe or launch the local backend immediately in parallel with the splash animation.
-                let mut backend_ready = is_backend_healthy(&host_bg, port);
-                if !backend_ready {
-                    if let Some(child) = spawn_local_backend(&host_bg, port) {
-                        if let Some(state) = handle.try_state::<BackendChild>() {
-                            if let Ok(mut guard) = state.0.lock() {
-                                *guard = Some(child);
-                            }
-                        }
-                    }
-                    let deadline = Instant::now() + Duration::from_secs(30);
-                    while Instant::now() < deadline {
-                        if is_backend_healthy(&host_bg, port) {
-                            backend_ready = true;
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(120));
-                    }
-                }
-
-                if !backend_ready {
-                    if let Some(splash_window) = handle.get_webview_window("splash") {
-                        let _ = splash_window.eval(
-                            "window.__lo2cin4btSetStatus?.('Unable to reach local engine (:2424). Please check .venv and main.py.', true)",
-                        );
-                    }
-                    return;
-                }
-
-                // Pre-load the workbench inside the hidden main window while the curve completes.
+                // Preload the workbench while the splash curve draws.
                 if let Some(main_window) = handle.get_webview_window("main") {
                     apply_optimal_window_geometry(&handle, &main_window);
-                    if let Ok(url) = Url::parse(&format!("http://{host_bg}:{port}/")) {
-                        let _ = main_window.navigate(url);
-                    }
+                    let _ = main_window.navigate(url);
                 }
 
-                // Ensure the user sees the crisp ~0.9s curve draw animation, then enter immediately
-                // without any extra artificial pause when the backend took longer than 0.9s.
+                let mut visible_since = splash_started;
                 if let Some(sync) = handle.try_state::<SplashSync>() {
                     let paint_wait = Instant::now() + Duration::from_millis(600);
-                    while !sync.painted.load(Ordering::SeqCst) && Instant::now() < paint_wait {
+                    while sync.painted.get().is_none() && Instant::now() < paint_wait {
                         std::thread::sleep(Duration::from_millis(20));
                     }
+                    visible_since = sync.painted.get().copied().unwrap_or(splash_started);
                 }
                 let min_duration = Duration::from_millis(MIN_SPLASH_VISIBLE_MS);
-                if let Some(remaining) = min_duration.checked_sub(splash_started.elapsed()) {
+                if let Some(remaining) = min_duration.checked_sub(visible_since.elapsed()) {
                     std::thread::sleep(remaining);
                 }
 
@@ -332,17 +354,14 @@ fn main() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("failed to build lo2cin4bt desktop shell");
+        .build(tauri::generate_context!())?;
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             if let Some(main_window) = app_handle.get_webview_window("main") {
                 save_window_state(app_handle, &main_window);
             }
-            if let Some(state) = app_handle.try_state::<BackendChild>() {
-                state.shutdown();
-            }
         }
     });
+    Ok(())
 }

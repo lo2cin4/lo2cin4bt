@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ def build_copilot_router(
     router = APIRouter(prefix="/api/app/copilot", tags=["copilot"])
     service = copilot_service or CopilotService(
         repo_root=repo_root,
-        base_url=local_api_base,
+        base_url=os.getenv("LO2CIN4BT_PUBLIC_BASE_URL") or local_api_base,
     )
 
     @router.get("/config")

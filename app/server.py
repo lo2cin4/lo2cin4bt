@@ -138,7 +138,7 @@ def run_server(root: Path, *, host: str, port: int, no_browser: bool) -> None:
     uvicorn = importlib.import_module("uvicorn")
     create_app = importlib.import_module("app.api").create_app
     app = create_app(root)
-    app.state.server_origin = app_url(host, port).rstrip("/")
+    app.state.server_origin = os.getenv("LO2CIN4BT_PUBLIC_BASE_URL") or app_url(host, port).rstrip("/")
     if AUTO_OPEN_BROWSER and not no_browser:
         Timer(1.2, open_browser, args=(host, port)).start()
     uvicorn.run(
