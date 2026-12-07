@@ -32,7 +32,34 @@ export function AppShell({ children }: PropsWithChildren) {
   const language = useAppStore((state) => state.language)
   const setLanguage = useAppStore((state) => state.setLanguage)
   const [copilotOpen, setCopilotOpen] = useState(false)
+  const [copilotWidth, setCopilotWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('lo2cin4bt.copilot.width'))
+      return Number.isFinite(saved) && saved >= 320 && saved <= 640 ? saved : 400
+    } catch {
+      return 400
+    }
+  })
+  const [copilotResizing, setCopilotResizing] = useState(false)
   const t = useCopy(language)
+
+  const handleCopilotWidthChange = (nextWidth: number) => {
+    const clamped = Math.max(320, Math.min(640, Math.round(nextWidth)))
+    setCopilotWidth(clamped)
+    try {
+      localStorage.setItem('lo2cin4bt.copilot.width', String(clamped))
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const toggleCopilot = () => {
+    setCopilotOpen((prev) => {
+      const next = !prev
+      window.setTimeout(() => window.dispatchEvent(new Event('resize')), 200)
+      return next
+    })
+  }
   const promotion = (
     <section className="sidebar-cta" aria-label={t('sidebarCta.label')}>
       <p className="sidebar-cta-kicker">{t('sidebarCta.question')}</p>
@@ -79,17 +106,17 @@ export function AppShell({ children }: PropsWithChildren) {
           <button
             type="button"
             className={`nav-link ${copilotOpen ? 'active' : ''}`}
-            onClick={() => setCopilotOpen(true)}
+            onClick={toggleCopilot}
             style={{
               marginTop: 6,
               border: '1px solid rgba(214, 178, 103, 0.34)',
-              background: 'rgba(214, 178, 103, 0.08)',
+              background: copilotOpen ? 'rgba(214, 178, 103, 0.18)' : 'rgba(214, 178, 103, 0.08)',
               color: '#f3dba2',
               textAlign: 'left',
               cursor: 'pointer',
             }}
           >
-            ✦ {language === 'zh-Hant' ? 'AI Copilot' : 'AI Copilot'}
+            ✦ AI Copilot
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -112,13 +139,32 @@ export function AppShell({ children }: PropsWithChildren) {
           </div>
         </div>
       </aside>
-      <main className="app-main">
+      <main
+        className="app-main"
+        style={
+          copilotOpen
+            ? {
+                marginRight: copilotWidth,
+                transition: copilotResizing ? 'none' : 'margin-right 0.18s ease',
+              }
+            : { transition: 'margin-right 0.18s ease' }
+        }
+      >
         {children}
       </main>
       <footer className="mobile-promotion">{promotion}</footer>
       {copilotOpen && (
         <Suspense fallback={null}>
-          <CopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+          <CopilotDrawer
+            open={copilotOpen}
+            width={copilotWidth}
+            onWidthChange={handleCopilotWidthChange}
+            onResizingChange={setCopilotResizing}
+            onClose={() => {
+              setCopilotOpen(false)
+              window.setTimeout(() => window.dispatchEvent(new Event('resize')), 200)
+            }}
+          />
         </Suspense>
       )}
     </div>

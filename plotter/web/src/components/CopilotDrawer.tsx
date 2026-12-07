@@ -4,9 +4,11 @@ import { useAppStore } from '../store'
 import { useRouterState } from '../routing'
 
 const COPILOT_STYLES = `
-.copilot-backdrop{position:fixed;inset:0;background:rgba(5,6,9,.58);backdrop-filter:blur(4px);z-index:90;display:flex;justify-content:flex-end}
-.copilot-drawer{width:min(460px,94vw);height:100%;background:linear-gradient(180deg,#111319 0%,#0a0b0f 100%);border-left:1px solid rgba(214,178,103,.24);box-shadow:-18px 0 48px rgba(0,0,0,.65);display:flex;flex-direction:column;color:#f3f1eb}
-.copilot-header{padding:16px 18px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.copilot-dock{position:fixed;top:0;right:0;bottom:0;z-index:45;background:linear-gradient(180deg,#111319 0%,#0a0b0f 100%);border-left:1px solid rgba(214,178,103,.24);box-shadow:-10px 0 32px rgba(0,0,0,.45);display:flex;flex-direction:column;color:#f3f1eb}
+.copilot-resizer{position:absolute;top:0;left:-4px;bottom:0;width:8px;cursor:col-resize;z-index:50}
+.copilot-resizer:hover,.copilot-resizer.dragging{background:rgba(214,178,103,.32)}
+@media (max-width:1100px){.copilot-dock{width:min(420px,94vw)!important;box-shadow:-18px 0 48px rgba(0,0,0,.72)}}
+.copilot-header{padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:10px}
 .copilot-title-group{display:flex;flex-direction:column;gap:3px;min-width:0}
 .copilot-title-row{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;letter-spacing:-.01em}
 .copilot-badge{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:rgba(214,178,103,.14);border:1px solid rgba(214,178,103,.34);color:#f3dba2}
@@ -85,6 +87,9 @@ interface ChatMessage {
 
 interface CopilotDrawerProps {
   open: boolean
+  width: number
+  onWidthChange: (width: number) => void
+  onResizingChange: (resizing: boolean) => void
   onClose: () => void
 }
 
@@ -101,10 +106,17 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-export function CopilotDrawer({ open, onClose }: CopilotDrawerProps) {
+export function CopilotDrawer({
+  open,
+  width,
+  onWidthChange,
+  onResizingChange,
+  onClose,
+}: CopilotDrawerProps) {
   const language = useAppStore((state) => state.language)
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const zh = language === 'zh-Hant'
+  const [dragging, setDragging] = useState(false)
 
   const [config, setConfig] = useState<CopilotConfigResponse | null>(null)
   const [showSettings, setShowSettings] = useState(false)
@@ -258,19 +270,37 @@ export function CopilotDrawer({ open, onClose }: CopilotDrawerProps) {
 
   const providerHasKey = Boolean(config?.key_status_by_provider?.[providerId])
 
+  const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    setDragging(true)
+    onResizingChange(true)
+    const onMove = (moveEvent: MouseEvent) => {
+      onWidthChange(window.innerWidth - moveEvent.clientX)
+    }
+    const onUp = () => {
+      setDragging(false)
+      onResizingChange(false)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.dispatchEvent(new Event('resize'))
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   return (
-    <div
-      className="copilot-backdrop"
-      role="dialog"
-      aria-modal="true"
+    <aside
+      className="copilot-dock"
+      style={{ width }}
       aria-label="AI Copilot"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
     >
       <style>{COPILOT_STYLES}</style>
-      <section className="copilot-drawer">
-        <header className="copilot-header">
+      <div
+        className={`copilot-resizer ${dragging ? 'dragging' : ''}`}
+        onMouseDown={startResize}
+        title={zh ? '拖曳調整側欄寬度' : 'Drag to resize Copilot pane'}
+      />
+      <header className="copilot-header">
           <div className="copilot-title-group">
             <div className="copilot-title-row">
               <span>AI Copilot</span>
@@ -512,7 +542,6 @@ export function CopilotDrawer({ open, onClose }: CopilotDrawerProps) {
             </div>
           </>
         )}
-      </section>
-    </div>
+      </aside>
   )
 }
