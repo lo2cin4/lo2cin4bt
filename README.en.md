@@ -210,8 +210,6 @@ Select this example under Built-in in Run Center.
 
 ![lo2cin4bt strategy allocation](assets/readme/en/06-compositions.png)
 
-Full English walkthrough: <https://youtu.be/03CduKFc4sg?si=GE7Y2EFKnsiF3HFV>
-
 ## 🧩 Supported Strategies and Research Workflows
 
 The repository includes 11 selectable built-in backtest examples and 11 corresponding WFA configurations. They are not eleven separate engine routes. Each example combines reusable strategy building blocks and runs through the same Rust core.

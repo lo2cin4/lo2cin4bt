@@ -193,8 +193,6 @@ backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfin
 
 ![lo2cin4bt 策略資金組合](assets/readme/zh-Hant/06-compositions.png)
 
-工作台展示：<https://youtu.be/XIPYRn3H0tU?si=5RoLzrmGLEG6uxaD>
-
 ## 🧩 目前支援的策略與研究流程
 
 目前提供 11 個公開內建回測範例。它們以不同策略積木組合設定，再交由同一個 Rust 核心執行。
