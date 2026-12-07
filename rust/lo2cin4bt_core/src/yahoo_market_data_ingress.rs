@@ -1,0 +1,1085 @@
+//! Native Rust Yahoo Finance v8 Chart market-data ingress.
+//!
+//! Fetches and validates OHLCV bars, adjusted closes, cash dividends, and
+//! stock splits directly from Yahoo Finance's v8 chart JSON endpoint without
+//! invoking Python `yfinance` or building wide pandas DataFrames. Output is
+//! streamed into canonical Arrow/Parquet via the shared Rust ingress schema
+//! with atomic staging and SHA-256 logical row hashing.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration as StdDuration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use parquet::arrow::ArrowWriter;
+use parquet::file::metadata::KeyValue;
+use parquet::file::properties::WriterProperties;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tempfile::Builder as TempDirBuilder;
+use thiserror::Error;
+
+use crate::file_market_data_ingress::{
+    execution_logical_fields, execution_record_batch, execution_schema, CanonicalExecutionRow,
+    FileIngressLiveByteLedger, FileIngressLiveMemory, FILE_INGRESS_MAX_BATCH_ROWS,
+    FILE_INGRESS_MAX_DECODED_BATCH_BYTES,
+};
+use crate::market_data_kernel::LogicalRecordBatchHasher;
+
+pub const YAHOO_INGRESS_SCHEMA: &str = "market_data_ingress_batch.v1";
+pub const YAHOO_INGRESS_CONTRACT: &str = "lo2cin4bt.market_data_ingress_batch.v1";
+pub const YAHOO_PROVIDER_ID: &str = "yahoo";
+pub const YAHOO_CONNECTOR_ID: &str = "yahoo_v8_rust_v1";
+pub const YAHOO_DEFAULT_BASE_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
+pub const YAHOO_USER_AGENT: &str =
+    "Mozilla/5.0 (compatible; lo2cin4bt/2.4.0; +https://github.com/lo2cin4/lo2cin4bt)";
+pub const YAHOO_MAX_ATTEMPTS: usize = 3;
+pub const YAHOO_BATCH_ROWS: usize = FILE_INGRESS_MAX_BATCH_ROWS;
+pub const YAHOO_MAX_LIVE_BYTES: usize = FILE_INGRESS_MAX_DECODED_BATCH_BYTES;
+pub const YAHOO_SUPPORTED_INTERVALS: [&str; 7] = ["1m", "5m", "15m", "1h", "1d", "1wk", "1mo"];
+
+const YAHOO_CONNECT_TIMEOUT_SECS: u64 = 15;
+const YAHOO_REQUEST_TIMEOUT_SECS: u64 = 60;
+const YAHOO_MAX_RETRY_AFTER_SECS: u64 = 15;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum YahooHttpError {
+    #[error("yahoo_http_bad_request")]
+    BadRequest,
+    #[error("yahoo_http_not_found")]
+    NotFound,
+    #[error("yahoo_http_rate_limited")]
+    RateLimited,
+    #[error("yahoo_http_server_error")]
+    ServerError,
+    #[error("yahoo_retry_exhausted")]
+    RetryExhausted,
+    #[error("yahoo_http_response_too_large: exceeds {limit} bytes")]
+    ResponseTooLarge { limit: usize },
+    #[error("yahoo_network_error: {0}")]
+    Network(String),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum YahooChartError {
+    #[error("yahoo chart unsupported interval '{0}'")]
+    UnsupportedInterval(String),
+    #[error("yahoo chart invalid symbol '{0}'")]
+    InvalidSymbol(String),
+    #[error("yahoo chart invalid window: start {start} >= end {end}")]
+    InvalidWindow {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+    #[error("yahoo chart provider error ({code}): {description}")]
+    ProviderError { code: String, description: String },
+    #[error("yahoo chart payload invalid: {0}")]
+    PayloadInvalid(String),
+    #[error("yahoo chart returned no result for symbol")]
+    EmptyResult,
+    #[error("yahoo chart returned no valid OHLCV bars")]
+    EmptyBars,
+    #[error("yahoo chart bar at index {index} has invalid OHLCV: {reason}")]
+    InvalidBar { index: usize, reason: String },
+    #[error("yahoo chart timestamps are not strictly increasing at index {index}")]
+    NonIncreasingTimestamp { index: usize },
+    #[error("yahoo chart invalid corporate action: {0}")]
+    InvalidCorporateAction(String),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum YahooIngressError {
+    #[error("yahoo ingress request invalid: {0}")]
+    InvalidRequest(String),
+    #[error("yahoo HTTP error: {0}")]
+    Http(#[from] YahooHttpError),
+    #[error("yahoo HTTP failed ({status}) for {symbol} after {attempts} attempts: {body_preview}")]
+    HttpResponse {
+        status: u16,
+        symbol: String,
+        attempts: usize,
+        body_preview: String,
+    },
+    #[error("yahoo chart error: {0}")]
+    Chart(#[from] YahooChartError),
+    #[error("yahoo ingress resource limit exceeded: attempted {attempted} bytes")]
+    ResourceLimit { attempted: usize },
+    #[error("yahoo ingress publish failed: {0}")]
+    Publish(String),
+    #[error("yahoo ingress target already exists")]
+    TargetExists,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YahooChartWindow {
+    pub start: DateTime<Utc>,
+    pub end_exclusive: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum YahooNullBarPolicy {
+    /// Fail closed on any null OHLCV bar.
+    #[default]
+    RejectAnyNull,
+    /// Allow skipping rows where all 5 OHLCV fields are simultaneously `null`
+    /// (occasionally emitted by Yahoo for holiday/session placeholders), while
+    /// still failing closed on any partial-null bar.
+    SkipAllNullPlaceholders,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YahooHttpResponse {
+    pub status: u16,
+    pub body: String,
+    pub retry_after_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct YahooBar {
+    pub timestamp: DateTime<Utc>,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub adj_close: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct YahooDividendEvent {
+    pub timestamp: DateTime<Utc>,
+    pub amount: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct YahooSplitEvent {
+    pub timestamp: DateTime<Utc>,
+    pub numerator: f64,
+    pub denominator: f64,
+    pub ratio: f64,
+    pub split_ratio_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YahooChartMeta {
+    pub symbol: String,
+    pub currency: Option<String>,
+    pub exchange_name: Option<String>,
+    pub exchange_timezone_name: Option<String>,
+    pub gmtoffset_seconds: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct YahooChartPayload {
+    pub meta: YahooChartMeta,
+    pub bars: Vec<YahooBar>,
+    pub dividends: Vec<YahooDividendEvent>,
+    pub splits: Vec<YahooSplitEvent>,
+    pub skipped_all_null_rows: usize,
+}
+
+pub trait YahooChartTransport {
+    fn fetch_chart(
+        &mut self,
+        symbol: &str,
+        window: &YahooChartWindow,
+        interval: &str,
+    ) -> Result<YahooHttpResponse, YahooHttpError>;
+}
+
+pub struct YahooReqwestTransport {
+    client: reqwest::blocking::Client,
+    base_url: String,
+}
+
+impl YahooReqwestTransport {
+    pub fn new() -> Result<Self, YahooHttpError> {
+        Self::with_base_url(YAHOO_DEFAULT_BASE_URL)
+    }
+
+    pub fn with_base_url(base_url: impl Into<String>) -> Result<Self, YahooHttpError> {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent(YAHOO_USER_AGENT)
+            .connect_timeout(StdDuration::from_secs(YAHOO_CONNECT_TIMEOUT_SECS))
+            .timeout(StdDuration::from_secs(YAHOO_REQUEST_TIMEOUT_SECS))
+            .build()
+            .map_err(|err| YahooHttpError::Network(err.to_string()))?;
+        Ok(Self {
+            client,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+        })
+    }
+}
+
+fn read_bounded_body<R: Read>(reader: R, limit: usize) -> Result<String, YahooHttpError> {
+    let mut bytes = Vec::new();
+    reader
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| YahooHttpError::Network(err.to_string()))?;
+    if bytes.len() > limit {
+        return Err(YahooHttpError::ResponseTooLarge { limit });
+    }
+    String::from_utf8(bytes)
+        .map_err(|err| YahooHttpError::Network(format!("invalid UTF-8 response body: {err}")))
+}
+
+impl YahooChartTransport for YahooReqwestTransport {
+    fn fetch_chart(
+        &mut self,
+        symbol: &str,
+        window: &YahooChartWindow,
+        interval: &str,
+    ) -> Result<YahooHttpResponse, YahooHttpError> {
+        let url = format!("{}/{}", self.base_url, symbol);
+        let response = self
+            .client
+            .get(url)
+            .query(&[
+                ("period1", window.start.timestamp().to_string()),
+                ("period2", window.end_exclusive.timestamp().to_string()),
+                ("interval", interval.to_string()),
+                ("events", "div,splits".to_string()),
+                ("includeAdjustedClose", "true".to_string()),
+            ])
+            .send()
+            .map_err(|err| YahooHttpError::Network(err.to_string()))?;
+        let retry_after_seconds = response
+            .headers()
+            .get("Retry-After")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let status = response.status().as_u16();
+        let body = read_bounded_body(response, YAHOO_MAX_LIVE_BYTES)?;
+        Ok(YahooHttpResponse {
+            status,
+            body,
+            retry_after_seconds,
+        })
+    }
+}
+
+pub fn validate_yahoo_symbol(symbol: &str) -> Result<String, YahooChartError> {
+    let trimmed = symbol.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 32
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(YahooChartError::InvalidSymbol(symbol.to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_yahoo_interval(interval: &str) -> Result<&'static str, YahooChartError> {
+    YAHOO_SUPPORTED_INTERVALS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == interval)
+        .ok_or_else(|| YahooChartError::UnsupportedInterval(interval.to_string()))
+}
+
+fn parse_utc_seconds(raw: i64, context: &str) -> Result<DateTime<Utc>, YahooChartError> {
+    Utc.timestamp_opt(raw, 0)
+        .single()
+        .ok_or_else(|| YahooChartError::PayloadInvalid(format!("invalid unix timestamp {raw} in {context}")))
+}
+
+fn extract_optional_f64(value: &Value, index: usize, field: &str) -> Result<Option<f64>, YahooChartError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(num) = value.as_f64() else {
+        return Err(YahooChartError::InvalidBar {
+            index,
+            reason: format!("{field} is not numeric"),
+        });
+    };
+    if !num.is_finite() {
+        return Err(YahooChartError::InvalidBar {
+            index,
+            reason: format!("{field} is non-finite"),
+        });
+    }
+    Ok(Some(num))
+}
+
+fn decode_dividends(events: Option<&Value>) -> Result<Vec<YahooDividendEvent>, YahooChartError> {
+    let Some(dividends_map) = events
+        .and_then(|ev| ev.get("dividends"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut by_ts: BTreeMap<i64, YahooDividendEvent> = BTreeMap::new();
+    for (key, entry) in dividends_map {
+        let Some(obj) = entry.as_object() else {
+            return Err(YahooChartError::InvalidCorporateAction(format!(
+                "dividend entry '{key}' is not an object"
+            )));
+        };
+        let ts = obj
+            .get("date")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                YahooChartError::InvalidCorporateAction(format!(
+                    "dividend entry '{key}' missing integer date"
+                ))
+            })?;
+        let amount = obj
+            .get("amount")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| {
+                YahooChartError::InvalidCorporateAction(format!(
+                    "dividend entry '{key}' missing numeric amount"
+                ))
+            })?;
+        if !amount.is_finite() || amount <= 0.0 {
+            return Err(YahooChartError::InvalidCorporateAction(format!(
+                "dividend entry '{key}' has invalid amount {amount}"
+            )));
+        }
+        let timestamp = parse_utc_seconds(ts, "events.dividends")?;
+        by_ts.insert(ts, YahooDividendEvent { timestamp, amount });
+    }
+    Ok(by_ts.into_values().collect())
+}
+
+fn decode_splits(events: Option<&Value>) -> Result<Vec<YahooSplitEvent>, YahooChartError> {
+    let Some(splits_map) = events
+        .and_then(|ev| ev.get("splits"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut by_ts: BTreeMap<i64, YahooSplitEvent> = BTreeMap::new();
+    for (key, entry) in splits_map {
+        let Some(obj) = entry.as_object() else {
+            return Err(YahooChartError::InvalidCorporateAction(format!(
+                "split entry '{key}' is not an object"
+            )));
+        };
+        let ts = obj
+            .get("date")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                YahooChartError::InvalidCorporateAction(format!(
+                    "split entry '{key}' missing integer date"
+                ))
+            })?;
+        let numerator = obj
+            .get("numerator")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| {
+                YahooChartError::InvalidCorporateAction(format!(
+                    "split entry '{key}' missing numeric numerator"
+                ))
+            })?;
+        let denominator = obj
+            .get("denominator")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| {
+                YahooChartError::InvalidCorporateAction(format!(
+                    "split entry '{key}' missing numeric denominator"
+                ))
+            })?;
+        if !numerator.is_finite()
+            || !denominator.is_finite()
+            || numerator <= 0.0
+            || denominator <= 0.0
+        {
+            return Err(YahooChartError::InvalidCorporateAction(format!(
+                "split entry '{key}' has invalid numerator/denominator ({numerator}/{denominator})"
+            )));
+        }
+        let ratio = numerator / denominator;
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return Err(YahooChartError::InvalidCorporateAction(format!(
+                "split entry '{key}' has non-finite split ratio"
+            )));
+        }
+        let split_ratio_label = obj
+            .get("splitRatio")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{numerator}:{denominator}"));
+        let timestamp = parse_utc_seconds(ts, "events.splits")?;
+        by_ts.insert(
+            ts,
+            YahooSplitEvent {
+                timestamp,
+                numerator,
+                denominator,
+                ratio,
+                split_ratio_label,
+            },
+        );
+    }
+    Ok(by_ts.into_values().collect())
+}
+
+/// Decodes and validates a Yahoo Finance v8 Chart JSON payload fail-closed.
+pub fn decode_yahoo_chart_payload(
+    raw_json: &str,
+    expected_symbol: &str,
+    null_policy: YahooNullBarPolicy,
+) -> Result<YahooChartPayload, YahooChartError> {
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|err| YahooChartError::PayloadInvalid(format!("invalid JSON: {err}")))?;
+    let chart = root
+        .get("chart")
+        .and_then(Value::as_object)
+        .ok_or_else(|| YahooChartError::PayloadInvalid("missing top-level 'chart' object".into()))?;
+
+    if let Some(err_val) = chart.get("error") {
+        if !err_val.is_null() {
+            let code = err_val
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            let description = err_val
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("provider returned chart error")
+                .to_string();
+            return Err(YahooChartError::ProviderError { code, description });
+        }
+    }
+
+    let results = chart
+        .get("result")
+        .and_then(Value::as_array)
+        .ok_or(YahooChartError::EmptyResult)?;
+    let first = results.first().ok_or(YahooChartError::EmptyResult)?;
+
+    let meta_obj = first
+        .get("meta")
+        .and_then(Value::as_object)
+        .ok_or_else(|| YahooChartError::PayloadInvalid("missing chart.result[0].meta".into()))?;
+    let meta = YahooChartMeta {
+        symbol: meta_obj
+            .get("symbol")
+            .and_then(Value::as_str)
+            .unwrap_or(expected_symbol)
+            .to_string(),
+        currency: meta_obj
+            .get("currency")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        exchange_name: meta_obj
+            .get("exchangeName")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        exchange_timezone_name: meta_obj
+            .get("exchangeTimezoneName")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        gmtoffset_seconds: meta_obj.get("gmtoffset").and_then(Value::as_i64),
+    };
+
+    let timestamps = first
+        .get("timestamp")
+        .and_then(Value::as_array)
+        .ok_or(YahooChartError::EmptyBars)?;
+    if timestamps.is_empty() {
+        return Err(YahooChartError::EmptyBars);
+    }
+
+    let indicators = first
+        .get("indicators")
+        .and_then(Value::as_object)
+        .ok_or_else(|| YahooChartError::PayloadInvalid("missing indicators object".into()))?;
+    let quote = indicators
+        .get("quote")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_object)
+        .ok_or_else(|| YahooChartError::PayloadInvalid("missing indicators.quote[0]".into()))?;
+
+    let get_array = |name: &str| -> Result<&Vec<Value>, YahooChartError> {
+        let arr = quote
+            .get(name)
+            .and_then(Value::as_array)
+            .ok_or_else(|| YahooChartError::PayloadInvalid(format!("missing quote.{name} array")))?;
+        if arr.len() != timestamps.len() {
+            return Err(YahooChartError::PayloadInvalid(format!(
+                "quote.{name} length {} != timestamp length {}",
+                arr.len(),
+                timestamps.len()
+            )));
+        }
+        Ok(arr)
+    };
+
+    let opens = get_array("open")?;
+    let highs = get_array("high")?;
+    let lows = get_array("low")?;
+    let closes = get_array("close")?;
+    let volumes = get_array("volume")?;
+
+    let adjcloses = indicators
+        .get("adjclose")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|entry| entry.get("adjclose"))
+        .and_then(Value::as_array);
+    if let Some(adj) = adjcloses {
+        if adj.len() != timestamps.len() {
+            return Err(YahooChartError::PayloadInvalid(format!(
+                "adjclose length {} != timestamp length {}",
+                adj.len(),
+                timestamps.len()
+            )));
+        }
+    }
+
+    let mut bars = Vec::with_capacity(timestamps.len());
+    let mut prev_ts: Option<DateTime<Utc>> = None;
+    let mut skipped_all_null_rows = 0usize;
+
+    for idx in 0..timestamps.len() {
+        let raw_ts = timestamps[idx].as_i64().ok_or_else(|| {
+            YahooChartError::InvalidBar {
+                index: idx,
+                reason: "timestamp is not an integer".into(),
+            }
+        })?;
+        let ts = parse_utc_seconds(raw_ts, "timestamp")?;
+        if let Some(prev) = prev_ts {
+            if ts <= prev {
+                return Err(YahooChartError::NonIncreasingTimestamp { index: idx });
+            }
+        }
+        prev_ts = Some(ts);
+
+        let o = extract_optional_f64(&opens[idx], idx, "open")?;
+        let h = extract_optional_f64(&highs[idx], idx, "high")?;
+        let l = extract_optional_f64(&lows[idx], idx, "low")?;
+        let c = extract_optional_f64(&closes[idx], idx, "close")?;
+        let v = extract_optional_f64(&volumes[idx], idx, "volume")?;
+
+        let all_null = o.is_none() && h.is_none() && l.is_none() && c.is_none() && v.is_none();
+        if all_null {
+            match null_policy {
+                YahooNullBarPolicy::SkipAllNullPlaceholders => {
+                    skipped_all_null_rows += 1;
+                    continue;
+                }
+                YahooNullBarPolicy::RejectAnyNull => {
+                    return Err(YahooChartError::InvalidBar {
+                        index: idx,
+                        reason: "OHLCV row is null".into(),
+                    });
+                }
+            }
+        }
+
+        let (Some(open), Some(high), Some(low), Some(close), Some(volume)) = (o, h, l, c, v) else {
+            return Err(YahooChartError::InvalidBar {
+                index: idx,
+                reason: "partial null OHLCV bar".into(),
+            });
+        };
+
+        if low <= 0.0 || open <= 0.0 || high <= 0.0 || close <= 0.0 {
+            return Err(YahooChartError::InvalidBar {
+                index: idx,
+                reason: "OHLC prices must be strictly positive".into(),
+            });
+        }
+        if low > open || low > close || high < open || high < close || low > high {
+            return Err(YahooChartError::InvalidBar {
+                index: idx,
+                reason: format!(
+                    "OHLC envelope violated (o={open}, h={high}, l={low}, c={close})"
+                ),
+            });
+        }
+        if volume < 0.0 {
+            return Err(YahooChartError::InvalidBar {
+                index: idx,
+                reason: format!("negative volume {volume}"),
+            });
+        }
+
+        let adj_close = match adjcloses {
+            Some(arr) => {
+                let val = extract_optional_f64(&arr[idx], idx, "adjclose")?;
+                if let Some(a) = val {
+                    if a <= 0.0 {
+                        return Err(YahooChartError::InvalidBar {
+                            index: idx,
+                            reason: format!("adjclose must be strictly positive, got {a}"),
+                        });
+                    }
+                }
+                val
+            }
+            None => None,
+        };
+
+        bars.push(YahooBar {
+            timestamp: ts,
+            open,
+            high,
+            low,
+            close,
+            volume,
+            adj_close,
+        });
+    }
+
+    if bars.is_empty() {
+        return Err(YahooChartError::EmptyBars);
+    }
+
+    let dividends = decode_dividends(first.get("events"))?;
+    let splits = decode_splits(first.get("events"))?;
+
+    Ok(YahooChartPayload {
+        meta,
+        bars,
+        dividends,
+        splits,
+        skipped_all_null_rows,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YahooMarketDataIngressInput {
+    pub symbol: String,
+    pub source_identity: String,
+    pub window: YahooChartWindow,
+    pub interval: String,
+    pub max_attempts: usize,
+    pub null_policy: YahooNullBarPolicy,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct YahooMarketDataIngressResult {
+    pub schema_version: String,
+    pub contract_id: String,
+    pub provider_id: String,
+    pub connector_id: String,
+    pub ingress_path: String,
+    pub atomic_publish: bool,
+    pub symbol: String,
+    pub source_identity: String,
+    pub interval: String,
+    pub meta: YahooChartMeta,
+    pub rows_completed: usize,
+    pub skipped_all_null_rows: usize,
+    pub attempts_total: usize,
+    pub peak_live_bytes: usize,
+    pub source_hash: String,
+    pub logical_rows_hash: String,
+    pub dividends: Vec<YahooDividendEvent>,
+    pub splits: Vec<YahooSplitEvent>,
+    pub validation_state: String,
+}
+
+fn fetch_with_retry<T: YahooChartTransport>(
+    transport: &mut T,
+    symbol: &str,
+    window: &YahooChartWindow,
+    interval: &str,
+    max_attempts: usize,
+    sleep_enabled: bool,
+) -> Result<(YahooHttpResponse, usize), YahooIngressError> {
+    let attempts_cap = max_attempts.max(1);
+    let mut attempts = 0usize;
+    loop {
+        attempts += 1;
+        let response = transport.fetch_chart(symbol, window, interval)?;
+        if (200..300).contains(&response.status) {
+            return Ok((response, attempts));
+        }
+        let retryable = response.status == 429 || (500..600).contains(&response.status);
+        if retryable && attempts < attempts_cap {
+            if sleep_enabled {
+                let wait_secs = response
+                    .retry_after_seconds
+                    .unwrap_or(attempts as u64)
+                    .min(YAHOO_MAX_RETRY_AFTER_SECS);
+                thread::sleep(StdDuration::from_secs(wait_secs));
+            }
+            continue;
+        }
+        let preview: String = response.body.chars().take(240).collect();
+        return Err(YahooIngressError::HttpResponse {
+            status: response.status,
+            symbol: symbol.to_string(),
+            attempts,
+            body_preview: preview,
+        });
+    }
+}
+
+/// Fetches a symbol from Yahoo Finance v8 Chart API, validates all OHLCV &
+/// corporate-action invariants fail-closed, streams canonical Arrow batches
+/// into a temporary Parquet file, and atomically publishes to `output_path`.
+pub fn run_yahoo_market_data_ingress<T: YahooChartTransport>(
+    input: YahooMarketDataIngressInput,
+    transport: &mut T,
+    output_path: impl AsRef<Path>,
+) -> Result<YahooMarketDataIngressResult, YahooIngressError> {
+    run_yahoo_market_data_ingress_inner(input, transport, output_path, true)
+}
+
+fn run_yahoo_market_data_ingress_inner<T: YahooChartTransport>(
+    input: YahooMarketDataIngressInput,
+    transport: &mut T,
+    output_path: impl AsRef<Path>,
+    sleep_enabled: bool,
+) -> Result<YahooMarketDataIngressResult, YahooIngressError> {
+    let symbol = validate_yahoo_symbol(&input.symbol)?;
+    let interval = validate_yahoo_interval(&input.interval)?;
+    if input.window.start >= input.window.end_exclusive {
+        return Err(YahooChartError::InvalidWindow {
+            start: input.window.start,
+            end: input.window.end_exclusive,
+        }
+        .into());
+    }
+    if input.source_identity.trim().is_empty() {
+        return Err(YahooIngressError::InvalidRequest(
+            "source_identity must not be empty".into(),
+        ));
+    }
+
+    let output = output_path.as_ref().to_path_buf();
+    if output.exists() {
+        return Err(YahooIngressError::TargetExists);
+    }
+
+    let (response, attempts_total) = fetch_with_retry(
+        transport,
+        &symbol,
+        &input.window,
+        interval,
+        input.max_attempts,
+        sleep_enabled,
+    )?;
+
+    let source_hash = format!("{:x}", Sha256::digest(response.body.as_bytes()));
+    let payload = decode_yahoo_chart_payload(&response.body, &symbol, input.null_policy)?;
+
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+    let scratch = TempDirBuilder::new()
+        .prefix(".yahoo-rust-ingress-")
+        .tempdir_in(parent)
+        .map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+    let staged = scratch.path().join("yahoo.parquet");
+
+    let schema = execution_schema();
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(YAHOO_BATCH_ROWS))
+        .set_max_row_group_bytes(Some(YAHOO_MAX_LIVE_BYTES))
+        .build();
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+    let mut writer = ArrowWriter::try_new(file, Arc::clone(&schema), Some(properties))
+        .map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+
+    writer.append_key_value_metadata(KeyValue::new(
+        "provider_id".to_string(),
+        Some(YAHOO_PROVIDER_ID.to_string()),
+    ));
+    writer.append_key_value_metadata(KeyValue::new(
+        "connector_id".to_string(),
+        Some(YAHOO_CONNECTOR_ID.to_string()),
+    ));
+    writer.append_key_value_metadata(KeyValue::new(
+        "source_identity".to_string(),
+        Some(input.source_identity.clone()),
+    ));
+    writer.append_key_value_metadata(KeyValue::new(
+        "dividends_count".to_string(),
+        Some(payload.dividends.len().to_string()),
+    ));
+    writer.append_key_value_metadata(KeyValue::new(
+        "splits_count".to_string(),
+        Some(payload.splits.len().to_string()),
+    ));
+
+    let mut hasher = LogicalRecordBatchHasher::new(execution_logical_fields(), payload.bars.len())
+        .map_err(YahooIngressError::Publish)?;
+    let mut ledger = FileIngressLiveByteLedger::new(YAHOO_MAX_LIVE_BYTES);
+    let stream_id = format!("{YAHOO_PROVIDER_ID}:{symbol}:{interval}");
+
+    for chunk in payload.bars.chunks(YAHOO_BATCH_ROWS) {
+        let mut rows = Vec::with_capacity(chunk.len());
+        for bar in chunk {
+            let event_ns = bar.timestamp.timestamp_nanos_opt().ok_or_else(|| {
+                YahooIngressError::Publish("timestamp out of i64 nanosecond range".into())
+            })?;
+            let session_label = bar.timestamp.date_naive().to_string();
+            rows.push(CanonicalExecutionRow {
+                source_row_id: format!("{}:{}:{}", input.source_identity, symbol, event_ns),
+                stream_id: stream_id.clone(),
+                symbol: symbol.clone(),
+                session_label,
+                event_ns,
+                available_ns: event_ns,
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: bar.volume,
+            });
+        }
+        let batch =
+            execution_record_batch(&rows).map_err(YahooIngressError::Publish)?;
+        let batch_bytes = batch.get_array_memory_size();
+        ledger
+            .reserve(FileIngressLiveMemory::OutputArrowBatch, batch_bytes)
+            .map_err(|attempted| YahooIngressError::ResourceLimit { attempted })?;
+        hasher
+            .update_batch(&batch)
+            .map_err(YahooIngressError::Publish)?;
+        writer
+            .write(&batch)
+            .map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+        ledger.release(FileIngressLiveMemory::OutputArrowBatch);
+    }
+
+    let logical_rows_hash = hasher.finish();
+    writer.append_key_value_metadata(KeyValue::new(
+        "logical_rows_hash".to_string(),
+        Some(logical_rows_hash.clone()),
+    ));
+    writer.append_key_value_metadata(KeyValue::new(
+        "atomic_publish".to_string(),
+        Some("true".to_string()),
+    ));
+    writer
+        .close()
+        .map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+    fs::rename(&staged, &output)
+        .map_err(|err| YahooIngressError::Publish(err.to_string()))?;
+
+    Ok(YahooMarketDataIngressResult {
+        schema_version: YAHOO_INGRESS_SCHEMA.to_string(),
+        contract_id: YAHOO_INGRESS_CONTRACT.to_string(),
+        provider_id: YAHOO_PROVIDER_ID.to_string(),
+        connector_id: YAHOO_CONNECTOR_ID.to_string(),
+        ingress_path: output.to_string_lossy().into_owned(),
+        atomic_publish: true,
+        symbol,
+        source_identity: input.source_identity,
+        interval: interval.to_string(),
+        meta: payload.meta,
+        rows_completed: payload.bars.len(),
+        skipped_all_null_rows: payload.skipped_all_null_rows,
+        attempts_total,
+        peak_live_bytes: ledger.peak(),
+        source_hash,
+        logical_rows_hash,
+        dividends: payload.dividends,
+        splits: payload.splits,
+        validation_state: "rust_validated_and_sealed".to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use std::collections::VecDeque;
+
+    struct MockTransport {
+        responses: VecDeque<YahooHttpResponse>,
+    }
+
+    impl YahooChartTransport for MockTransport {
+        fn fetch_chart(
+            &mut self,
+            _symbol: &str,
+            _window: &YahooChartWindow,
+            _interval: &str,
+        ) -> Result<YahooHttpResponse, YahooHttpError> {
+            self.responses
+                .pop_front()
+                .ok_or_else(|| YahooHttpError::Network("mock transport exhausted".into()))
+        }
+    }
+
+    fn sample_payload() -> &'static str {
+        r#"{
+            "chart": {
+                "result": [{
+                    "meta": {
+                        "currency": "USD",
+                        "symbol": "SPY",
+                        "exchangeName": "PCX",
+                        "exchangeTimezoneName": "America/New_York",
+                        "gmtoffset": -18000
+                    },
+                    "timestamp": [1704205800, 1704292200, 1704378600],
+                    "events": {
+                        "dividends": {
+                            "1704292200": { "amount": 1.906, "date": 1704292200 }
+                        },
+                        "splits": {
+                            "1704378600": { "date": 1704378600, "numerator": 2, "denominator": 1, "splitRatio": "2:1" }
+                        }
+                    },
+                    "indicators": {
+                        "quote": [{
+                            "open": [472.16, 470.43, 468.30],
+                            "high": [473.67, 471.19, 470.96],
+                            "low": [470.49, 468.17, 467.05],
+                            "close": [472.65, 468.79, 467.28],
+                            "volume": [123623700, 103585900, 84232200]
+                        }],
+                        "adjclose": [{
+                            "adjclose": [468.10, 464.28, 462.78]
+                        }]
+                    }
+                }],
+                "error": null
+            }
+        }"#
+    }
+
+    #[test]
+    fn decodes_valid_ohlcv_adjclose_dividends_and_splits() {
+        let parsed =
+            decode_yahoo_chart_payload(sample_payload(), "SPY", YahooNullBarPolicy::RejectAnyNull)
+                .unwrap();
+        assert_eq!(parsed.meta.symbol, "SPY");
+        assert_eq!(parsed.meta.currency.as_deref(), Some("USD"));
+        assert_eq!(parsed.bars.len(), 3);
+        assert_eq!(parsed.bars[0].open, 472.16);
+        assert_eq!(parsed.bars[0].adj_close, Some(468.10));
+        assert_eq!(parsed.dividends.len(), 1);
+        assert_eq!(parsed.dividends[0].amount, 1.906);
+        assert_eq!(parsed.splits.len(), 1);
+        assert_eq!(parsed.splits[0].ratio, 2.0);
+        assert_eq!(parsed.splits[0].split_ratio_label, "2:1");
+    }
+
+    #[test]
+    fn fails_closed_on_provider_error_partial_null_and_ohlc_violation() {
+        let provider_err = r#"{"chart":{"result":null,"error":{"code":"Not Found","description":"No data found"}}}"#;
+        assert!(matches!(
+            decode_yahoo_chart_payload(provider_err, "BAD", YahooNullBarPolicy::RejectAnyNull),
+            Err(YahooChartError::ProviderError { .. })
+        ));
+
+        let partial_null = r#"{
+            "chart": {
+                "result": [{
+                    "meta": {"symbol": "SPY"},
+                    "timestamp": [1704205800],
+                    "indicators": {
+                        "quote": [{
+                            "open": [100.0], "high": [105.0], "low": [99.0],
+                            "close": [null], "volume": [1000]
+                        }]
+                    }
+                }],
+                "error": null
+            }
+        }"#;
+        assert!(matches!(
+            decode_yahoo_chart_payload(
+                partial_null,
+                "SPY",
+                YahooNullBarPolicy::SkipAllNullPlaceholders
+            ),
+            Err(YahooChartError::InvalidBar { index: 0, .. })
+        ));
+
+        let bad_envelope = r#"{
+            "chart": {
+                "result": [{
+                    "meta": {"symbol": "SPY"},
+                    "timestamp": [1704205800],
+                    "indicators": {
+                        "quote": [{
+                            "open": [100.0], "high": [98.0], "low": [99.0],
+                            "close": [100.0], "volume": [1000]
+                        }]
+                    }
+                }],
+                "error": null
+            }
+        }"#;
+        assert!(matches!(
+            decode_yahoo_chart_payload(bad_envelope, "SPY", YahooNullBarPolicy::RejectAnyNull),
+            Err(YahooChartError::InvalidBar { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn retries_rate_limit_and_atomically_publishes_canonical_parquet() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("spy.parquet");
+        let mut transport = MockTransport {
+            responses: VecDeque::from([
+                YahooHttpResponse {
+                    status: 429,
+                    body: "Too Many Requests".into(),
+                    retry_after_seconds: Some(1),
+                },
+                YahooHttpResponse {
+                    status: 200,
+                    body: sample_payload().into(),
+                    retry_after_seconds: None,
+                },
+            ]),
+        };
+
+        let input = YahooMarketDataIngressInput {
+            symbol: "SPY".into(),
+            source_identity: "yahoo:SPY:1d".into(),
+            window: YahooChartWindow {
+                start: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
+                end_exclusive: Utc.with_ymd_and_hms(2024, 1, 10, 0, 0, 0).unwrap(),
+            },
+            interval: "1d".into(),
+            max_attempts: 3,
+            null_policy: YahooNullBarPolicy::RejectAnyNull,
+        };
+
+        let res =
+            run_yahoo_market_data_ingress_inner(input, &mut transport, &out_path, false).unwrap();
+        assert_eq!(res.attempts_total, 2);
+        assert_eq!(res.rows_completed, 3);
+        assert_eq!(res.dividends.len(), 1);
+        assert_eq!(res.splits.len(), 1);
+        assert!(out_path.exists());
+
+        let file = fs::File::open(&out_path).unwrap();
+        let builder = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+        let kv = builder
+            .metadata()
+            .file_metadata()
+            .key_value_metadata()
+            .expect("parquet metadata present");
+        let logical_hash = kv
+            .iter()
+            .find(|item| item.key == "logical_rows_hash")
+            .and_then(|item| item.value.as_deref());
+        assert_eq!(logical_hash, Some(res.logical_rows_hash.as_str()));
+        let total_rows: usize = builder
+            .build()
+            .unwrap()
+            .map(|batch| batch.unwrap().num_rows())
+            .sum();
+        assert_eq!(total_rows, 3);
+    }
+}

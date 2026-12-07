@@ -1,18 +1,39 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::{Manager, RunEvent, Url};
+use serde::{Deserialize, Serialize};
+use tauri::{LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewWindow};
 
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 2424;
+const MIN_MAIN_WIDTH: f64 = 1080.0;
+const MIN_MAIN_HEIGHT: f64 = 700.0;
+const MAX_DEFAULT_WIDTH: f64 = 1720.0;
+const MAX_DEFAULT_HEIGHT: f64 = 1040.0;
 
 struct BackendChild(Mutex<Option<Child>>);
+
+struct SplashSync {
+    painted: AtomicBool,
+    skipped: AtomicBool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedWindowState {
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+    maximized: bool,
+}
 
 impl BackendChild {
     fn shutdown(&self) {
@@ -22,6 +43,100 @@ impl BackendChild {
                 let _ = child.wait();
             }
         }
+    }
+}
+
+#[tauri::command]
+fn splash_painted(state: tauri::State<'_, SplashSync>) {
+    state.painted.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn skip_splash(state: tauri::State<'_, SplashSync>) {
+    state.skipped.store(true, Ordering::SeqCst);
+}
+
+fn window_state_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    Some(dir.join("window-state.json"))
+}
+
+fn load_window_state(app: &tauri::AppHandle) -> Option<SavedWindowState> {
+    let path = window_state_path(app)?;
+    let raw = fs::read_to_string(path).ok()?;
+    let parsed: SavedWindowState = serde_json::from_str(&raw).ok()?;
+    if parsed.width >= MIN_MAIN_WIDTH
+        && parsed.height >= MIN_MAIN_HEIGHT
+        && parsed.width <= 7680.0
+        && parsed.height <= 4320.0
+    {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn save_window_state(app: &tauri::AppHandle, window: &WebviewWindow) {
+    let Some(path) = window_state_path(app) else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let maximized = window.is_maximized().unwrap_or(false);
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let logical_w = (size.width as f64 / scale).round();
+    let logical_h = (size.height as f64 / scale).round();
+    if logical_w < MIN_MAIN_WIDTH || logical_h < MIN_MAIN_HEIGHT {
+        return;
+    }
+    let state = SavedWindowState {
+        width: logical_w,
+        height: logical_h,
+        x: (pos.x as f64 / scale).round(),
+        y: (pos.y as f64 / scale).round(),
+        maximized,
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+fn apply_optimal_window_geometry(app: &tauri::AppHandle, window: &WebviewWindow) {
+    if let Some(saved) = load_window_state(app) {
+        let _ = window.set_size(LogicalSize::new(saved.width, saved.height));
+        let _ = window.set_position(LogicalPosition::new(saved.x, saved.y));
+        if saved.maximized {
+            let _ = window.maximize();
+        }
+        return;
+    }
+
+    // First launch: compute optimal geometry from the active monitor's logical work area.
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let scale = monitor.scale_factor().max(0.5);
+        let work = monitor.work_area();
+        let work_w = work.size.width as f64 / scale;
+        let work_h = work.size.height as f64 / scale;
+
+        // Compact/laptop displays (e.g. 1080p at 125% DPI or 13-14" MacBook) start maximized
+        // so side-by-side benchmark charts and wide tables never clip behind the taskbar.
+        if work_w <= 1560.0 || work_h <= 920.0 {
+            let _ = window.maximize();
+            return;
+        }
+
+        // Large 2K/4K displays use 86% x 88% of logical work area (clamped cleanly) and centered.
+        let target_w = (work_w * 0.86).clamp(1280.0, MAX_DEFAULT_WIDTH).round();
+        let target_h = (work_h * 0.88).clamp(780.0, MAX_DEFAULT_HEIGHT).round();
+        let _ = window.set_size(LogicalSize::new(target_w, target_h));
+        let _ = window.center();
     }
 }
 
@@ -129,17 +244,22 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_PORT);
-    let skip_splash = std::env::var("LO2CIN4BT_SKIP_SPLASH").ok().as_deref() == Some("1");
+    let skip_splash_env = std::env::var("LO2CIN4BT_SKIP_SPLASH").ok().as_deref() == Some("1");
 
     let app = tauri::Builder::default()
         .manage(BackendChild(Mutex::new(None)))
+        .manage(SplashSync {
+            painted: AtomicBool::new(false),
+            skipped: AtomicBool::new(skip_splash_env),
+        })
+        .invoke_handler(tauri::generate_handler![splash_painted, skip_splash])
         .setup(move |app| {
             let handle = app.handle().clone();
             let host_bg = host.clone();
             std::thread::spawn(move || {
-                let started = Instant::now();
-                let mut already_running = is_backend_healthy(&host_bg, port);
-                if !already_running {
+                // Start navigating main window as soon as backend is healthy so it pre-renders underneath.
+                let mut backend_ready = is_backend_healthy(&host_bg, port);
+                if !backend_ready {
                     if let Some(child) = spawn_local_backend(&host_bg, port) {
                         if let Some(state) = handle.try_state::<BackendChild>() {
                             if let Ok(mut guard) = state.0.lock() {
@@ -150,28 +270,48 @@ fn main() {
                     let deadline = Instant::now() + Duration::from_secs(45);
                     while Instant::now() < deadline {
                         if is_backend_healthy(&host_bg, port) {
-                            already_running = true;
+                            backend_ready = true;
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(200));
+                        std::thread::sleep(Duration::from_millis(180));
                     }
                 }
 
-                // Keep the black-gold launch animation visible briefly so transition feels intentional.
-                let min_splash = if skip_splash {
-                    Duration::from_millis(0)
-                } else {
-                    Duration::from_millis(1350)
-                };
-                if let Some(remaining) = min_splash.checked_sub(started.elapsed()) {
-                    std::thread::sleep(remaining);
-                }
-
-                if already_running {
+                if backend_ready {
                     if let Some(main_window) = handle.get_webview_window("main") {
+                        apply_optimal_window_geometry(&handle, &main_window);
                         if let Ok(url) = Url::parse(&format!("http://{host_bg}:{port}/")) {
                             let _ = main_window.navigate(url);
                         }
+                    }
+                }
+
+                // Wait until the splash WebView actually paints frame 1 (bounded 1.2s fallback),
+                // then allow the 1.15s golden equity-curve draw animation to complete unless skipped.
+                if let Some(sync) = handle.try_state::<SplashSync>() {
+                    if !sync.skipped.load(Ordering::SeqCst) {
+                        let paint_deadline = Instant::now() + Duration::from_millis(1200);
+                        while !sync.painted.load(Ordering::SeqCst)
+                            && !sync.skipped.load(Ordering::SeqCst)
+                            && Instant::now() < paint_deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        let anim_deadline = Instant::now() + Duration::from_millis(1150);
+                        while !sync.skipped.load(Ordering::SeqCst)
+                            && Instant::now() < anim_deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(30));
+                        }
+                    }
+                }
+
+                if backend_ready {
+                    if let Some(splash_window) = handle.get_webview_window("splash") {
+                        let _ = splash_window.eval("window.__lo2cin4btFadeOut?.()");
+                        std::thread::sleep(Duration::from_millis(180));
+                    }
+                    if let Some(main_window) = handle.get_webview_window("main") {
                         let _ = main_window.show();
                         let _ = main_window.set_focus();
                     }
@@ -187,6 +327,9 @@ fn main() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Some(main_window) = app_handle.get_webview_window("main") {
+                save_window_state(app_handle, &main_window);
+            }
             if let Some(state) = app_handle.try_state::<BackendChild>() {
                 state.shutdown();
             }

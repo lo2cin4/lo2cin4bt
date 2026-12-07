@@ -438,8 +438,9 @@ class Lo2cin4btMcpServer:
             latest = batch
             encoded_batch = urllib.parse.quote(str(batch_id), safe="")
             while time.monotonic() < deadline:
-                latest = self._call_api("GET", f"/api/app/batches/{encoded_batch}")
-                assert isinstance(latest, dict)
+                polled = self._call_api("GET", f"/api/app/batches/{encoded_batch}")
+                assert isinstance(polled, dict)
+                latest = polled
                 status = str(latest.get("status", "")).lower()
                 if status in {"completed", "failed", "canceled", "cancelled", "partial"}:
                     break

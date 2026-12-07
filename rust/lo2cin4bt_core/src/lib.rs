@@ -242,3 +242,5 @@ pub mod strategy_blocks;
 
 pub mod perpetual_benchmark_report;
 pub mod cash_analysis;
+pub mod static_exchange_calendars;
+pub mod yahoo_market_data_ingress;

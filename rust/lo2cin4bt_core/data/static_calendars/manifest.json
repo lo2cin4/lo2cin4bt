@@ -1,0 +1,47 @@
+{
+  "schema_version": "static_exchange_calendars.v1",
+  "source_package": "exchange_calendars-4.13.2",
+  "coverage_start": "1990-01-01",
+  "coverage_end_inclusive": "2035-12-31",
+  "calendars": {
+    "XNYS": {
+      "calendar_id": "XNYS",
+      "timezone": "America/New_York",
+      "file": "XNYS.csv",
+      "coverage_start": "1990-01-01",
+      "coverage_end_inclusive": "2035-12-31",
+      "first_session": "1990-01-02",
+      "last_session": "2035-12-31",
+      "session_count": 11577,
+      "regular_duration_sec": 23400,
+      "early_close_count": 98,
+      "sha256": "4d68838450b4566d40f7e7cd9619e788d8edf161cbdaa39ca96d638e41dcbca4"
+    },
+    "XKRX": {
+      "calendar_id": "XKRX",
+      "timezone": "Asia/Seoul",
+      "file": "XKRX.csv",
+      "coverage_start": "1990-01-01",
+      "coverage_end_inclusive": "2035-12-31",
+      "first_session": "1990-01-03",
+      "last_session": "2035-12-28",
+      "session_count": 11757,
+      "regular_duration_sec": 23400,
+      "early_close_count": 0,
+      "sha256": "5a7ff5f5939d9d8e16d0392358089e652a1350dc53b30bad365439ed58eb2b74"
+    },
+    "XHKG": {
+      "calendar_id": "XHKG",
+      "timezone": "Asia/Hong_Kong",
+      "file": "XHKG.csv",
+      "coverage_start": "1990-01-01",
+      "coverage_end_inclusive": "2035-12-31",
+      "first_session": "1990-01-02",
+      "last_session": "2035-12-31",
+      "session_count": 11349,
+      "regular_duration_sec": 23400,
+      "early_close_count": 82,
+      "sha256": "8dc86111de86f7b6955123cfec6a6f3a5f8abc4573a349660c2d4febaf0d9732"
+    }
+  }
+}

@@ -7,6 +7,7 @@
     "frontendDist": "../splash"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "splash",
@@ -25,10 +26,10 @@
         "label": "main",
         "title": "lo2cin4bt — Quantitative Backtesting Workbench",
         "url": "about:blank",
-        "width": 1480,
-        "height": 920,
-        "minWidth": 1024,
-        "minHeight": 680,
+        "width": 1440,
+        "height": 880,
+        "minWidth": 1080,
+        "minHeight": 700,
         "center": true,
         "visible": false
       }

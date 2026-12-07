@@ -7,7 +7,7 @@
   <style>
     :root {
       --bg: #0c0b09;
-      --surface: rgba(20, 18, 14, 0.94);
+      --surface: rgba(20, 18, 14, 0.95);
       --gold: #d8b268;
       --gold-bright: #f4d694;
       --gold-dim: rgba(216, 178, 104, 0.28);
@@ -31,19 +31,20 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: 34px 38px 28px;
+      padding: 34px 38px 26px;
       border-radius: 22px;
       background:
-        radial-gradient(circle at 82% 18%, rgba(216, 178, 104, 0.18), transparent 46%),
-        radial-gradient(circle at 18% 88%, rgba(216, 178, 104, 0.11), transparent 52%),
+        radial-gradient(circle at 82% 18%, rgba(216, 178, 104, 0.20), transparent 46%),
+        radial-gradient(circle at 18% 88%, rgba(216, 178, 104, 0.12), transparent 52%),
         var(--surface);
-      border: 1px solid rgba(216, 178, 104, 0.36);
+      border: 1px solid rgba(216, 178, 104, 0.38);
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(244, 214, 148, 0.22);
-      animation: cardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      transition: opacity 180ms ease, transform 180ms ease;
+      cursor: pointer;
     }
-    @keyframes cardIn {
-      from { opacity: 0; transform: scale(0.96) translateY(8px); }
-      to { opacity: 1; transform: scale(1) translateY(0); }
+    .frame.leaving {
+      opacity: 0;
+      transform: scale(1.02);
     }
     .top {
       display: flex;
@@ -59,7 +60,7 @@
       background-size: 200% auto;
       -webkit-background-clip: text;
       color: transparent;
-      animation: shimmer 2.4s linear infinite;
+      animation: shimmer 2.2s linear infinite;
     }
     @keyframes shimmer {
       0% { background-position: 0% center; }
@@ -76,11 +77,11 @@
     }
     .stage {
       position: relative;
-      height: 116px;
+      height: 118px;
       margin: 10px 0 6px;
       border-radius: 14px;
-      background: rgba(8, 7, 5, 0.62);
-      border: 1px solid rgba(216, 178, 104, 0.14);
+      background: rgba(8, 7, 5, 0.65);
+      border: 1px solid rgba(216, 178, 104, 0.16);
       overflow: hidden;
     }
     .grid-line {
@@ -89,46 +90,52 @@
     }
     .curve-glow {
       fill: none;
-      stroke: rgba(244, 214, 148, 0.35);
-      stroke-width: 6;
+      stroke: rgba(244, 214, 148, 0.42);
+      stroke-width: 6.5;
       stroke-linecap: round;
       stroke-linejoin: round;
       filter: blur(4px);
       stroke-dasharray: 560;
       stroke-dashoffset: 560;
-      animation: drawCurve 1.25s cubic-bezier(0.25, 0.9, 0.3, 1) 120ms forwards;
     }
     .curve {
       fill: none;
       stroke: url(#goldStroke);
-      stroke-width: 2.6;
+      stroke-width: 2.8;
       stroke-linecap: round;
       stroke-linejoin: round;
       stroke-dasharray: 560;
       stroke-dashoffset: 560;
-      animation: drawCurve 1.25s cubic-bezier(0.25, 0.9, 0.3, 1) 120ms forwards;
     }
     .curve-area {
       fill: url(#goldArea);
       opacity: 0;
-      animation: fadeArea 700ms ease 520ms forwards;
     }
     .pulse-dot {
       fill: var(--gold-bright);
       opacity: 0;
-      animation: dotIn 350ms ease 1.15s forwards, dotPulse 1.6s ease-in-out 1.4s infinite;
+    }
+    .playing .curve-glow,
+    .playing .curve {
+      animation: drawCurve 920ms cubic-bezier(0.22, 0.9, 0.3, 1) forwards;
+    }
+    .playing .curve-area {
+      animation: fadeArea 520ms ease 360ms forwards;
+    }
+    .playing .pulse-dot {
+      animation: dotIn 220ms ease 860ms forwards, dotPulse 1.4s ease-in-out 1050ms infinite;
     }
     @keyframes drawCurve { to { stroke-dashoffset: 0; } }
     @keyframes fadeArea { to { opacity: 1; } }
     @keyframes dotIn { to { opacity: 1; } }
     @keyframes dotPulse {
-      0%, 100% { r: 4; opacity: 1; }
-      50% { r: 6.5; opacity: 0.65; }
+      0%, 100% { r: 4.2; opacity: 1; }
+      50% { r: 7; opacity: 0.65; }
     }
     .bottom {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
     .status-row {
       display: flex;
@@ -140,6 +147,10 @@
     .status-text {
       color: var(--text);
       letter-spacing: 0.3px;
+    }
+    .hint {
+      font-size: 11px;
+      color: rgba(216, 178, 104, 0.72);
     }
     .bar {
       width: 100%;
@@ -153,7 +164,7 @@
       height: 100%;
       border-radius: 999px;
       background: linear-gradient(90deg, transparent, var(--gold), var(--gold-bright));
-      animation: sweep 1.3s ease-in-out infinite;
+      animation: sweep 1.15s ease-in-out infinite;
     }
     @keyframes sweep {
       0% { transform: translateX(-110%); }
@@ -162,14 +173,14 @@
   </style>
 </head>
 <body>
-  <main class="frame" data-tauri-drag-region>
+  <main class="frame" id="splashFrame" title="點擊即可跳過動畫">
     <div class="top" data-tauri-drag-region>
       <div class="brand">lo2cin4bt</div>
       <div class="badge">v2.4 DESKTOP</div>
     </div>
 
     <div class="stage" aria-hidden="true">
-      <svg viewBox="0 0 444 116" width="100%" height="100%" preserveAspectRatio="none">
+      <svg viewBox="0 0 444 118" width="100%" height="100%" preserveAspectRatio="none">
         <defs>
           <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#9e7a3b" />
@@ -177,27 +188,51 @@
             <stop offset="100%" stop-color="#f8e1a6" />
           </linearGradient>
           <linearGradient id="goldArea" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="rgba(216,178,104,0.28)" />
+            <stop offset="0%" stop-color="rgba(216,178,104,0.30)" />
             <stop offset="100%" stop-color="rgba(216,178,104,0.0)" />
           </linearGradient>
         </defs>
         <line class="grid-line" x1="0" y1="29" x2="444" y2="29" />
-        <line class="grid-line" x1="0" y1="58" x2="444" y2="58" />
-        <line class="grid-line" x1="0" y1="87" x2="444" y2="87" />
-        <path class="curve-area" d="M16 96 L64 88 L108 92 L152 72 L198 76 L246 54 L292 60 L342 34 L388 40 L426 18 L426 116 L16 116 Z" />
-        <path class="curve-glow" d="M16 96 L64 88 L108 92 L152 72 L198 76 L246 54 L292 60 L342 34 L388 40 L426 18" />
-        <path class="curve" d="M16 96 L64 88 L108 92 L152 72 L198 76 L246 54 L292 60 L342 34 L388 40 L426 18" />
-        <circle class="pulse-dot" cx="426" cy="18" r="4" />
+        <line class="grid-line" x1="0" y1="59" x2="444" y2="59" />
+        <line class="grid-line" x1="0" y1="89" x2="444" y2="89" />
+        <path class="curve-area" d="M16 98 L64 90 L108 94 L152 74 L198 78 L246 56 L292 62 L342 35 L388 41 L426 18 L426 118 L16 118 Z" />
+        <path class="curve-glow" d="M16 98 L64 90 L108 94 L152 74 L198 78 L246 56 L292 62 L342 35 L388 41 L426 18" />
+        <path class="curve" d="M16 98 L64 90 L108 94 L152 74 L198 78 L246 56 L292 62 L342 35 L388 41 L426 18" />
+        <circle class="pulse-dot" cx="426" cy="18" r="4.2" />
       </svg>
     </div>
 
     <div class="bottom">
       <div class="status-row">
         <span class="status-text" id="status">正在啟動本機量化回測核心…</span>
-        <span>Rust Core · Local Only</span>
+        <span class="hint">點擊略過 · Rust Core</span>
       </div>
       <div class="bar"><div class="bar-fill"></div></div>
     </div>
   </main>
+
+  <script>
+    const frame = document.getElementById('splashFrame');
+    const invoke = window.__TAURI__?.core?.invoke;
+
+    window.__lo2cin4btFadeOut = () => {
+      frame?.classList.add('leaving');
+    };
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        frame?.classList.add('playing');
+        if (typeof invoke === 'function') {
+          invoke('splash_painted').catch(() => {});
+        }
+      });
+    });
+
+    frame?.addEventListener('click', () => {
+      if (typeof invoke === 'function') {
+        invoke('skip_splash').catch(() => {});
+      }
+    });
+  </script>
 </body>
 </html>
