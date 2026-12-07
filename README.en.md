@@ -202,6 +202,14 @@ Select this example under Built-in in Run Center.
 
 ![lo2cin4bt run center](assets/readme/en/02-run-center-first-run.png)
 
+### 📈 Backtest Detail And Benchmark Comparison
+
+![lo2cin4bt backtest detail and benchmark comparison](assets/readme/en/04-backtest-detail.png)
+
+### 🧺 Strategy Allocation
+
+![lo2cin4bt strategy allocation](assets/readme/en/06-compositions.png)
+
 Full English walkthrough: <https://youtu.be/03CduKFc4sg?si=GE7Y2EFKnsiF3HFV>
 
 ## 🧩 Supported Strategies and Research Workflows

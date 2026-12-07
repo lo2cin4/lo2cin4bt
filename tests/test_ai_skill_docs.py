@@ -603,12 +603,14 @@ def test_readme_default_chinese_entry_and_english_article_are_marketing_pages() 
         REPO_ROOT / "assets" / "readme" / "zh-Hant" / "03-metrics-overview.png",
         REPO_ROOT / "assets" / "readme" / "zh-Hant" / "04-backtest-detail.png",
         REPO_ROOT / "assets" / "readme" / "zh-Hant" / "05-trades-or-rebalances.png",
+        REPO_ROOT / "assets" / "readme" / "zh-Hant" / "06-compositions.png",
         REPO_ROOT / "assets" / "readme" / "zh-Hant" / "07-wfa-dashboard.png",
         REPO_ROOT / "assets" / "readme" / "en" / "01-overview.png",
         REPO_ROOT / "assets" / "readme" / "en" / "02-run-center-first-run.png",
         REPO_ROOT / "assets" / "readme" / "en" / "03-metrics-overview.png",
         REPO_ROOT / "assets" / "readme" / "en" / "04-backtest-detail.png",
         REPO_ROOT / "assets" / "readme" / "en" / "05-trades-or-rebalances.png",
+        REPO_ROOT / "assets" / "readme" / "en" / "06-compositions.png",
         REPO_ROOT / "assets" / "readme" / "en" / "07-wfa-dashboard.png",
         REPO_ROOT / "assets" / "readme" / "logos" / "yfinance.svg",
         REPO_ROOT / "assets" / "readme" / "logos" / "binance.svg",
@@ -967,8 +969,12 @@ def test_readme_scroll_gif_visual_assets_are_public_and_valid() -> None:
     expected_platform_assets = {
         "assets/readme/zh-Hant/01-overview.png",
         "assets/readme/zh-Hant/02-run-center-first-run.png",
+        "assets/readme/zh-Hant/04-backtest-detail.png",
+        "assets/readme/zh-Hant/06-compositions.png",
         "assets/readme/en/01-overview.png",
         "assets/readme/en/02-run-center-first-run.png",
+        "assets/readme/en/04-backtest-detail.png",
+        "assets/readme/en/06-compositions.png",
     }
     for relative_path in expected_platform_assets:
         assert relative_path in readme_text
@@ -994,6 +1000,7 @@ def test_readme_static_visual_assets_are_media_only_and_within_contract() -> Non
         "03-metrics-overview.png",
         "04-backtest-detail.png",
         "05-trades-or-rebalances.png",
+        "06-compositions.png",
         "07-wfa-dashboard.png",
     }
     allowed_suffixes = {".png", ".jpg", ".jpeg", ".webp", ".gif"}

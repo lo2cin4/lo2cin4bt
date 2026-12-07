@@ -14,69 +14,55 @@ Release date: 2026-12-06.
 
 ### 繁體中文
 
-2.3.0 加入模擬帳戶回測、股息再投資選項、已保存策略資金配置研究模式與獨立基準帳戶比較，並改善執行中心、參數矩陣、前向分析及總覽頁的結果檢視與載入體驗。
+2.3.0 帶來模擬帳戶回測、獨立買入持有基準比較、已保存策略資金組合與股息再投資選項，並全面改善執行中心與總覽頁的載入與檢視體驗。
 
-已實作已保存策略的資金配置研究模式。再平衡總成本由使用者輸入手續費及估計滑點；來源成本已包含在淨值內，不會再次扣除，系統不自動推算滑點或換匯。
+#### 主要新功能
 
-#### 回測與策略設定
+- **模擬帳戶回測（現金與永續合約）**：可沿既有策略積木與設定執行模擬帳戶回測；永續合約範例改用 USDT 結算的 BTCUSDT，計入模擬手續費與資金費。
+- **獨立買入持有基準帳戶**：可在設定中為現金、永續合約或多資產策略啟用獨立基準帳戶，計入模擬成本；既有結果可直接重用已保存資料補建基準，無須重跑主策略。
+- **已保存策略資金組合（研究模式）**：可將多份已保存策略按權重組合並進行再平衡研究。再平衡總成本（手續費與估計滑點）由使用者自行輸入；各來源策略既有成本已反映於淨值內，不會重複扣除。
+- **現金帳戶股息與公司事件**：可依來源提供的資料處理公司事件，並選擇將股息保留為現金或模擬再投資。
 
-- 可沿既有策略積木及 CONFIG 設定執行模擬帳戶回測。永續合約範例使用 BTCUSDT，以 USDT 結算，計入模擬交易成本及資金費。
-- 股票／現貨現金帳戶可按來源提供的資料處理公司事件；股息可保留為現金，或選擇模擬再投資。來源沒有股息資料時不補造股息。股息稅未建模，再投資也不等同券商的股息再投資服務或真實到帳日期。
-- 保留普通回測、參數矩陣及前向分析（WFA）入口。跨市場策略按來源資料的日期、可用時間及有效期限判斷能否使用訊號，避免提前使用尚未可用的資料；範例中的可用時間假設不代表已還原歷史當時的資料狀態。
+#### 介面與結果檢視改善
 
-- 搜尋式 WFA 在每個樣本內窗口選參數，再於配對樣本外窗口測試所選參數；固定規則使用滾動驗證，不做搜尋。歷史執行不代表所有現行設定及參數範圍已完成最新驗收。
+- **執行中心操作升級**：新增全選、反選與清除按鈕，並直接內建 11 份回測與 11 份前向分析（WFA）示範設定。
+- **總覽與參數矩陣直達詳情**：總覽頁結果清單載入更快並準確顯示候選組數；可由總覽或參數矩陣直接開啟指定候選的回測結果，並以已平倉週期勝率篩選候選（零值與缺值分開顯示）。
+- **逐筆紀錄與完整圖表**：回測頁可同時檢視訂單、模擬成交、完整交易週期、現金、持倉、成本、資金曲線、回撤與月度表。
+- **大型永續研究先存摘要**：永續合約參數矩陣與 WFA 訓練可先保存摘要（Summary），需要時再依同一來源補看所選候選的詳細紀錄；現金帳戶 WFA 保留完整紀錄。
+- **重播取消與跨市場時序保護**：跨市場策略依日期、可用時間與有效期限判斷訊號，避免提前使用未公開資料；候選重播若取消失敗，介面會明確報錯並容許重試。
 
-#### 結果與圖表
+#### 升級與使用須知
 
-- 可在 CONFIG 啟用獨立的買入持有基準帳戶，支援現金、永續合約及多資產的已支援配置。已有結果可重用保存資料補建基準，無須重跑主策略。系統按商品、期間與設定檢查所需報價、成本及公司事件紀錄；資料不足會明示或停止，不會自動下載補齊。基準績效包含設定中的模擬成本，模擬下單會等到所需歷史報價可用後才執行；市場價格參考另外顯示。
-
-- 執行中心提供全選、反選與清除操作，並直接提供 11 份內建回測與 11 份 WFA 示範；總覽頁的回測結果清單會快速載入並準確顯示每份結果的候選組數。
-- 回測頁可查看訂單、實際模擬成交、完整交易週期、現金、持倉及成本，並檢視資金曲線、回撤、月度圖和逐筆紀錄。
-- 可從總覽、參數矩陣開啟所選候選的回測結果；已平倉週期勝率可用於篩選候選，零值與缺值分開顯示。沒有符合計算條件的數據時，相關指標標示未提供。
-- 已支援的永續合約路線中，參數矩陣及 WFA 訓練結果可先保存摘要（Summary），需要詳細紀錄時再使用同一來源補看所選候選；現金帳戶 WFA 保存完整紀錄。已保存矩陣結果的讀取會持續核對來源與新鮮度。
-
-- 選取候選的重播取消請求若失敗，介面會顯示錯誤並容許重試；取消成功後以後端狀態更新畫面。取消採協作檢查，不能保證立即中斷正在進行的單次操作。
-
-#### 使用限制
-
-- 舊本機 BTCUSD 設定及 WFA 副本不會自動切換市場或重算結果；研究 BTCUSDT 永續合約時，請選用新範例重新回測。
-
-- 內建 11 份普通回測設定及 11 份 WFA 設定，請透過所選資料來源執行；新市場與完整參數網格仍須自行檢查。
-- 資料供應商、日期、周期及成本資料仍限制可執行的研究。缺少必要資料或成本時會顯示缺值或停止執行，不補造結果。
-- 市場價格參考不等同可交易的買入持有比較；本次回測未啟用該比較時會明示。訂單、成交、成本及資金費均屬回測模擬，不代表券商報價或實盤成交，也不保證盈利。
+- **舊 BTCUSD 設定遷移**：既有本機 BTCUSD 設定與 WFA 副本不會自動切換市場或重算；研究 BTCUSDT 永續合約請選用新範例重新回測。
+- **資料與缺值原則**：缺少必要報價、成本或股息資料時，系統會明示缺值或停止執行，不會自動下載補齊或補造數據。市場價格參考會另外顯示，不等同可交易的買入持有比較。
+- **模擬邊界說明**：股息稅未建模，模擬再投資不等同券商股息再投資服務或實際到帳日；策略資金組合不自動推算滑點或換匯；跨市場範例的可用時間假設不代表已還原歷史當下資料狀態。
+- **研究用途聲明**：內建 11 份回測與 11 份 WFA 示範須透過所選資料來源執行，新市場與參數網格請自行驗證（搜尋式 WFA 於樣本內選參、樣本外測試；固定規則採滾動驗證）。重播取消採協作檢查，不保證立即中斷進行中的單次操作。所有訂單、成交、成本與資金費均屬本機模擬研究，不代表券商報價或實盤成交，亦不保證盈利。
 
 ### English
 
-2.3.0 adds simulated-account backtests, optional dividend reinvestment, saved-strategy composition research mode, and independent buy-and-hold benchmark accounts, while improving Run Center, Parameter Matrix, WFA, and Overview result loading and inspection.
+2.3.0 introduces simulated-account backtests, independent buy-and-hold benchmark accounts, saved-strategy capital allocation research mode, and optional dividend reinvestment, alongside faster result loading and clearer inspection across Run Center and Overview.
 
-Saved-strategy composition is implemented as a research mode. Users enter total rebalancing fees and estimated slippage; source NAV already includes source costs. Slippage and currency conversion are not inferred automatically.
+#### Highlights
 
-#### Backtests and strategy settings
+- **Simulated-account backtests (cash and perpetuals)**: Run simulated-account backtests through existing strategy blocks and settings. Perpetual-contract examples now use USDT-settled BTCUSDT with simulated trading costs and funding fees.
+- **Independent buy-and-hold benchmark accounts**: Enable an independent benchmark account for supported cash, perpetual, and multi-asset configurations, including configured simulated costs. Existing results can reuse saved data to add a benchmark without rerunning the primary strategy.
+- **Saved-strategy capital allocation (research mode)**: Combine saved strategies by weight with rebalancing analysis. Users enter total rebalancing fees and estimated slippage; source strategy costs are already reflected in each source NAV and are not deducted twice.
+- **Cash-account dividends and corporate events**: Handle corporate events when the data source provides them, and choose whether dividends stay in cash or are simulated as reinvested.
 
-- Run simulated-account backtests through the existing strategy blocks and CONFIG settings. Perpetual-contract examples use BTCUSDT, settle in USDT, and include simulated trading costs and funding fees.
-- Stock/spot cash accounts handle corporate events when the source provides the corresponding data. Keep dividends as cash or choose simulated reinvestment. Missing dividend data is not invented. Dividend tax is not modeled; reinvestment does not reproduce a broker's dividend reinvestment service or actual payment dates.
-- Ordinary backtests, Parameter Matrix and walk-forward analysis (WFA) remain available. Cross-market strategies use source dates, availability times and age limits to decide whether a signal can be used, avoiding data that was not yet available. Availability assumptions in examples do not establish historical point-in-time correctness.
+#### Interface and Result Inspection
 
-- Search-based WFA selects parameters in each in-sample window and tests the selection in its paired out-of-sample window. Fixed rules use rolling validation without a search. Historical runs do not establish current acceptance of all configurations and parameter ranges.
+- **Run Center controls and built-in examples**: Added select-all, invert-selection, and clear controls, with 11 included backtest and 11 walk-forward analysis (WFA) examples ready to select directly.
+- **Faster Overview and direct drill-down**: The Overview result selector loads faster and displays accurate candidate counts. Open any selected candidate directly from Overview or Parameter Matrix, and filter by closed-cycle win rate with zero values distinguished from missing values.
+- **Detailed records and charts**: Inspect orders, simulated fills, complete trade cycles, cash, positions, and costs alongside equity, drawdown, and monthly charts.
+- **Summary-first storage for large perpetual studies**: Perpetual Parameter Matrix and WFA training runs can store a Summary first and inspect detailed records for a selected candidate from the same source when needed. Cash-account WFA retains full records.
+- **Replay cancellation and cross-market timing guards**: Cross-market strategies check dates, availability times, and age limits so unavailable signals are not used early. If a selected-candidate replay cancellation fails, the interface reports the error and allows retrying.
 
-#### Results and charts
+#### Migration and Limitations
 
-- Enable an independent buy-and-hold benchmark account through CONFIG for supported cash, perpetual-contract and multi-asset configurations. Existing results can reuse saved data to add a benchmark without rerunning the primary strategy. The system checks the quotes, costs and corporate-action records required for the instruments, period and settings. Insufficient data is reported or stops execution; missing data is not downloaded automatically. Benchmark performance includes the configured simulated costs, and simulated orders wait until the required historical quotes are available. Market-price references are shown separately.
-
-- Run Center provides select-all, invert-selection, and clear controls and makes the 11 included backtest and 11 WFA examples directly available; the Overview result selector loads quickly and shows the accurate candidate count for every result.
-- View orders, actual simulated fills, complete trade cycles, cash, positions and costs on the backtest page, alongside equity, drawdown, monthly charts and individual records.
-- Open the selected candidate's backtest from Overview or Parameter Matrix. Filter candidates by closed-cycle win rate, with zero values distinguished from missing values. Metrics are marked unavailable when their calculation requirements are not met.
-- For supported perpetual-contract studies, Parameter Matrix and WFA training results can retain a Summary first; use the same source to inspect a selected candidate's detailed records when needed. Cash-account WFA retains full records. Saved matrix reads continue to check source integrity and freshness.
-
-- If a selected-candidate replay cancellation request fails, the interface shows the error and permits a retry; after success it refreshes the backend state. Cancellation is cooperative and cannot guarantee interruption of an operation already in progress.
-
-#### Limitations
-
-- Existing local BTCUSD settings and WFA copies do not switch markets or recalculate results automatically; select the new examples and run a new backtest to study BTCUSDT perpetual contracts.
-
-- Run the 11 included backtest and 11 WFA configurations through your selected data source; new markets and complete parameter grids still need your own checks.
-- Providers, dates, timeframes and cost data still limit which studies can run. Missing required data or costs produce missing values or stop execution; results are not fabricated.
-- A market-price reference is not a tradable buy-and-hold comparison. A backtest states when that comparison was not enabled. Orders, fills, costs and funding fees are backtest simulations; they do not represent broker quotes or live executions and do not guarantee profits.
+- **Migrating legacy BTCUSD configs**: Existing local BTCUSD configs and WFA copies do not switch markets or recalculate automatically; select the new BTCUSDT examples and run a fresh backtest.
+- **Missing data and benchmark clarity**: When required quotes, costs, or dividend records are missing, the system reports missing values or stops execution without auto-downloading or fabricating data. Market-price references are displayed separately and are not tradable buy-and-hold comparisons.
+- **Simulation boundaries**: Dividend tax is not modeled, and simulated reinvestment does not reproduce a broker DRIP or actual payment dates. Capital allocation does not infer slippage or currency conversion automatically. Availability assumptions in cross-market examples do not establish historical point-in-time correctness.
+- **Local research notice**: Run the 11 included backtest and 11 WFA examples through your chosen data source, and verify new markets and full parameter grids yourself (search-based WFA selects in-sample and tests out-of-sample; fixed rules use rolling validation). Replay cancellation is cooperative and cannot guarantee immediate interruption of an in-flight operation. All orders, fills, costs, and funding fees are local simulations, do not represent broker quotes or live execution, and do not guarantee profits.
 
 ## 2.2.1 - Adjusted Price Data Validation Fix
 
