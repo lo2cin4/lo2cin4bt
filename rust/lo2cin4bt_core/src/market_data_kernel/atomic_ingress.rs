@@ -125,9 +125,15 @@ pub(super) fn validate_atomic_ingress_descriptor(
     let execution = role == AtomicIngressArtifactRole::Execution;
     let root = Path::new(&artifact.artifact_root);
     let relative = Path::new(&artifact.artifact_relative_path);
+    let raw_relative = artifact.artifact_relative_path.as_str();
+    let has_windows_root_or_drive = raw_relative.starts_with('\\')
+        || (raw_relative.len() >= 2
+            && raw_relative.as_bytes()[0].is_ascii_alphabetic()
+            && raw_relative.as_bytes()[1] == b':');
     if !root.is_absolute()
         || relative.as_os_str().is_empty()
         || relative.is_absolute()
+        || has_windows_root_or_drive
         || relative.components().any(|component| {
             matches!(
                 component,

@@ -72,7 +72,10 @@ fn descriptor(root: &str, relative_path: &str, token: &str) -> Value {
 }
 
 fn atomic_request_value() -> Value {
+    #[cfg(windows)]
     let root = "C:/cash-evidence-fixture";
+    #[cfg(not(windows))]
+    let root = "/cash-evidence-fixture";
     json!({
         "schema_version": "market_data_loader_v3_atomic_ingress_seal_request.v1",
         "execution_artifact": descriptor(root, "execution_rows.parquet", "loader-cap-execution"),

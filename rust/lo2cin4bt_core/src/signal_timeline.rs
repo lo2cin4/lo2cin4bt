@@ -528,11 +528,16 @@ impl Drop for StreamingArtifactWriter {
     fn drop(&mut self) {
         if !self.published {
             drop(self.table_writers.take());
-            match recover_failed_artifact_stage(&self.stage_root,std::path::Path::new("C:/Company")) {
-                Ok(Some(_))=>{},
-                Ok(None)=>{let _=fs::remove_dir_all(&self.stage_root);},
+            match recover_failed_artifact_stage_if_root_exists(
+                &self.stage_root,
+                std::path::Path::new("C:/Company"),
+            ) {
+                Ok(Some(_)) => {},
+                Ok(None) => {
+                    let _ = fs::remove_dir_all(&self.stage_root);
+                },
                 // Keep the original stage if recovery cannot be proved safe.
-                Err(_)=>{},
+                Err(_) => {},
             }
         }
         let _ = &self.output_dir;
@@ -551,6 +556,20 @@ fn serialized_row_bytes(row:&BTreeMap<String,Value>,limit:usize)->Result<usize,c
     let mut counter=Counter {bytes:0,limit};
     serde_json::to_writer(&mut counter,row).map_err(|error|crate::result_validator::ResultValidationError(error.to_string()))?;
     Ok(counter.bytes)
+}
+
+// Returns Ok(None) when the optional recovery root does not exist on this host
+// (for example on Linux, macOS, or external Windows installations) or when the
+// stage path is outside that root. Non-NotFound errors remain fail-closed.
+fn recover_failed_artifact_stage_if_root_exists(
+    stage: &std::path::Path,
+    company: &std::path::Path,
+) -> Result<Option<PathBuf>, String> {
+    match company.canonicalize() {
+        Ok(_) => recover_failed_artifact_stage(stage, company),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 // None means a verified path outside Company. Any inability to verify a path
@@ -1994,6 +2013,10 @@ mod tests {
         assert!(recover_failed_artifact_stage(directory.path(),directory.path()).is_err());
         assert!(recover_failed_artifact_stage(&first,directory.path()).is_err());
         assert!(recover_failed_artifact_stage(&second,directory.path().join("missing").as_path()).is_err());
+        assert_eq!(
+            recover_failed_artifact_stage_if_root_exists(&second, directory.path().join("missing").as_path()).unwrap(),
+            None
+        );
         assert!(second.exists());
     }
 
@@ -2962,7 +2985,7 @@ fn create_external_financial_scratch()->Result<tempfile::TempDir,SignalTimelineE
 
 fn cleanup_financial_spool(path:&std::path::Path)->Result<(),SignalTimelineError> {
     if !path.exists() {return Ok(());}
-    match recover_failed_artifact_stage(path,std::path::Path::new("C:/Company")) {
+    match recover_failed_artifact_stage_if_root_exists(path,std::path::Path::new("C:/Company")) {
         Ok(Some(_))=>Ok(()),
         Ok(None)=>fs::remove_dir_all(path).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string())),
         Err(error)=>Err(SignalTimelineError::ArtifactExport(error)),

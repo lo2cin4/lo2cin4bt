@@ -1954,8 +1954,11 @@ mod tests {
         // Relative path rejected
         assert!(ingress_output_path(&serde_json::json!({"output_path": "rel/out.parquet"})).is_err());
         // ParentDir traversal rejected
-        let traversal = format!("{}\\..\\escape.parquet", nested.display());
-        assert!(ingress_output_path(&serde_json::json!({"output_path": traversal})).is_err());
+        let traversal = nested.join("..").join("escape.parquet");
+        assert!(
+            ingress_output_path(&serde_json::json!({"output_path": traversal.to_string_lossy()}))
+                .is_err()
+        );
         // Escape outside declared output_root rejected
         let other = tempfile::tempdir().unwrap();
         assert!(ingress_output_path(&serde_json::json!({

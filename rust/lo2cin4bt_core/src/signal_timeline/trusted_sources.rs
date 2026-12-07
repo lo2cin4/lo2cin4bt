@@ -25,11 +25,18 @@ pub(crate) struct OwnedTrustedSources {
 }
 impl Drop for OwnedTrustedSources {
     fn drop(&mut self) {
-        if let Some(root)=&self.temporary_root {
+        if let Some(root) = &self.temporary_root {
             // Only the exclusively created non-Company temporary holding area
             // belongs to this owner. Company recovery entries remain durable.
-            if let (Ok(path),Ok(company))=(root.canonicalize(),PathBuf::from("C:/Company").canonicalize()) {
-                if !path.starts_with(company) {let _=fs::remove_dir_all(path);}
+            if let Ok(path) = root.canonicalize() {
+                let inside_company = match PathBuf::from("C:/Company").canonicalize() {
+                    Ok(company) => path.starts_with(company),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(_) => true,
+                };
+                if !inside_company {
+                    let _ = fs::remove_dir_all(path);
+                }
             }
         }
     }
@@ -55,8 +62,11 @@ impl TrustedSignalTimeline {
                 return Err(SignalTimelineError::ArtifactExport("trusted sources have different owners".into()));
             }
         }
-        let recovered=recover_failed_artifact_stage(&directory,std::path::Path::new("C:/Company"))
-            .map_err(SignalTimelineError::ArtifactExport)?;
+        let recovered = recover_failed_artifact_stage_if_root_exists(
+            &directory,
+            std::path::Path::new("C:/Company"),
+        )
+        .map_err(SignalTimelineError::ArtifactExport)?;
         let (target,temporary_root)=if let Some(target)=recovered {(target,None)} else {
             let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?.as_nanos();
