@@ -40,3 +40,8 @@ approx = "0.5"
 # https://doc.rust-lang.org/cargo/reference/profiles.html#overrides
 [profile.dev.package."*"]
 debug = 1
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
