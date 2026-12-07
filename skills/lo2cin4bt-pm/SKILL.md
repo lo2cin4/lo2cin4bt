@@ -109,7 +109,7 @@ When setup or first-run work is requested:
 
 1. Run or request `uv run --locked --exact python scripts/doctor.py` before
    guessing.
-2. Require uv 0.11.32 and run `uv sync --locked`; use `--group dev` or
+2. Require uv 0.13.6 and run `uv sync --locked`; use `--group dev` or
    `--group brokers` only for those declared profiles.
 3. If Python is missing or too old, let uv install/select the Python 3.12
    version declared by `.python-version`; do not introduce another route.

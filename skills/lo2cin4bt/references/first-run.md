@@ -6,7 +6,7 @@ Use this when the user is new, has only Codex or an AI coding assistant, and wan
 
 - Windows 10/11, macOS, or Linux.
 - Python 3.12 or newer.
-- uv 0.11.32.
+- uv 0.13.6.
 - Node.js 24 LTS recommended. Minimum supported frontend runtime is Node.js
   20.19.0 or 22.12.0.
 - Rust 1.96.0 through rustup for the Rust backtester/metricstracker core.

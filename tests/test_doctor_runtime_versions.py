@@ -93,7 +93,7 @@ def _run_dependency_route_doctor(
     (tmp_path / ".python-version").write_text("3.12\n", encoding="utf-8")
     (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.uv]\nrequired-version = "==0.11.32"\n',
+        '[tool.uv]\nrequired-version = "==0.13.6"\n',
         encoding="utf-8",
     )
 
@@ -144,7 +144,7 @@ def test_doctor_rejects_missing_uv(
     )
 
     assert exit_code == 1
-    assert "[FAIL] uv 0.11.32 is required" in output
+    assert "[FAIL] uv 0.13.6 is required" in output
 
 
 def test_doctor_rejects_unapproved_uv_version(
@@ -161,7 +161,7 @@ def test_doctor_rejects_unapproved_uv_version(
     )
 
     assert exit_code == 1
-    assert "[FAIL] uv 0.11.32 is required; found uv 0.10.5" in output
+    assert "[FAIL] uv 0.13.6 is required; found uv 0.10.5" in output
 
 
 def test_doctor_rejects_stale_uv_lock(
@@ -173,7 +173,7 @@ def test_doctor_rejects_stale_uv_lock(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         capsys=capsys,
-        uv_version="uv 0.11.32",
+        uv_version="uv 0.13.6",
         lock_returncode=1,
     )
 
@@ -190,10 +190,10 @@ def test_doctor_accepts_exact_uv_and_current_lock(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         capsys=capsys,
-        uv_version="uv 0.11.32",
+        uv_version="uv 0.13.6",
         lock_returncode=0,
     )
 
     assert exit_code == 0
-    assert "[OK] uv available: uv 0.11.32" in output
+    assert "[OK] uv available: uv 0.13.6" in output
     assert "[OK] uv.lock is current" in output

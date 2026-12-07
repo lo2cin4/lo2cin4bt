@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 from app.runtime_environment import REQUIRED_RUNTIME_MODULES
 
 
-REQUIRED_UV_VERSION = (0, 11, 32)
+REQUIRED_UV_VERSION = (0, 13, 6)
 REQUIRED_RUST_VERSION = (1, 96, 0)
 MIN_NODE_20_VERSION = (20, 19, 0)
 MIN_NODE_22_VERSION = (22, 12, 0)

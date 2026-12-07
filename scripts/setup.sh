@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
-REQUIRED_UV_VERSION="0.11.32"
+REQUIRED_UV_VERSION="0.13.6"
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "uv $REQUIRED_UV_VERSION is required. Install it from https://docs.astral.sh/uv/ and rerun setup." >&2

@@ -18,7 +18,7 @@ $RustTargetDir = $launcherSettings.RustTargetDir
 if ($WaitSeconds -le 0) {
     $WaitSeconds = $launcherSettings.WaitSeconds
 }
-$RequiredUvVersion = "0.11.32"
+$RequiredUvVersion = "0.13.6"
 $UvRunContract = "uv run --locked --exact"
 $LogDir = Join-Path $RepoRoot "logs"
 $LauncherLog = Join-Path $LogDir "launcher.log"

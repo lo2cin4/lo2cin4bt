@@ -72,7 +72,7 @@ brokers = [
 [tool.uv]
 package = false
 default-groups = []
-required-version = "==0.11.32"
+required-version = "==0.13.6"
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*.py" = ["E402"]

@@ -9,7 +9,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_VERSION = "2.3.0"
 LICENSE_ID = "CC-BY-NC-4.0"
-UV_VERSION = "0.11.32"
+UV_VERSION = "0.13.6"
 RETIRED_REQUIREMENTS_FILES = (
     "requirements.txt",
     "requirements.lock",

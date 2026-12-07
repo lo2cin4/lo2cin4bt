@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$RequiredUvVersion = "0.11.32"
+$RequiredUvVersion = "0.13.6"
 
 Set-Location $RepoRoot
 

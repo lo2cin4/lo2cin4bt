@@ -3,7 +3,7 @@
 lo2cin4bt is designed to run locally without Docker. New users need:
 
 - Python 3.12 or newer
-- uv 0.11.32
+- uv 0.13.6
 - Node.js 24 LTS recommended. Minimum supported frontend runtime is Node.js
   20.19.0 or 22.12.0 because Vite 6 requires those patch levels.
 - Rust 1.96.0 through rustup for the Rust backtester/metricstracker core
@@ -220,6 +220,6 @@ npm ci
 npm run build
 ```
 
-If Python dependencies fail to install, verify that uv is exactly 0.11.32,
+If Python dependencies fail to install, verify that uv is exactly 0.13.6,
 `.python-version` selects Python 3.12, and `uv lock --check` succeeds. For
 current troubleshooting, use `skills/lo2cin4bt/references/troubleshooting.md`.
