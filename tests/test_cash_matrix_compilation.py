@@ -179,7 +179,7 @@ def _checkpoint_test_setup(tmp_path, monkeypatch, *, long_artifact=False):
             folder = tmp_path / "cash-runtime-v230" / cid
             folder.mkdir(parents=True)
             from runtime_contracts.windows_path_io import io_path
-            artifact = folder / (("long-" + "x" * 150 + ".bin") if long_artifact else "native.bin")
+            artifact = folder / (("long-" + "x" * 190 + ".bin") if long_artifact else "native.bin")
             with open(io_path(artifact), "wb") as stream:
                 stream.write(cid.encode())
             digest = hashlib.sha256(cid.encode()).hexdigest()

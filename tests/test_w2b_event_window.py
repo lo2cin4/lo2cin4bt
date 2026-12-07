@@ -10,17 +10,22 @@ from backtester.ExecutionCapabilityPreflight_backtester import (
 )
 
 
+def _load_local_run_config(relative: str) -> dict:
+    source = Path(relative)
+    if not source.is_file():
+        pytest.skip(f"optional local workspace config not present: {source.name}")
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def test_explicit_cash_calendar_rejects_unsupported_fill_before_dataloader():
-    source = Path("workspace/runs/strategy-run-018-balanced-control.json")
-    request = build_engine_request(json.loads(source.read_text(encoding="utf-8")))
+    request = build_engine_request(_load_local_run_config("workspace/runs/strategy-run-018-balanced-control.json"))
     request["simulation"]["fill_model"]["actions"][0]["price"] = "midpoint"
     with pytest.raises(ExecutionCapabilityPreflightError, match="price"):
         preflight_execution_capability(request)
 
 @pytest.mark.parametrize("strategy", ["018", "054"])
 def test_window_config_and_recompiled_request_agree(strategy):
-    source = Path(f"workspace/runs/strategy-run-{strategy}-event-window.json")
-    request = build_engine_request(json.loads(source.read_text(encoding="utf-8")))
+    request = build_engine_request(_load_local_run_config(f"workspace/runs/strategy-run-{strategy}-event-window.json"))
     assert preflight_execution_capability(request).profile_id == "calendar_event_portfolio"
 
 
@@ -37,8 +42,7 @@ def test_window_config_and_recompiled_request_agree(strategy):
      {"weights": {"UNKNOWN": 0}}, "symbols"),
 ])
 def test_unsupported_window_request_rejected_before_download(path, replacement, expected):
-    source = Path("workspace/runs/strategy-run-018-event-window.json")
-    request = build_engine_request(json.loads(source.read_text(encoding="utf-8")))
+    request = build_engine_request(_load_local_run_config("workspace/runs/strategy-run-018-event-window.json"))
     node = request
     for key in path[:-1]:
         node = node[key]
@@ -48,7 +52,7 @@ def test_unsupported_window_request_rejected_before_download(path, replacement, 
 
 @pytest.mark.parametrize("missing", ["event_window", "required_operations"])
 def test_event_window_and_operation_must_both_be_declared(missing):
-    config = json.loads(Path("workspace/runs/strategy-run-018-event-window.json").read_text("utf-8"))
+    config = _load_local_run_config("workspace/runs/strategy-run-018-event-window.json")
     request = build_engine_request(config)
     plan = request["strategy"]["decision_plan"]
     if missing == "event_window":
@@ -97,7 +101,7 @@ def test_native_monthly_selection_freezes_inputs_and_uses_one_wallet(tmp_path, r
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
     from tests.support.public_example_fixtures import daily_quotes, seal_v3_bundle_for_request
 
-    config = json.loads(Path("workspace/runs/strategy-run-018-event-window.json").read_text("utf-8"))
+    config = _load_local_run_config("workspace/runs/strategy-run-018-event-window.json")
     if balanced:
         config["rebalance"]["event_window"]["target"] = {"weights": {"SPY": 0.5, "TLT": 0.5}}
     data = config["data"]
@@ -165,7 +169,7 @@ def test_native_reference_window_checks_source_session_and_published_time(tmp_pa
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
     from tests.support.public_example_fixtures import daily_quotes
 
-    config = json.loads(Path("workspace/runs/strategy-run-054-event-window.json").read_text("utf-8"))
+    config = _load_local_run_config("workspace/runs/strategy-run-054-event-window.json")
     data = config["data"]
     data.update(start_date="2022-10-03", end_date="2024-04-01")
     data["evaluation_window"].update(history_start="2022-10-03", score_start="2023-09-01", score_end="2024-03-28")
@@ -232,7 +236,7 @@ def test_weight_timeline_uses_actual_early_close_and_rejects_quote_gap(tmp_path,
     from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
     from runtime_transport.engine_service_client import EngineServiceError
 
-    config = json.loads(Path("workspace/runs/strategy-run-018-event-window-balanced.json").read_text("utf-8"))
+    config = _load_local_run_config("workspace/runs/strategy-run-018-event-window-balanced.json")
     config.pop("simulation")
     data = config["data"]
     data.pop("evaluation_window")

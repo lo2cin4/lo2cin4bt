@@ -60,7 +60,10 @@ def test_preopen_signal_capability_rejects_wrong_weights_and_batch():
         preflight_execution_capability,
     )
 
-    config = json.loads(Path("workspace/runs/strategy-run-spy-vix-7sigma-mean-exit.json").read_text(encoding="utf8"))
+    config_path = Path("workspace/runs/strategy-run-spy-vix-7sigma-mean-exit.json")
+    if not config_path.is_file():
+        pytest.skip(f"optional local workspace config not present: {config_path.name}")
+    config = json.loads(config_path.read_text(encoding="utf8"))
     request = build_engine_request(config)
     assert preflight_execution_capability(request).workflow_id == "single_backtest"
     bad = deepcopy(request)

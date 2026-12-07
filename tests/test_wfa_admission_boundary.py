@@ -267,7 +267,7 @@ def test_wfa_contract_direct_engine_rejects_before_build(monkeypatch):
 
 def test_wfa_contract_saved_configs_admit_without_market_data():
     from validation_workflow.UnifiedWFAConfig_validation_workflow import validate_unified_wfa_config
-    paths = sorted((ROOT / 'workspace/wfa').glob('wfa-run-*.json'))
+    paths = sorted((ROOT / 'workspace/wfa').glob('wfa-run-*.json')) or sorted(EXAMPLES.glob('wfa-run-*.json'))
     assert paths
     for path in paths:
         loaded = ConfigLoader().load_required(str(path))

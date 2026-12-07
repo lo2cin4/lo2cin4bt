@@ -82,6 +82,7 @@ def test_matrix_executable_scope_rechecks_new_request_and_resets(tmp_path, monke
     def counted(path):
         calls.append(path)
         return original(path)
+    monkeypatch.setattr(service.os, "name", "nt")
     monkeypatch.setattr(Path, "read_bytes", counted)
     with service._matrix_executable_read_scope():
         first = service._matrix_executable_hash(proc, image)
