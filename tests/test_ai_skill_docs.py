@@ -509,7 +509,7 @@ def test_public_repository_boundaries_are_documented() -> None:
         "workspace/runs/**",
         "workspace/wfa/**",
         "workspace/compositions/**",
-        "!plotter/web/public/fonts/shippori-mincho/*.ttf",
+        "!plotter/web/public/fonts/shippori-mincho/*.woff2",
         "!tests/fixtures/**/*.csv",
         "!verification/fixtures/**/*.json",
         "!assets/readme/logos/**/*.svg",

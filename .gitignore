@@ -182,8 +182,7 @@ docs/assets/readme/**
 # network font request at runtime.
 !plotter/web/public/fonts/
 !plotter/web/public/fonts/shippori-mincho/
-!plotter/web/public/fonts/shippori-mincho/*.ttf
-plotter/web/public/fonts/shippori-mincho/*.woff2
+!plotter/web/public/fonts/shippori-mincho/*.woff2
 
 # App run artifacts stay out of source control.
 outputs/app/run_snapshots/**/*.json
