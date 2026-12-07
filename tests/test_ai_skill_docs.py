@@ -956,10 +956,15 @@ def test_readme_scroll_gif_visual_assets_are_public_and_valid() -> None:
     linked_scroll_assets = set(
         re.findall(r"!\[[^\]]*]\((assets/readme/scroll/[^)]+)\)", readme_text)
     )
-    committed_scroll_assets = {
-        path.relative_to(REPO_ROOT).as_posix()
-        for path in (REPO_ROOT / "assets" / "readme" / "scroll").rglob("*.gif")
-    }
+    scroll_root = REPO_ROOT / "assets" / "readme" / "scroll"
+    committed_scroll_assets = (
+        {
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in scroll_root.rglob("*.gif")
+        }
+        if scroll_root.is_dir()
+        else set()
+    )
 
     assert "assets/readme/showcase/" not in readme_text
     assert "assets/readme/full/" not in readme_text

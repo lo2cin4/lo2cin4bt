@@ -398,13 +398,7 @@ def test_private_qqq_vix_2000_start_actual_chain(
     case = build_private_qqq_vix_case(start_label="2000-01-03")
     client = _client(binary)
     monkeypatch.setattr(bridge, "_ENGINE_SERVICE_CLIENT", client)
-    evidence_root = (
-        Path(__file__).resolve().parent
-        / "repo-tracked_evidence"
-        / "v230_private_2000_actual_20260922"
-    )
-    if evidence_root.exists():
-        raise AssertionError(f"refusing to replace existing evidence: {evidence_root}")
+    evidence_root = tmp_path / "v230_private_2000_actual"
     evidence_root.mkdir(parents=True)
     bundle_root, manifest, response = _run_actual_chain(
         case,

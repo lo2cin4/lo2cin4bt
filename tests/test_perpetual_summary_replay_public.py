@@ -16,9 +16,12 @@ def test_actual_native_retention_and_public_replay(tmp_path):
     from dataloader.market_data_bundle import MarketDataBundleV3
     from runtime_contracts.windows_path_io import read_text, read_bytes, io_path
     from runtime_contracts.candidate_detail_locator import load_candidate_detail_index
-    fixture = Path(r'C:\Company\reports\trading\lo2cin4bt\_evidence\latest-included-default-acceptance-20261009\matched-public-n50-inputs')
+    fixture_env = os.getenv('LO2CIN4BT_ACTUAL_SUMMARY_FIXTURE')
+    if not fixture_env:
+        pytest.skip('requires LO2CIN4BT_ACTUAL_SUMMARY_FIXTURE pointing to local sealed input')
+    fixture = Path(fixture_env)
     source = Path(json.loads(read_text(fixture / 'identity.json', encoding='utf-8'))['manifest'])
-    owned_root = Path(r'C:\Company\data\trading\lo2cin4bt\.cache') / ('sr-' + str(time.time_ns()))
+    owned_root = tmp_path / ('sr-' + str(time.time_ns()))
     owned_root.mkdir()
     runtime = AppRuntimeService(owned_root)
     run_id = 'actual_summary_replay'

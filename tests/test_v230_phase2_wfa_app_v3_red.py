@@ -902,9 +902,8 @@ def test_package5_resume_saved_wfa_publication(monkeypatch, workflow):
         lambda *a, **k: pytest.fail("finance recomputation prohibited"),
     )
     app_root = state / "outputs/app"
-    company = Path(r"C:\Company")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S%f")
-    recovery = company / ".trash" / stamp / app_root.relative_to(company)
+    recovery = state / ".recovery" / stamp / "outputs/app"
     Path(io_path(recovery.parent)).mkdir(parents=True, exist_ok=True)
     shutil.move(io_path(app_root), io_path(recovery))
     shutil.copytree(io_path(recovery), io_path(app_root))
