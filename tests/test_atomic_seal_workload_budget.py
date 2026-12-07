@@ -13,7 +13,7 @@ def test_atomic_seal_budget_accounts_for_all_contained_input_rows(tmp_path, monk
     monkeypatch.setattr(bridge, "_run_engine_service_operation", lambda operation, payload, **kwargs: observed.append(kwargs["timeout"]) or {})
     payload = dict(execution_artifact=dict(artifact_root=str(root), artifact_relative_path="execution.parquet"), reference_artifacts=[dict(artifact_root=str(root), artifact_relative_path="reference.parquet")])
     bridge.run_market_data_bundle_v3_atomic_ingress_seal_via_cli(payload, draft_manifest={}, output_root=tmp_path / "output")
-    assert observed == [1050]
+    assert observed == [2100]
 
 
 def test_atomic_seal_does_not_inspect_escaped_artifacts(tmp_path, monkeypatch):

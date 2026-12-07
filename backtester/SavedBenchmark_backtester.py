@@ -437,8 +437,7 @@ def _prepare_saved_cash(registry, run_id, candidate_id, declaration, source_run_
         expected_execute_candidate_ids=[request['strategy']['strategy_id']], primary_execute=False)
 
 
-def _record(path, role, candidate_id=''):
-    from app.runtime.result_package import ResultPackageStore
+def _record(store, path, role, candidate_id=''):
     path = Path(path)
     schema = role
     if path.suffix == '.json':
@@ -446,7 +445,7 @@ def _record(path, role, candidate_id=''):
         if isinstance(value, dict):
             schema = value.get('schema_version') or role
     return dict(path=str(path), artifact_type=role, schema_version=schema, candidate_id=candidate_id,
-                row_count=ResultPackageStore.count_rows(path))
+                row_count=store.count_rows(path))
 
 
 def _execute_and_publish(registry, plan):
@@ -465,13 +464,13 @@ def _execute_and_publish(registry, plan):
         roles = {'cash_valuation_result.v1.json':'cash_valuation_result.v1',
                  'cash_performance.v1.json':'cash_performance.v1',
                  'bound_benchmark_request.json':'engine_request.v2', 'mandatory_validation.json':'mandatory_validation.v1'}
-        records = [_record(path, roles.get(Path(path).name, 'managed_artifact'),
+        records = [_record(registry.result_packages, path, roles.get(Path(path).name, 'managed_artifact'),
             candidate_id if Path(path).name in roles else '') for path in files]
     else:
         candidate_id, entries = publication_artifacts(result, validation, Path(plan['output_root']))
-        records = [_record(path, role, candidate_id) for path, role in entries.items()]
-        records.extend([_record(owner / 'bound_benchmark_request.json', 'engine_request.v2'),
-                        _record(owner / 'mandatory_validation.json', 'mandatory_validation.v1')])
+        records = [_record(registry.result_packages, path, role, candidate_id) for path, role in entries.items()]
+        records.extend([_record(registry.result_packages, owner / 'bound_benchmark_request.json', 'engine_request.v2'),
+                        _record(registry.result_packages, owner / 'mandatory_validation.json', 'mandatory_validation.v1')])
     registry.result_packages.publish(run_id=plan['baseline_run_id'], workflow='single_backtest',
         candidates=[dict(candidate_id=candidate_id)], artifacts=records)
     return dict(run_id=plan['baseline_run_id'], candidate_id=candidate_id, request_hash=result['request_hash'],
@@ -486,10 +485,9 @@ def _check_primary(plan):
 
 def produce_prepared(registry, plan):
     """Serialize one baseline signature; committed reuse never dispatches an engine."""
-    from app.runtime.artifact_coordination import coordinate
     store = registry.result_packages
     app_root = registry.app_paths['root']
-    with coordinate(app_root, plan['baseline_run_id'], 'projection'):
+    with registry.coordinate_benchmark(plan['baseline_run_id']):
         _check_primary(plan)
         link = plan['relation_run_id']
         if store.commit_path(link).exists():
@@ -531,7 +529,7 @@ def produce_prepared(registry, plan):
         with path.open('x', encoding='utf-8') as stream:
             json.dump(relation, stream, indent=2)
         store.publish(run_id=link, workflow='benchmark_relation', candidates=[dict(candidate_id=plan['primary']['candidate_id'])],
-                      artifacts=[_record(path, 'tradable_benchmark_relation.v1', plan['primary']['candidate_id'])])
+                      artifacts=[_record(registry.result_packages, path, 'tradable_benchmark_relation.v1', plan['primary']['candidate_id'])])
         return dict(reused=reused, relation_run_id=link, relation=relation)
 
 
@@ -607,7 +605,7 @@ def produce_config_benchmarks(registry, run_id, config, *, acquire_source=None):
     return [produce_prepared(registry, prepare_saved_benchmark(registry, run_id, cid, declaration, **options)) for cid in candidates]
 
 
-def main():
+def main(registry):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--candidate-id', required=True)
@@ -615,12 +613,12 @@ def main():
     parser.add_argument('--execute', action='store_true', help='Run only the benchmark; default is dry-run.')
     parser.add_argument('--declaration', default='{"kind":"buy_and_hold"}')
     args = parser.parse_args()
-    from app.runtime.registry import AppRegistry
-    registry = AppRegistry(Path(__file__).resolve().parents[1])
     plan = prepare_saved_benchmark(registry, args.run_id, args.candidate_id, json.loads(args.declaration), args.source_run_id)
     output = produce_prepared(registry, plan) if args.execute else plan
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':
-    main()
+    from app.runtime.registry import AppRegistry
+
+    main(AppRegistry(Path(__file__).resolve().parents[1]))

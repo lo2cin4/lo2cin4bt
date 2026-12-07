@@ -338,6 +338,8 @@ def test_engine_request_compiler_rejects_missing_external_provider_window(
 
 def test_matrix_and_wfa_candidates_preserve_the_same_explicit_provider_window() -> None:
     config = _official_matrix_config()
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
     matrix_a = build_engine_request(
         config,
         run_scope="matrix_batch",

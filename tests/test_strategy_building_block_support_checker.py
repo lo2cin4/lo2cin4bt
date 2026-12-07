@@ -288,7 +288,8 @@ def test_strategy_run_support_checker_rejects_legacy_data_time_fields(
     config = _base_strategy_config()
     config["data"][field_name] = "legacy"
 
-    with pytest.raises(mod.StrategyRunConfigError, match="legacy time fields"):
+    expected = "unsupported calendar id" if field_name == "calendar" else "legacy time fields"
+    with pytest.raises(mod.StrategyRunConfigError, match=expected):
         mod.validate_strategy_run_config(config)
 
 

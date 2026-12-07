@@ -20,7 +20,10 @@ from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
 from tests.support.phase1a_faithful_workload_packet import (
     PHASE1A_FAITHFUL_WORKLOAD_PACKET,
 )
-from tests.test_engine_request_rust_runtime import _bind_fixture_provider
+from tests.test_engine_request_rust_runtime import (
+    _bind_fixture_provider,
+    _bind_historical_weight_account,
+)
 from tests.test_strategy_run_examples_runtime import (
     _load_example,
     _with_full_matrix_retention,
@@ -28,7 +31,7 @@ from tests.test_strategy_run_examples_runtime import (
 
 
 def _phase1a_frames(symbols: list[str], row_count: int) -> dict[str, pd.DataFrame]:
-    calendar = xcals.get_calendar('XNYS')
+    calendar = xcals.get_calendar('XNYS', start='2006-09-01', end='2026-01-31')
     dates = pd.DatetimeIndex(
         calendar.sessions_in_range('2006-09-22', '2025-12-31')[:row_count]
     ).tz_localize(None)
@@ -77,6 +80,8 @@ def test_resume_a_phase1a_actual_full_workload_single_batch(tmp_path: Path) -> N
             'strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json'
         )
     )
+    # This fixture certifies full output for the historical weight-ledger batch.
+    _bind_historical_weight_account(config)
     config['platform']['workflow_id'] = 'parameter_matrix'
     config['universe']['symbols'] = symbols
     config['computed_fields'][0]['period'] = {'param_ref': 'momentum_period'}

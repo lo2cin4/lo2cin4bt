@@ -172,7 +172,10 @@ def _seal_synthetic_perpetual_fixture(request: dict, root: Path) -> MarketDataBu
     artifact = replace(
         artifact,
         source_identity=dict(
-            artifact.source_identity, market_type="usdt_perpetual", account_inputs=desc
+            artifact.source_identity,
+            market_type="usdt_perpetual",
+            account_inputs=desc,
+            archived_contract_spec_sha256=request["data_requirements"]["provider_config"]["provider_options"]["archived_contract_spec_sha256"],
         ),
         metadata_accounting=dict(
             artifact.metadata_accounting,

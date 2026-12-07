@@ -33,10 +33,7 @@ from tests.v230_contract_oracle import logical_rows_hash
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RETAINED_CONFIG = (
-    REPO_ROOT
-    / "workspace/runs/strategy-run-btcusdt-binance-daily-price-n-m-sma-matrix.json"
-)
+BASE_CONFIG = REPO_ROOT / "tests/fixtures/weight_baseline/qqq_sma_cross.json"
 MISSING_RETAINED_BUNDLE = REPO_ROOT / (
     "outputs/app/run_snapshots/20260821_90ce0b272ad4/market_data_bundle/"
     "mdbv3-sha256-246621a4ddedf34d7db85df296ea7c99e8aafe6e17d5eb1f91c57b9233832a3e/"
@@ -195,8 +192,13 @@ def _write_csv_inputs(root: Path, periods: int = 240) -> tuple[dict, list[str]]:
 
 
 def _fixture_config(root: Path, csv_spec: dict, dates: list[str]) -> tuple[dict, Path]:
-    assert RETAINED_CONFIG.is_file()
-    config = copy.deepcopy(json.loads(RETAINED_CONFIG.read_text(encoding="utf-8")))
+    config = json.loads(BASE_CONFIG.read_text(encoding="utf-8"))
+    config["universe"]["symbols"] = ["BTCUSDT"]
+    config["parameter_domains"] = {
+        "short_ma": {"type": "set", "values": list(range(2, 8))},
+        "long_ma": {"type": "set", "values": list(range(9, 15))},
+    }
+    config["simulation"]["account"]["balance_mode"] = "normalized_equity"
     data = config["data"]
     data.pop("benchmark", None)
     data.update(
@@ -206,12 +208,17 @@ def _fixture_config(root: Path, csv_spec: dict, dates: list[str]) -> tuple[dict,
         session_window_authority=csv_spec["session_window_authority"],
     )
     data.update(csv_spec["field_paths"])
+    data["bar_time"]["session_model"].update(
+        calendar_id="CRYPTO_24_7",
+        timezone="UTC",
+        session_scope="24x7",
+    )
     data["bar_time"]["streams"][0]["source"] = {
         "kind": "external",
         "provider_id": "csv",
     }
     config["platform"]["display_label"] = (
-        "BTCUSDT | bounded daily n=m SMA fixture | local CSV"
+        "BTCUSDT | bounded daily SMA fixture | local CSV"
     )
     config["metadata"]["strategy_id"] = "bounded_historical_candidate_fixture"
     config["metadata"]["notes"] = [
@@ -358,8 +365,8 @@ def produce_bounded_historical_candidates(
             "first_candidate_shape_only" if candidate_count == 1 else "full_vs_indexed_rows"
         ),
         "candidate_count": candidate_count,
-        "retained_config": str(RETAINED_CONFIG),
-        "retained_config_sha256": _sha256(RETAINED_CONFIG),
+        "base_config": str(BASE_CONFIG),
+        "base_config_sha256": _sha256(BASE_CONFIG),
         "derived_config": str(config_path),
         "derived_config_sha256": _sha256(config_path),
         "retained_bundle_available": MISSING_RETAINED_BUNDLE.is_file(),

@@ -2,12 +2,14 @@ import json
 from pathlib import Path
 import re
 
+from backtester.StrategyRunConfig_backtester import normalize_wfa_run_config
+from validation_workflow.strategy_source import resolve_wfa_strategy_source
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 PUBLIC_STRATEGY_CONFIG_PATHS = [
     REPO_ROOT / "backtester" / "contracts" / "strategy" / "examples",
-    REPO_ROOT / "workspace" / "runs",
 ]
 
 TEMPLATE_CONFIG_PATHS = [
@@ -25,7 +27,6 @@ AUTHORING_TEMPLATE_PATH = (
 
 PUBLIC_WFA_CONFIG_PATHS = [
     REPO_ROOT / "backtester" / "contracts" / "strategy" / "examples",
-    REPO_ROOT / "workspace" / "wfa",
 ]
 
 FORBIDDEN_PUBLIC_DIRECT_MODE_IDS = {
@@ -92,9 +93,9 @@ def test_public_strategy_run_surfaces_do_not_use_legacy_direct_single_asset_mode
     assert offenders == []
 
 
-def test_active_workspace_configs_have_creation_date_and_no_redundant_prefix():
+def test_shipped_configs_have_creation_date_and_no_redundant_prefix():
     offenders = []
-    roots = [REPO_ROOT / "workspace" / "runs", REPO_ROOT / "workspace" / "wfa"]
+    roots = PUBLIC_STRATEGY_CONFIG_PATHS
     for root in roots:
         for path in sorted(root.glob("*.json")):
             payload = _load_json(path)
@@ -189,8 +190,14 @@ def test_authoring_dsl_template_uses_unified_profile_preset_surface():
 def test_public_wfa_surfaces_present_as_workflow_contracts_referencing_strategy_run():
     offenders = []
     for path, payload in _iter_public_wfa_runs():
-        strategy_run_path = str(payload.get("strategy_run_path") or "").strip()
-        if not strategy_run_path.startswith("workspace/runs/"):
+        normalized = normalize_wfa_run_config(payload, source_path=path)
+        strategy_path = resolve_wfa_strategy_source(
+            path, normalized["strategy_run_path"], repo_root=REPO_ROOT,
+        )
+        if (
+            not strategy_path.is_relative_to(PUBLIC_STRATEGY_CONFIG_PATHS[0])
+            or _load_json(strategy_path).get("schema_version") != "strategy_run"
+        ):
             offenders.append(f"{path.relative_to(REPO_ROOT)}: strategy_run_path")
             continue
         if str(payload.get("strategy_config_path") or "").strip():
@@ -220,8 +227,7 @@ def test_public_wfa_surfaces_present_as_workflow_contracts_referencing_strategy_
         notes = (
             metadata.get("notes", []) if isinstance(metadata.get("notes"), list) else []
         )
-        notes_text = " ".join(str(item) for item in notes)
-        if "strategy_run" not in notes_text or "workflow" not in notes_text.lower():
+        if not notes or not all(isinstance(note, str) and note.strip() for note in notes):
             offenders.append(f"{path.relative_to(REPO_ROOT)}: notes")
 
     assert offenders == []

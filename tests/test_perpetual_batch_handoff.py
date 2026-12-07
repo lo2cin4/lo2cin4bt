@@ -148,7 +148,7 @@ def fixture(tmp_path, monkeypatch):
             managed_root / ("perpetual_" + run_id),
         )
 
-    monkeypatch.setattr(adapter, "validated_response", native)
+    monkeypatch.setattr("runtime_contracts.perpetual_result.validated_response", native)
     return run, root, requests, response, locator, path, called
 
 

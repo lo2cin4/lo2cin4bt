@@ -20,8 +20,6 @@ from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "backtester" / "contracts" / "strategy" / "examples"
-WORKSPACE_RUNS = ROOT / "workspace" / "runs"
-WORKSPACE_WFA = ROOT / "workspace" / "wfa"
 DROP_HOLD_NAME = (
     "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json"
 )
@@ -37,12 +35,7 @@ def test_phase6_drop_hold_matrix_and_wfa_are_public_rebuildable_templates() -> N
         ROOT / "backtester" / "contracts" / "strategy" / "strategy-run.schema.json"
     )
     example_path = EXAMPLES / DROP_HOLD_NAME
-    workspace_path = WORKSPACE_RUNS / DROP_HOLD_NAME
     wfa_path = EXAMPLES / DROP_HOLD_WFA_NAME
-    workspace_wfa_path = WORKSPACE_WFA / DROP_HOLD_WFA_NAME
-
-    assert _json(example_path) == _json(workspace_path)
-    assert _json(wfa_path) == _json(workspace_wfa_path)
     config = _json(example_path)
     from backtester.PerpetualBenchmark_backtester import validate_declaration, primary_config
     validate_declaration(config)
@@ -61,7 +54,13 @@ def test_phase6_drop_hold_matrix_and_wfa_are_public_rebuildable_templates() -> N
 
     workflow = _json(wfa_path)
     assert workflow["schema_version"] == "wfa_run"
-    assert workflow["strategy_run_path"] == f"workspace/runs/{DROP_HOLD_NAME}"
+    from validation_workflow.strategy_source import resolve_wfa_strategy_source
+
+    source = resolve_wfa_strategy_source(wfa_path, workflow["strategy_run_path"], repo_root=ROOT)
+    assert source.is_relative_to(EXAMPLES)
+    selected = _json(source)
+    assert selected["universe"]["symbols"] == config["universe"]["symbols"]
+    assert selected["data"]["provider"] == config["data"]["provider"]
     assert "candidate_limit" not in workflow["optimizer"]
     assert workflow["platform"]["is_default"] is False
     assert DROP_HOLD_NAME in INCLUDED_STRATEGY_EXAMPLE_FILENAMES

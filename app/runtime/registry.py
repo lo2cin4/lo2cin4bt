@@ -15,6 +15,7 @@ from utils.path_resolver import (
     build_app_run_paths,
     ensure_app_outputs_structure,
 )
+from .artifact_coordination import coordinate
 from .module_identity import canonical_module_id, module_matches
 from .process_owner import current_boot_time, current_owner, interruption_code
 from .file_generation import FileGenerations
@@ -33,6 +34,9 @@ class AppRegistry:
         self.result_packages = ResultPackageStore(self.app_paths["root"])
         self.result_dependencies = ResultDependencies(self.app_paths["root"])
         self._selector_registry_rows = {}
+
+    def coordinate_benchmark(self, baseline_run_id: str):
+        return coordinate(self.app_paths["root"], baseline_run_id, "projection")
 
     @staticmethod
     def _read_json(path: Path, default: Any) -> Any:

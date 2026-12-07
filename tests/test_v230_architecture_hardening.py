@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -98,33 +97,9 @@ def test_runtime_contract_and_transport_modules_are_neutral_one_way_boundaries()
     )
     assert all(not path.exists() for path in retired)
 
-    package_roots = {
-        path.name
-        for path in repo_root.iterdir()
-        if path.is_dir() and (path / "__init__.py").is_file()
-    }
-    edges: dict[str, set[str]] = {}
-    for path in repo_root.rglob("*.py"):
-        if any(
-            part in {"tests", ".venv", "target", "node_modules"} for part in path.parts
-        ):
-            continue
-        source = path.relative_to(repo_root).parts[0]
-        if source not in package_roots:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        targets = edges.setdefault(source, set())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                target = node.module.split(".", 1)[0]
-                if target in package_roots and target != source:
-                    targets.add(target)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    target = alias.name.split(".", 1)[0]
-                    if target in package_roots and target != source:
-                        targets.add(target)
+    from tests.test_v230_phase14_core_module_boundaries import _python_package_edges
 
+    edges = _python_package_edges()
     mutual = {
         tuple(sorted((source, target)))
         for source, targets in edges.items()

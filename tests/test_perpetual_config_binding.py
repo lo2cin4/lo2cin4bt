@@ -27,7 +27,7 @@ def config(symbol="BTCUSDT"):
     )
 
 
-@pytest.mark.parametrize("symbol", ["BTCUSDT", "ETHUSDT", "ANYUSDT"])
+@pytest.mark.parametrize("symbol", ["BTCUSDT", "ETHUSDT", "SOLUSDT"])
 def test_generic_config_derives_identity_and_preserves_one_model(symbol):
     raw = config()
     raw["universe"]["symbols"] = [symbol]

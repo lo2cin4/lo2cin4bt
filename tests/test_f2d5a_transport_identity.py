@@ -353,8 +353,8 @@ def test_f2d5a_deferred_proof_rejects_wrong_feature_identity(tmp_path: Path) -> 
 
     with pytest.raises(EngineServiceError) as caught:
         _execute_direct(request, manifest, bundle_root)
-    assert caught.value.code == "pre_session_dependency_proof_invalid"
-    assert "lacks one sealed reference proof" in str(caught.value)
+    assert caught.value.code == "sealed_execution_identity_mismatch"
+    assert "wrong_feature" in str(caught.value)
 
 
 def test_f2d5a_deferred_proof_rejects_request_or_content_identity_tamper(
@@ -401,8 +401,8 @@ def test_f2d5a_ordinary_offset_zero_without_paired_flatten_rejects(
 
     with pytest.raises(EngineServiceError) as caught:
         _execute_direct(request, manifest, bundle_root)
-    assert caught.value.code == "operation_failed"
-    assert "same-session" in str(caught.value)
+    assert caught.value.code == "unsupported_runtime_route"
+    assert "allocation.method=position_state" in str(caught.value)
 
 
 def test_f2d5a_batch_rejects_later_invalid_candidate_before_artifact_materialization(
@@ -436,8 +436,8 @@ def test_f2d5a_batch_rejects_later_invalid_candidate_before_artifact_materializa
             artifact_run_id="later-invalid-candidate",
             timeout=300,
         )
-    assert caught.value.code == "operation_failed"
-    assert "position_decision" in str(caught.value)
+    assert caught.value.code == "unsupported_runtime_route"
+    assert "allocation.method=position_state" in str(caught.value)
     assert not artifact_root.exists() or not any(artifact_root.rglob("*"))
 
 

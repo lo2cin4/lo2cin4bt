@@ -485,6 +485,7 @@ def test_two_candidate_postprocessing_chain_uses_canonical_session_labels(
     config["metadata"] = {"strategy_id": "btc_sma"}
     config["platform"]["display_label"] = "BTC SMA smoke"
     config["universe"] = {"symbols": ["BTCUSDT"], "universe_policy": "single_asset"}
+    config.get("combo_limits", {}).pop("execution_selection", None)
     config["parameter_domains"] = {
         "n": {"values": [10, 20]}, "m": {"values": [10, 20]}
     }

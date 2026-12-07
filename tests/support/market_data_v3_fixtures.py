@@ -315,16 +315,17 @@ def _official_session_authority(
             raise ValueError(
                 "exchange fixture authority requires regular session_scope"
             )
+        first = pd.Timestamp(min(ordered_labels))
+        last = pd.Timestamp(max(ordered_labels))
         try:
-            calendar = xcals.get_calendar(calendar_id)
+            calendar = xcals.get_calendar(
+                calendar_id, start=first, end=max(last, first + pd.Timedelta(days=1)),
+            )
         except Exception as exc:
             raise ValueError(
-                f"execution-only v3 fixture has no official calendar: {calendar_id}"
+                f"execution-only v3 fixture cannot resolve the official calendar: {calendar_id}"
             ) from exc
-        sessions = calendar.sessions_in_range(
-            pd.Timestamp(min(ordered_labels)),
-            pd.Timestamp(max(ordered_labels)),
-        )
+        sessions = calendar.sessions_in_range(first, last)
         sessions_by_label = {
             pd.Timestamp(session).strftime("%Y-%m-%d"): session for session in sessions
         }

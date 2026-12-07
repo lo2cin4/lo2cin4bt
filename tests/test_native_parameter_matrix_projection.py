@@ -15,11 +15,11 @@ class NativeService(_ParameterMatrixMixin):
         return '2026-10-26T00:00:00Z'
 
 
-def project(rows):
+def project(rows, *, projection="full"):
     return NativeService(rows)._build_portfolio_parameter_matrix_payload(
         run_id='saved', overview={'result_type': 'cash_spot'},
         overview_path=Path('overview.json'), ranking_config_override=None,
-        acceptance_config_override=None)
+        acceptance_config_override=None, projection=projection)
 
 
 def row(name, x, y, sharpe, sortino=None):
@@ -118,9 +118,16 @@ def test_observed_single_varied_axis_retains_table_and_fixed_axis_values():
 
 
 def test_native_sharpe_rank_is_positive_zero_negative_missing_with_deterministic_ties():
-    payload = project([row('z', 2, 10, None), row('negative', 2, 20, -.2),
-                       row('zero', 4, 10, 0), row('b', 4, 20, .5), row('a', 6, 20, .5)])
-    assert [item['backtest_id'] for item in payload['rows']] == ['a', 'b', 'zero', 'negative', 'z']
-    assert [item['rank'] for item in payload['rows']] == [1, 2, 3, 4, 5]
-    assert payload['shortlist_rows'] == payload['rows']
-    assert all('robust_score' not in item and 'local_plateau_score' not in item for item in payload['rows'])
+    rows = [row('z', 2, 10, None), row('negative', 2, 20, -.2),
+            row('zero', 4, 10, 0), row('b', 4, 20, .5), row('a', 6, 20, .5)]
+    basic = project(rows, projection="basic")
+    full = project(rows)
+    for payload in (basic, full):
+        assert [item['backtest_id'] for item in payload['rows']] == ['a', 'b', 'zero', 'negative', 'z']
+        assert [item['rank'] for item in payload['rows']] == [1, 2, 3, 4, 5]
+        assert [item['sharpe'] for item in payload['rows']] == [.5, .5, 0, -.2, None]
+    assert basic['shortlist_rows'] == []
+    assert all('robust_score' not in item and 'local_plateau_score' not in item for item in basic['rows'])
+    assert full['research_projection_version'] == 'saved_candidate_research.v1'
+    assert all('research_rank' in item for item in full['rows'])
+    assert any('robust_score' in item for item in full['rows'])

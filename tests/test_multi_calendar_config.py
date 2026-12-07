@@ -49,6 +49,7 @@ def _base_config() -> dict[str, Any]:
 
 def test_legacy_config_omits_calendar_fields_and_preserves_request_hash() -> None:
     config = _base_config()
+    config.setdefault("simulation", {}).setdefault("account", {})["balance_mode"] = "normalized_equity"
     req = build_engine_request(config, request_id="req-m2-legacy")
     data_req = req["data_requirements"]
     assert "calendar" not in data_req
@@ -56,7 +57,7 @@ def test_legacy_config_omits_calendar_fields_and_preserves_request_hash() -> Non
     assert "calendar_overrides" not in data_req
     assert "asset_calendars" not in data_req["provider_config"]
     assert "calendar_overrides" not in data_req["provider_config"]
-    assert req["request_hash"] == "5a1dd5795e8015ffbda46c776e9580cccc812ee58386b833ca802cb9b99234bf"
+    assert req["request_hash"] == "614dc6dc2a07f048f543f844ecbdd35db3f27b3c4c852ea2f36b54134e18cc34"
     assert req["request_hash"] == engine_request_hash(req)
     validate_engine_request(req)
 
@@ -188,8 +189,16 @@ def test_config_and_engine_request_fail_closed(field: str, value: object, messag
 
     request["data_requirements"][field] = value
     request["request_hash"] = engine_request_hash(request)
-    with pytest.raises(ValueError, match=message):
+    if value is None:
+        native_message = "expected a string" if field == "calendar" else "expected a map"
+        native_code = "invalid_request"
+    else:
+        native_message = {"unsupported calendar id": "unsupported exchange calendar id",
+                          "calendar date": "invalid date"}.get(message, message)
+        native_code = "operation_failed"
+    with pytest.raises(ValueError, match=native_message) as error:
         validate_engine_request(request)
+    assert error.value.code == native_code
 
 
 def test_python_and_rust_agree_on_calendar_request_hash_and_validation() -> None:
@@ -256,7 +265,7 @@ def test_final_month_end_controls_rank_readiness_in_rust(
     config["selection"].update(long_top_n=1, short_bottom_n=1)
     config["risk"]["max_positions"] = 2
     config["computed_fields"][0].update(start_lag=1, end_lag=0)
-    config["simulation"] = {"account": {"starting_balance": 100.0}}
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity", "starting_balance": 100.0}}
     data = config["data"]
     data.pop("benchmark", None)
     data.pop("tradable_benchmark", None)
@@ -270,7 +279,11 @@ def test_final_month_end_controls_rank_readiness_in_rust(
         calendar_overrides=overrides,
     )
     request = build_engine_request(config)
+    # Use only actual source sessions that also exist on the computation calendar.
     sessions = exchange_calendars.get_calendar("XNYS").sessions_in_range(history_start, cutoff)
+    if calendar == "XHKG":
+        hong_kong = exchange_calendars.get_calendar("XHKG").sessions_in_range(history_start, cutoff)
+        sessions = sessions.intersection(hong_kong)
     close = pd.DataFrame(
         {"AAPL": [100.0 + row for row in range(len(sessions))], "BTCUSDT": 100.0},
         index=sessions,
@@ -284,7 +297,10 @@ def test_final_month_end_controls_rank_readiness_in_rust(
         "engine_request": request,
         "export_config": {"output_dir": str(tmp_path / "export"), "rust_direct_artifacts": False},
     }
-    if ready:
+    if asset_calendars:
+        with pytest.raises(RuntimeError, match="shared schedule requires one common exchange calendar"):
+            runner.run(**run_args)
+    elif ready:
         assert len(runner.run(**run_args)["portfolio_results"]) == 1
     else:
         with pytest.raises(RuntimeError, match="prehistory_dependency_not_ready: root=rank_by"):

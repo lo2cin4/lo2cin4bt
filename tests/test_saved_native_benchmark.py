@@ -81,7 +81,13 @@ def test_saved_benchmark_only_dispatches_once_and_rejects_wrong_binding(
         ],
     )
     original = {p: p.read_bytes() for p in (primary, store.commit_path("primary"))}
-    registry = SimpleNamespace(app_paths={"root": tmp_path}, result_packages=store)
+    from contextlib import nullcontext
+
+    registry = SimpleNamespace(
+        app_paths={"root": tmp_path},
+        result_packages=store,
+        coordinate_benchmark=lambda _run_id: nullcontext(),
+    )
     plan = {
         "baseline_run_id": "benchmark-test",
         "relation_run_id": "benchmark-relation-test",
@@ -374,7 +380,7 @@ def test_saved_prepare_rejects_profile_and_timer_before_native_dispatch(
 
 def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
     from app.api.service import AppAPIService
-    from metricstracker import PerpetualBenchmarkReport_metricstracker as reports
+    from app.api import benchmark_account_report as reports
     from backtester import SavedBenchmark_backtester as saved
     from backtester import InitialHoldBenchmark_backtester as initial
 
@@ -464,7 +470,7 @@ def test_cash_relation_guard_and_matrix_overlay(tmp_path, monkeypatch):
 def test_cash_report_keeps_verified_relation_identity_through_projector(tmp_path, monkeypatch):
     import pyarrow as pa
     import pyarrow.parquet as pq
-    from metricstracker import PerpetualBenchmarkReport_metricstracker as reports
+    from app.api import benchmark_account_report as reports
     from backtester import SavedBenchmark_backtester as saved
     from runtime_transport import rust_core_bridge
 

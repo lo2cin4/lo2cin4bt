@@ -247,11 +247,13 @@ def test_engine_request_boundary_requires_closed_external_feature_identity() -> 
         feature = _json(PROVIDER_FEATURE)
         if mutation == "missing":
             del feature["availability"]["max_age"]
+            expected = r"invalid_request: .*missing field .max_age."
         else:
             feature["alignment"]["review_unknown"] = True
+            expected = r"invalid_request: .*unknown field .review_unknown."
         request["data_requirements"]["external_features"] = [feature]
         request["request_hash"] = engine_request_hash(request)
-        with pytest.raises(ValueError, match="external feature identity"):
+        with pytest.raises(ValueError, match=expected):
             validate_engine_request(request)
 
 

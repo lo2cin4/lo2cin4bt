@@ -463,7 +463,7 @@ class PerpetualDetailContractService:
             raise CashFinancialDetailError('perpetual_trade_report_invalid', 'saved native trade report failed verification') from exc
 
     def load_benchmark_report(self, run_id, candidate_id, *, metadata):
-        from metricstracker.PerpetualBenchmarkReport_metricstracker import load_report
+        from app.api.benchmark_account_report import load_report
         try:
             self.load_summary(run_id, candidate_id, metadata=metadata)
             return load_report(self.registry, run_id, candidate_id)

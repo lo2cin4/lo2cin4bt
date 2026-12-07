@@ -206,7 +206,7 @@ def test_unified_backtest_runner_consumes_interval_dictionary(monkeypatch) -> No
         def load_reference_rows(self, _feature_id: str) -> pd.DataFrame:
             return pd.DataFrame()
 
-        def load_frames(self) -> dict:
+        def load_frames(self, *, financial_window=None) -> dict:
             return {"close": pd.DataFrame()}
 
     def fake_apply(request: dict, interval: dict) -> dict:

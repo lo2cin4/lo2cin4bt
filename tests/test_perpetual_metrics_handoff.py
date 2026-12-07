@@ -60,7 +60,7 @@ def handoff(tmp_path, monkeypatch):
         return r["candidate_id"], {}
 
     monkeypatch.setattr(
-        "backtester.PerpetualResult_backtester.publication_artifacts", validate
+        "runtime_contracts.perpetual_result.publication_artifacts", validate
     )
     return result, report, bundle, source, proof
 

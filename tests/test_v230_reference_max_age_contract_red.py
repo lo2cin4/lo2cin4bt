@@ -229,8 +229,12 @@ def test_all_public_python_identities_preserve_duration_error_codes(
     with pytest.raises(StrategyRunConfigError, match=f"^{code}$"):
         normalize_strategy_run_config(config)
 
-    with pytest.raises(ValueError, match=f"^{code}$"):
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+
+    with pytest.raises(ExecutionCapabilityPreflightError) as error:
         validate_engine_request(_engine_request_with_max_age(value))
+    assert error.value.code == code
+    assert error.value.details["field_path"] == "request"
 
     feature = copy.deepcopy(_json(PROVIDER_EXAMPLE))
     feature["availability"]["max_age"] = value
@@ -261,8 +265,12 @@ def test_public_config_and_engine_request_apply_semantics_after_schema(
         normalize_strategy_run_config(config)
 
     validate_engine_request(_engine_request_with_max_age(maximum))
-    with pytest.raises(ValueError, match=f"^{OVERFLOW}$"):
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+
+    with pytest.raises(ExecutionCapabilityPreflightError) as error:
         validate_engine_request(_engine_request_with_max_age(overflow))
+    assert error.value.code == OVERFLOW
+    assert error.value.details["field_path"] == "request"
 
 
 @pytest.mark.parametrize(("maximum", "overflow"), MAX_AGE_BOUNDARIES)

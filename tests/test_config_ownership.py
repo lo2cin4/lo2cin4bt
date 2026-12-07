@@ -15,6 +15,7 @@ def test_nested_execution_inputs_leave_authored_catalog_unchanged(tmp_path):
     wfa.mkdir()
     class Registry(_RegistryStateMixin):
         repo_root = tmp_path
+        product_root = tmp_path
         workspace = {'runs': runs, 'wfa': wfa}
     registry = Registry()
     for name, period in [('custom-a.json', 10), ('custom-b.json', 20)]:
@@ -23,7 +24,7 @@ def test_nested_execution_inputs_leave_authored_catalog_unchanged(tmp_path):
     assert before == {'custom-a.json', 'custom-b.json'}
     assert len(registry.list_wfa_configs()) == 0
     scheduler = AppBatchScheduler.__new__(AppBatchScheduler)
-    scheduler.runtime = SimpleNamespace(repo_root=tmp_path)
+    scheduler.runtime = SimpleNamespace(repo_root=tmp_path, product_root=tmp_path)
     for task in ('first', 'second'):
         strategy = runs / '_execution' / task / 'strategy.json'
         wrapper = wfa / '_execution' / task / 'wrapper.json'

@@ -70,6 +70,8 @@ def _vix_config(
     calendar_timezone: str,
 ) -> dict[str, Any]:
     config = json.loads(PUBLIC_CONFIG.read_text(encoding="utf-8"))
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
     feature = config["data"]["external_features"][0]
     feature["feature_id"] = "vix_close"
     feature["source"]["symbol"] = "^VIX"
@@ -98,6 +100,31 @@ def _vix_config(
             "action": "apply_position_decision",
         }
     ]
+    return config
+
+
+def _qqq_vix_regression_config(
+    start_label: str, end_exclusive: str, *, calendar_timezone: str,
+) -> dict[str, Any]:
+    """Author the documented calendar regression with entirely test-owned inputs."""
+    config = _vix_config(start_label, end_exclusive, calendar_timezone=calendar_timezone)
+    config["universe"]["symbols"] = ["QQQ"]
+    config["data"].pop("benchmark", None)
+    config["platform"]["strategy_preset_id"] = "single_asset_signal"
+    config["metadata"]["strategy_id"] = "qqq_vix_calendar_regression"
+    config["computed_fields"][0].update(name="vix_zscore_250", op="indicator.zscore")
+    config["signals"] = {
+        "entry": {"field": "vix_zscore_250", "op": "gt", "value": 7},
+        "exit": {"field": "vix_zscore_250", "op": "le", "value": 0},
+    }
+    config["allocation"] = {
+        "method": "position_state", "target_weight": 1.0, "cash_policy": "keep_unallocated_cash"
+    }
+    config["fill_model"]["actions"] = [
+        {"signal": signal, "offset_bars": 1, "price": "open", "action": action}
+        for signal, action in (("entry", "enter"), ("exit", "exit"))
+    ]
+    config["risk"].update(long_short="long_only", allow_short=False)
     return config
 
 
@@ -212,6 +239,26 @@ def build_calendar_chain_case(
         feature_spec=feature_spec,
         execution_rows=execution_rows,
         reference_rows=reference_rows,
+    )
+
+
+def build_qqq_vix_regression_case(
+    *, start_label: str = "2006-09-11", end_exclusive: str = "2026-09-10",
+) -> CalendarChainCase:
+    resolution = resolve_calendar_window(
+        "XNYS", f"{start_label}T00:00:00Z", f"{end_exclusive}T00:00:00Z"
+    )
+    config = _qqq_vix_regression_config(
+        start_label, end_exclusive, calendar_timezone=resolution.timezone
+    )
+    request = build_engine_request(config, request_id=f"qqq-vix-calendar-regression-{start_label}")
+    features = request["data_requirements"]["external_features"]
+    execution_rows, reference_rows = _synthetic_rows(
+        resolution, execution_symbol="QQQ", reference_features=features
+    )
+    return CalendarChainCase(
+        start_label, end_exclusive, config, request, resolution, dict(features[0]),
+        execution_rows, reference_rows,
     )
 
 

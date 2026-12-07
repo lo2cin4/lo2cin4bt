@@ -2,19 +2,21 @@
   "schema_version": "lo2cin4bt.serde-json-feature-gate.v1",
   "generated_command": "cargo tree --locked -e features -i serde_json",
   "allowed_serde_json_features": [
-    "std"
-  ],
-  "forbidden_serde_json_features": [
+    "std",
     "float_roundtrip"
   ],
   "normalized_edges": [
+    "lo2cin4bt_core -> serde_json/float_roundtrip",
     "lo2cin4bt_core -> serde_json/std",
     "serde_jcs@0.2.0[path] -> serde_json/std"
   ],
   "locked_files": {
-    "Cargo.toml": "54613cc20db44b89f8fb04b8330ecd5ff57fb13dce4a7c243d48a1f57443fcde",
-    "Cargo.lock": "4fb491ea955da340e2681400e2fe7c85c468c7827bab4b7f245b6af98f1f285d",
+    "Cargo.toml": "43245f92653b730b1da3c9f4d7a8cf8cb24f95070fbe7392f6ad37a383bf62c8",
+    "Cargo.lock": "de4b818f4071f69f0017fab3f3cc8473bd4325688a3b06a817afb1fc0904f781",
     "vendor/serde_jcs-0.2.0/Cargo.toml": "5cef92994f7e2beff34e785e76a573a246480e06f2c0e9846f68cb0b31bc8689",
     "vendor/serde_jcs-0.2.0/Cargo.toml.orig": "ab3e8954fb2e640dbc6b0c8fa03ae1c1c0bda6a44961e2dea106ce2d4af15cf5"
-  }
+  },
+  "forbidden_vendor_serde_json_features": [
+    "float_roundtrip"
+  ]
 }

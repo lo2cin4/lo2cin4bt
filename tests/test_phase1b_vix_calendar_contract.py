@@ -18,7 +18,7 @@ FIXTURE = (
     / "examples"
     / "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json"
 )
-ACTUAL_CONFIG = ROOT / "workspace" / "runs" / "strategy-run-qqq-vix-250d-7sigma-mean-reversion.json"
+from tests.support.v230_calendar_chain_fixture import _qqq_vix_regression_config
 
 
 def _vix_like_config() -> dict:
@@ -39,6 +39,8 @@ def test_preopen_persistent_position_requires_reference_proof() -> None:
     from backtester.StrategyRunConfig_backtester import _validate_position_decision_contract
     from backtester.ExecutionCapabilityPreflight_backtester import preflight_execution_capability
     config = _vix_like_config()
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
     config["fill_model"]["actions"] = config["fill_model"]["actions"][:1]
     config["signals"]["position_decision"]["same_target_policy"] = "hold_until_change"
     _validate_position_decision_contract(config)
@@ -118,8 +120,10 @@ def test_invalid_calendar_window_does_not_silently_clamp_input() -> None:
     assert original["end_exclusive"] == "2025-03-15T00:00:00Z"
 
 
-def test_actual_vix_config_preserves_warmup_alignment_and_no_lookahead_contract() -> None:
-    config = json.loads(ACTUAL_CONFIG.read_text(encoding="utf-8"))
+def test_vix_regression_config_preserves_warmup_alignment_and_no_lookahead_contract() -> None:
+    config = _qqq_vix_regression_config(
+        "2006-09-11", "2026-09-10", calendar_timezone="America/New_York"
+    )
     feature = config["data"]["external_features"][0]
     request = build_engine_request(config)
 
@@ -136,9 +140,7 @@ def test_actual_vix_config_preserves_warmup_alignment_and_no_lookahead_contract(
         {"signal": "entry", "offset_bars": 1, "price": "open", "action": "enter"},
         {"signal": "exit", "offset_bars": 1, "price": "open", "action": "exit"},
     ]
-    assert "first 250 valid VIX observations are warm-up" in " ".join(
-        config["metadata"]["notes"]
-    )
+    assert request["strategy"]["decision_plan"]["computed_fields"][0]["period"] == 250
     assert request["data_requirements"]["external_features"][0]["source"]["window"]["start"] == (
         "2006-09-11T00:00:00Z"
     )

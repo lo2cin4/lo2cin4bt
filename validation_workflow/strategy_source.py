@@ -1,7 +1,7 @@
 """Resolve references rooted in the authoritative built-in WFA catalog."""
 from pathlib import Path
 
-from app.runtime.builtin_configs import builtin_configs
+from runtime_contracts.builtin_configs import builtin_configs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = Path("backtester/contracts/strategy/examples")

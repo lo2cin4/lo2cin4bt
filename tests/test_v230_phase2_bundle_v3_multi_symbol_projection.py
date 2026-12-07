@@ -11,13 +11,16 @@ from dataloader.market_data_bundle import MarketDataBundleV3
 def test_runner_releases_preparation_context_before_native_entry(tmp_path, monkeypatch):
     import weakref
     from backtester import UnifiedBacktestRunner_backtester as module
-    from app.runtime.runtime_support import _autorunner_config_loader_cls
+    from backtester.EngineRequest_backtester import build_engine_request
+    import json
 
     config = (
         Path(__file__).resolve().parents[1]
-        / "tests/fixtures/retired-strategy-run-btcusdt-binance-1m-sma-10-20-example.json"
+        / "tests/fixtures/golden/strategy-run-btcusdt-binance-1m-sma-10-20-golden.json"
     )
-    request = _autorunner_config_loader_cls()().load_config(str(config)).engine_request
+    strategy = json.loads(config.read_text(encoding="utf-8"))
+    strategy["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    request = build_engine_request(strategy)
     bundle = MarketDataBundleV3(tmp_path / "manifest.json")
     refs = []
 
@@ -39,7 +42,7 @@ def test_runner_releases_preparation_context_before_native_entry(tmp_path, monke
     monkeypatch.setattr(
         MarketDataBundleV3,
         "load_frames",
-        lambda self: {"close": pd.DataFrame({"BTCUSDT": [1.0]})},
+        lambda self, *, financial_window: {"close": pd.DataFrame({"BTCUSDT": [1.0]})},
     )
     monkeypatch.setattr(
         module, "_supports_rust_effective_context_route", lambda *a: False
@@ -80,13 +83,14 @@ def test_runner_releases_preparation_context_before_native_entry(tmp_path, monke
 def test_runner_releases_owned_frames_after_complete_plan_before_native_rpc(
     tmp_path, monkeypatch, route
 ):
+    import json
     import weakref
     from types import SimpleNamespace
     from backtester.UnifiedBacktestRunner_backtester import (
         UnifiedBacktestRunnerBacktester,
     )
-    from app.runtime.runtime_support import _autorunner_config_loader_cls
-    from backtester.EngineRequest_backtester import strategy_run_from_engine_request
+    from backtester.EngineRequest_backtester import build_engine_request, strategy_run_from_engine_request
+    from tests.test_engine_request_rust_runtime import _bind_historical_weight_account
     from runtime_transport import rust_core_bridge
 
     filename = (
@@ -99,11 +103,18 @@ def test_runner_releases_owned_frames_after_complete_plan_before_native_rpc(
         / "backtester/contracts/strategy/examples"
         / filename
     )
-    request = _autorunner_config_loader_cls()().load_config(str(config)).engine_request
-    strategy = strategy_run_from_engine_request(request)
+    configured = json.loads(config.read_text(encoding="utf-8"))
     if route != "ordinary":
-        # Exercise the full-domain workload plan without changing the public CONFIG.
-        strategy["combo_limits"].pop("execution_selection", None)
+        # Keep the original 171-candidate workload independent of the catalogue grid.
+        configured["combo_limits"].pop("execution_selection", None)
+        configured["parameter_domains"] = {
+            "short_ma": {"type": "range", "start": 10, "end": 50, "step": 5},
+            "long_ma": {"type": "range", "start": 60, "end": 240, "step": 10},
+        }
+    if route == "retained":
+        _bind_historical_weight_account(configured)
+    request = build_engine_request(configured)
+    strategy = strategy_run_from_engine_request(request)
     symbol = "SNDK" if route == "ordinary" else "QQQ"
     frames = {
         field: pd.DataFrame({symbol: [1.0, 2.0, 3.0]})
@@ -142,11 +153,9 @@ def test_runner_releases_owned_frames_after_complete_plan_before_native_rpc(
             assert kwargs["result_materialization"] == "summary_only"
         raise StopAtRpc()
 
-    monkeypatch.setattr(
-        rust_core_bridge,
-        "_ENGINE_SERVICE_CLIENT",
-        SimpleNamespace(execute_engine_request=rpc, execute_engine_request_batch=rpc),
-    )
+    client = rust_core_bridge._ENGINE_SERVICE_CLIENT
+    monkeypatch.setattr(client, "execute_engine_request", rpc)
+    monkeypatch.setattr(client, "execute_engine_request_batch", rpc)
     export = {"output_dir": str(tmp_path / "results")}
     if route == "retained":
 

@@ -53,7 +53,7 @@ def _source_continuation_fixture(tmp_path, monkeypatch):
     def opened(path):
         return SimpleNamespace(manifest_path=Path(path), bundle_id=bundle_id, content_hash="a" * 64,
             read_manifest=lambda: manifest, validate_against_engine_request=lambda request: None,
-            primary_frame=lambda: pd.DataFrame({"BTCUSDT": [100., 101.]}, index=pd.date_range("2026-06-01", periods=2)))
+            primary_frame=lambda *, financial_window: pd.DataFrame({"BTCUSDT": [100., 101.]}, index=pd.date_range("2026-06-01", periods=2)))
     monkeypatch.setattr(orchestration.MarketDataBundleV3, "open", opened)
     def replay(*args, **kwargs):
         pytest.fail("source continuation must not duplicate full native replay")
@@ -2583,7 +2583,7 @@ def test_app_runtime_rejects_corrupt_config_metadata(tmp_path: Path) -> None:
         AppRuntimeService._load_app_config_metadata(config_path)  # noqa: SLF001
 
 
-def test_app_runtime_materializes_included_examples_into_empty_workspace(
+def test_app_runtime_reads_authoritative_examples_without_workspace_copies(
     tmp_path: Path,
 ) -> None:
     import shutil
@@ -2613,15 +2613,11 @@ def test_app_runtime_materializes_included_examples_into_empty_workspace(
     assert "11 個公開內建回測範例" in (REPO_ROOT / "README.md").read_text(
         encoding="utf-8"
     )
-    assert "eleven backtest examples" in (REPO_ROOT / "README.en.md").read_text(
+    assert "11 selectable built-in backtest examples" in (REPO_ROOT / "README.en.md").read_text(
         encoding="utf-8"
     )
-    expected_wfas = [
-        "wfa-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-example.json",
-        "wfa-run-qqq-yfinance-daily-sma-cross-example.json",
-        "wfa-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
-        "wfa-run-btcusdt-binance-monthly-nth-weekday-same-session-example.json",
-    ]
+    expected_wfas = sorted(path.name for path in public_examples.glob("wfa-run-*.json"))
+    assert len(expected_wfas) == 11
     for filename in [*expected_runs, *expected_wfas]:
         shutil.copy2(
             REPO_ROOT / "backtester" / "contracts" / "strategy" / "examples" / filename,
@@ -2632,14 +2628,14 @@ def test_app_runtime_materializes_included_examples_into_empty_workspace(
 
     run_configs = runtime.list_run_configs()
     wfa_configs = runtime.list_wfa_configs()
-    for filename in expected_runs:
-        run_example = repo / "workspace" / "runs" / filename
-        assert run_example.exists()
-        assert any(item["value"] == str(run_example.resolve()) for item in run_configs)
-    for filename in expected_wfas:
-        wfa_example = repo / "workspace" / "wfa" / filename
-        assert wfa_example.exists()
-        assert any(item["value"] == str(wfa_example.resolve()) for item in wfa_configs)
+    for directory, expected, entries in (
+        ("runs", expected_runs, run_configs), ("wfa", expected_wfas, wfa_configs)
+    ):
+        assert {Path(item["value"]).resolve() for item in entries} == {
+            (examples / filename).resolve() for filename in expected
+        }
+        assert all(item["catalog_kind"] == "builtin" for item in entries)
+        assert not list((repo / "workspace" / directory).glob("*.json"))
 
 
 def test_app_runtime_compiles_single_strategy_run_to_engine_request() -> None:
@@ -2761,7 +2757,7 @@ def test_app_runtime_rejects_legacy_frequency_before_engine_request() -> None:
         build_engine_request(config)
 
 
-def test_app_runtime_backtest_stage_message_describes_full_matrix_work() -> None:
+def test_app_runtime_backtest_stage_message_describes_candidate_work() -> None:
     config = {
         "schema_version": "strategy_run",
         "platform": {
@@ -2778,9 +2774,9 @@ def test_app_runtime_backtest_stage_message_describes_full_matrix_work() -> None
     message = AppRuntimeService._running_stage_message("Running backtest", config)  # pylint: disable=protected-access
 
     assert "provider market data" not in message
-    assert "Rust full-matrix" in message
+    assert "Rust selected-candidate evaluation" in message
     assert "6 parameter candidates" in message
-    assert "full result artifacts" in message
+    assert "building selected result artifacts" in message
 
 
 def test_app_runtime_counts_large_parameter_matrix_candidates() -> None:
@@ -3656,7 +3652,7 @@ def test_run_orchestration_keeps_typed_artifact_handoff_failure(
             }
 
         @staticmethod
-        def primary_frame() -> pd.DataFrame:
+        def primary_frame(*, financial_window: object) -> pd.DataFrame:
             return pd.DataFrame({"Time": pd.to_datetime(["2026-01-01"])})
 
     class _FakeLoader:
@@ -4508,7 +4504,10 @@ def test_config_catalog_uses_included_authority_and_visibility(tmp_path: Path, m
     runtime = AppRuntimeService(tmp_path)
     folder = runtime.workspace["runs"]
     folder.mkdir(parents=True, exist_ok=True)
-    official = next(iter(INCLUDED_STRATEGY_EXAMPLE_FILENAMES))
+    official = sorted(INCLUDED_STRATEGY_EXAMPLE_FILENAMES)[0]
+    authority = tmp_path / "backtester" / "contracts" / "strategy" / "examples"
+    authority.mkdir(parents=True)
+    (authority / official).write_text('{"platform":{"is_default":true}}', encoding="utf-8")
     payload = {"platform": {"is_default": True}}
     for name in (official, "user-copy.json", "hidden.json"):
         content = {"platform": {"visibility": "internal"}} if name == "hidden.json" else payload
@@ -4516,6 +4515,7 @@ def test_config_catalog_uses_included_authority_and_visibility(tmp_path: Path, m
     rows = {Path(row["value"]).name: row for row in runtime.list_run_configs()}
     assert set(rows) == {official, "user-copy.json"}
     assert rows[official]["catalog_kind"] == "builtin"
+    assert Path(rows[official]["value"]) == authority / official
     assert rows[official]["is_default"] is True
     assert rows["user-copy.json"]["catalog_kind"] == "custom"
     assert rows["user-copy.json"]["is_default"] is False
@@ -4531,7 +4531,10 @@ def test_visibility_sidecar_exact_hash_and_safe_fallback(tmp_path: Path, monkeyp
     runtime = AppRuntimeService(tmp_path)
     folder = runtime.workspace["runs"]
     folder.mkdir(parents=True, exist_ok=True)
-    official = next(iter(INCLUDED_STRATEGY_EXAMPLE_FILENAMES))
+    official = sorted(INCLUDED_STRATEGY_EXAMPLE_FILENAMES)[0]
+    authority = tmp_path / "backtester" / "contracts" / "strategy" / "examples"
+    authority.mkdir(parents=True)
+    (authority / official).write_text('{"platform":{"is_default":true}}', encoding="utf-8")
     raw = b'{"platform":{"is_default":true}}'
     for name in (official, "case.json", "other.json"):
         (folder / name).write_bytes(raw)

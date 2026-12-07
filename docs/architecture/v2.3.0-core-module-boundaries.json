@@ -7,103 +7,343 @@
     "app.runtime.runtime.AppJobManager": {
       "__init__": [],
       "snapshot": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "start": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "job_type", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "label", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "target", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "job_type",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "label",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "target",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ]
     },
     "app.runtime.runtime.AppRuntimeService": {
       "__init__": [
-        {"name": "repo_root", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "logger", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"},
-        {"name": "close_interrupted_runs", "kind": "KEYWORD_ONLY", "default": "False"},
-        {"name": "app_server_session_id", "kind": "KEYWORD_ONLY", "default": "None"}
+        {
+          "name": "repo_root",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "logger",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": "None"
+        },
+        {
+          "name": "close_interrupted_runs",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        },
+        {
+          "name": "app_server_session_id",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        },
+        {
+          "name": "product_root",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        }
       ],
       "list_run_configs": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "list_wfa_configs": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "list_statanalyser_configs": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "run_autorunner_config": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "config_path", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "emit", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "config_path",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "emit",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "source_continuation",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        }
       ],
       "run_statanalyser_config": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "config_path", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "emit", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "config_path",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "emit",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "run_wfa_config": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "config_path", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "emit", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "config_path",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "emit",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "materialize_backtest_detail": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "backtest_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "backtest_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ]
     },
     "app.api.payloads.AppPayloadService": {
       "__init__": [
-        {"name": "repo_root", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "registry", "kind": "POSITIONAL_OR_KEYWORD", "default": null}
+        {
+          "name": "repo_root",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "registry",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        }
       ],
       "ensure_run_payloads": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "module", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"},
-        {"name": "on_step", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "module",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": "None"
+        },
+        {
+          "name": "on_step",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": "None"
+        }
       ],
       "ensure_parameter_matrix_payload": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "force", "kind": "KEYWORD_ONLY", "default": "False"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "force",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        }
       ],
       "build_parameter_matrix_payload": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "force", "kind": "KEYWORD_ONLY", "default": "False"},
-        {"name": "ranking_config_override", "kind": "KEYWORD_ONLY", "default": "None"},
-        {"name": "acceptance_config_override", "kind": "KEYWORD_ONLY", "default": "None"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "force",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        },
+        {
+          "name": "ranking_config_override",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        },
+        {
+          "name": "acceptance_config_override",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        },
+        {
+          "name": "reuse_research",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        },
+        {
+          "name": "projection",
+          "kind": "KEYWORD_ONLY",
+          "default": "'full'"
+        }
       ],
       "ensure_wfa_dashboard_payload": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "force", "kind": "KEYWORD_ONLY", "default": "False"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "force",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        }
       ],
       "ensure_statanalyser_summary_payload": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "force", "kind": "KEYWORD_ONLY", "default": "False"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "force",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        }
       ],
       "ensure_ai_readable_output": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "run_id", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "module", "kind": "KEYWORD_ONLY", "default": "None"},
-        {"name": "force", "kind": "KEYWORD_ONLY", "default": "False"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "run_id",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "module",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        },
+        {
+          "name": "force",
+          "kind": "KEYWORD_ONLY",
+          "default": "False"
+        }
       ]
     },
     "dataloader.market_data_loader.MultiAssetMarketDataLoader": {
       "__init__": [
-        {"name": "repo_root", "kind": "KEYWORD_ONLY", "default": null}
+        {
+          "name": "repo_root",
+          "kind": "KEYWORD_ONLY",
+          "default": null
+        }
       ],
       "load_bundle": [
-        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "spec", "kind": "POSITIONAL_OR_KEYWORD", "default": null},
-        {"name": "output_root", "kind": "KEYWORD_ONLY", "default": null},
-        {"name": "config_file_path", "kind": "KEYWORD_ONLY", "default": "None"},
-        {"name": "cancellation_check", "kind": "KEYWORD_ONLY", "default": "None"},
-        {"name": "progress_callback", "kind": "KEYWORD_ONLY", "default": "None"}
+        {
+          "name": "self",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "spec",
+          "kind": "POSITIONAL_OR_KEYWORD",
+          "default": null
+        },
+        {
+          "name": "output_root",
+          "kind": "KEYWORD_ONLY",
+          "default": null
+        },
+        {
+          "name": "config_file_path",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        },
+        {
+          "name": "cancellation_check",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        },
+        {
+          "name": "progress_callback",
+          "kind": "KEYWORD_ONLY",
+          "default": "None"
+        }
       ]
     }
   },
@@ -130,12 +370,40 @@
     "rust/lo2cin4bt_core/tests/v230_phase2_reference_atomic_seal.rs"
   ],
   "forbidden_python_imports": [
-    {"root": "app/runtime/internal", "module": "app.runtime.runtime", "exclude_files": []},
-    {"root": "app/api/payload_builders", "module": "app.api.payloads", "exclude_files": []},
-    {"root": "dataloader/connectors", "module": "dataloader.market_data_loader", "exclude_files": []},
-    {"root": "runtime_contracts", "module": "app.", "exclude_files": []},
-    {"root": "runtime_contracts", "module": "dataloader.", "exclude_files": []},
-    {"root": "runtime_transport", "module": "app.", "exclude_files": []},
-    {"root": "runtime_transport", "module": "dataloader.", "exclude_files": []}
+    {
+      "root": "app/runtime/internal",
+      "module": "app.runtime.runtime",
+      "exclude_files": []
+    },
+    {
+      "root": "app/api/payload_builders",
+      "module": "app.api.payloads",
+      "exclude_files": []
+    },
+    {
+      "root": "dataloader/connectors",
+      "module": "dataloader.market_data_loader",
+      "exclude_files": []
+    },
+    {
+      "root": "runtime_contracts",
+      "module": "app.",
+      "exclude_files": []
+    },
+    {
+      "root": "runtime_contracts",
+      "module": "dataloader.",
+      "exclude_files": []
+    },
+    {
+      "root": "runtime_transport",
+      "module": "app.",
+      "exclude_files": []
+    },
+    {
+      "root": "runtime_transport",
+      "module": "dataloader.",
+      "exclude_files": []
+    }
   ]
 }

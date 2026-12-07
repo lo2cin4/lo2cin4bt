@@ -144,7 +144,7 @@ Python 與前端依賴建議至少預留 1.5 GB；這不包括 Rust 工具鏈、
 
 ## ⚙️ Python 與 Rust 分工
 
-目前正式路徑不是把同一套回測分別用 Python 和 Rust 執行，而是由兩者負責不同工作：
+目前正式路徑由 Python 與 Rust 分工完成同一次回測：
 
 - **Python（平台控制層）**：接收 AI 建立的策略設定，檢查格式與平台能力，從資料供應者（provider）或本機檔案載入市場資料，安排執行中心工作，並維持與 Rust 引擎的持續服務通訊（persistent service transport）。Python 亦負責產出物（artifact）、清單（manifest）、登記冊（registry）及前端資料索引（payload index）的讀寫和流程編排（orchestration），但不負責正式路徑的成交與資金曲線真值。
 - **Rust（回測計算核心）**：計算已支援的指標與計算欄位（computed fields），產生訊號、日曆觸發、排名和目標權重，再按時間順序處理成交、持倉、現金、交易成本、風控動作與資金記帳。Rust 亦負責標準結果驗證（canonical result validation）、績效指標（metrics）及圖表資料包（`PlotBundle`）投影（projection）。
@@ -205,7 +205,7 @@ backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfin
 | VOO、GLD 動量與均線篩選 | 多資產輪動與市場狀態篩選 |
 | VTI、AVUV、VXUS、SGOL、DBMF 年度配置 | 固定權重與定期再平衡 |
 
-參數矩陣（Parameter Matrix）、前向分析（Walk-Forward Analysis，WFA）及滾動驗證（rolling validation）是可套用到策略上的研究流程，不是另一種策略家族。現有 11 份普通設定各有一份對應 WFA 設定：六份先在樣本內（IS）搜尋候選，再以選出的參數測試配對的樣本外（OOS）窗口；五份以固定規則滾動驗證，不做參數搜尋。內建 WFA 直接引用公開契約中的策略設定。每次研究仍受資料、暖機與設定限制；歷史結果不代表全部現行設定或參數網格已完成最新驗收。自訂計算欄位（computed fields）和指標擴充則用來增加策略能力。
+參數矩陣（Parameter Matrix）、前向分析（Walk-Forward Analysis，WFA）及滾動驗證（rolling validation）是可套用到策略上的研究流程，與策略本身分屬不同層次。現有 11 份內建回測設定各有一份對應的 WFA 設定：六份先在樣本內（IS）搜尋候選，再以選出的參數測試配對的樣本外（OOS）窗口；五份以固定規則滾動驗證，不做參數搜尋。內建包裝檔由載入器直接解析公開契約中的策略設定，普通策略矩陣保持獨立。檢查結果時請分開核對實際測試窗口、成交、指標及通過門檻；固定參數若參考過測試期間，結果不能作為純樣本外選參證據，每次研究仍受資料、暖機與設定限制，歷史結果也不代表全部現行設定或參數網格已完成最新驗收。自訂計算欄位（computed fields）和指標擴充則用來增加策略能力。
 
 ### 🧱 通用策略積木
 
@@ -221,14 +221,14 @@ AI 會把你的策略概念拆成資料來源、計算欄位、訊號、資產�
 
 完整名稱、參數和組合範例請看[通用計算積木總表](skills/lo2cin4bt/references/computed-field-building-blocks.md)。
 
-如果某個策略需要目前引擎未支援的能力，AI 應該停下來說明缺少甚麼，而不是用人造價格曲線或檔名推斷去假裝支援存在。
+如果某個策略需要目前引擎未支援的能力，AI 應該停下來說明缺少甚麼，避免用人造價格曲線或檔名推斷假裝支援存在。
 
 ## 🗄️ 可連接資料來源
 
 | 標誌 | 資料來源 | 資料 | 狀態 | 說明 |
 | --- | --- | --- | --- | --- |
 | <img src="assets/readme/logos/yfinance.svg" alt="Yahoo Finance" height="26"> | `yfinance` | 交易所買賣基金（ETF）、股票、新手示範 | 可用 | 無須帳戶即可讀取行情資料。 |
-| <img src="assets/readme/logos/binance.svg" alt="Binance" height="26"> | `binance` | 加密貨幣現貨開高低收及成交量（OHLCV），例如 BTCUSDT | 可用 | 無須帳戶即可讀取行情資料。 |
+| <img src="assets/readme/logos/binance.svg" alt="Binance" height="26"> | `binance` | 加密貨幣現貨與永續合約開高低收及成交量（OHLCV），例如 BTCUSDT | 可用 | 無須帳戶即可讀取行情資料。 |
 | <img src="assets/readme/logos/coinbase.svg" alt="Coinbase" height="26"> | `coinbase` | Coinbase 產品識別碼格式，例如 `BTC-USD` | 可用 | 無須帳戶即可讀取行情資料。 |
 | <img src="assets/readme/logos/files.svg" alt="Local files" height="26"> | 本機檔案 | 逗號分隔值檔案（CSV）、Parquet、研究資料集 | 可用 | 私人資料集請放在 `workspace/datasets/`。 |
 | <img src="assets/readme/logos/futu-display.svg" alt="FUTU" height="26"> | `futu` | 進階港美股市場資料 | 進階 | 只建議用於唯讀市場資料（read-only market data）；請跟官方文件完成資料設定。 |
@@ -240,10 +240,10 @@ lo2cin4bt 目前不支援下單功能。
 
 ## 🛠️ 開發方向
 
-lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢查的研究流程，而不是讓 AI 自由編寫無法審核的一次性腳本。現階段重點集中在用戶真正會使用的研究能力：
+lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢查的研究流程，取代由 AI 自由編寫無法審核的一次性腳本。現階段重點集中在用戶真正會使用的研究能力：
 
 - 改善已保存策略組合的績效視圖。
-- 更清晰的年化日數與無風險利率教學與展示。
+- 更清晰的年化日數與無風險利率說明與展示。
 - 更完整的參數矩陣、前向分析（WFA）與壓力測試流程。
 - 更容易分享策略設定與結果資料包（result bundle）。
 - 更順手的自訂資料、自訂指標與自訂策略工作區流程。
@@ -286,7 +286,3 @@ lo2cin4bt 的目標是將策略想法放入一條有文件、有驗證、可檢�
 ## 💬 聯絡 / 商務
 
 如需合作、教學、研究流程設計或商務查詢，請透過 [Telegram](https://t.me/lo2cin4group) 或 [Discord](https://discord.gg/sSnZuq3DNu) 聯絡 lo2cin4。
-
-## 🔁 內建前向分析設定
-
-目前提供 11 份內建回測設定及 11 份對應的前向分析設定：六份於樣本內搜尋、五份以固定規則滾動驗證。內建包裝檔由載入器直接解析到公開策略來源；普通策略矩陣保持獨立。檢查結果時，請分開看實際測試窗口、成交、指標及通過門檻的情況。固定參數若參考過測試期間，結果不能作為純樣本外選參證據。

@@ -126,6 +126,7 @@ def test_retired_allocation_methods_fail_at_python_boundary(method: str) -> None
             "strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
         )
     )
+    config["data"].pop("tradable_benchmark", None)
     config["allocation"]["method"] = method
 
     with pytest.raises(config_module.StrategyRunConfigError, match="allocation.method"):
@@ -155,6 +156,9 @@ def test_profile_allocation_route_overlap_fails_closed(
         "backtester.EngineRequest_backtester", fromlist=["dummy"]
     )
     config = json.loads(_read(f"backtester/contracts/strategy/examples/{example}"))
+    # Test allocation classification against synthetic historical weights.
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
     changed = copy.deepcopy(config)
     changed["allocation"]["method"] = method
 

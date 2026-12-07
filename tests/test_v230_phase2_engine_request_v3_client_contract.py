@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from runtime_transport import EngineServiceClient
+from runtime_transport.engine_service_client import DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS
 
 
 def _capturing_client(
@@ -51,6 +52,7 @@ def test_single_engine_request_forwards_sealed_bundle_root(
             "kwargs": {
                 "timeout": 30,
                 "progress_callback": None,
+                "idle_heartbeat_timeout": DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS,
                 "max_payload_bytes": 8 * 1024 * 1024,
             },
         }
@@ -99,7 +101,7 @@ def test_batch_engine_request_forwards_one_shared_sealed_bundle_root(
             "kwargs": {
                 "timeout": 45,
                 "progress_callback": None,
-                "idle_heartbeat_timeout": None,
+                "idle_heartbeat_timeout": DEFAULT_IDLE_HEARTBEAT_TIMEOUT_SECONDS,
                 "max_payload_bytes": 8 * 1024 * 1024,
             },
         }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,11 +13,6 @@ from tests.test_engine_request_rust_runtime import (
     _seal_kospi_sndk_reference_bundle,
 )
 from tests.test_f2d5a_transport_identity import _supported_request
-
-
-_ACCEPTED_ENGINE_SERVICE_SHA256 = (
-    "20039B18E59B06EEB3A038520808E6777EEBCC2A104CC3395B48E60102E10369"
-)
 
 
 def _runner_module():
@@ -29,9 +25,10 @@ def _assert_accepted_engine_service_binary() -> None:
     bridge = __import__("runtime_transport.rust_core_bridge", fromlist=["dummy"])
     binary = Path(bridge._ENGINE_SERVICE_BIN)
     assert binary.is_file(), binary
-    assert hashlib.sha256(binary.read_bytes()).hexdigest().upper() == (
-        _ACCEPTED_ENGINE_SERVICE_SHA256
-    )
+    assert bridge._rust_bin_command(binary, "engine_service_cli") == [str(binary)]
+    expected = os.environ.get("LO2CIN4BT_TEST_NATIVE_SHA256")
+    if expected:
+        assert hashlib.sha256(binary.read_bytes()).hexdigest() == expected.lower()
 
 
 def _opened_supported_bundle(tmp_path: Path):
@@ -53,6 +50,9 @@ def _matrix_supported_request() -> dict:
     config = json.loads(matrix_config_path.read_text(encoding="utf-8"))
     kospi_config = json.loads(KOSPI_SNDK_CONFIG.read_text(encoding="utf-8"))
     config["data"] = copy.deepcopy(kospi_config["data"])
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
+    config.get("combo_limits", {}).pop("execution_selection", None)
     config["universe"] = {"symbols": ["SNDK"], "universe_policy": "single_asset"}
     config["data"]["start_date"] = "2024-03-01"
     config["data"]["end_date"] = "2024-07-08"

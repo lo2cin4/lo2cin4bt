@@ -14,8 +14,7 @@ pytestmark = pytest.mark.regression
 def test_config_loader_keeps_canonical_runs_isolated(tmp_path) -> None:
     source_path = (
         _REPO_ROOT
-        / "workspace"
-        / "runs"
+        / "backtester/contracts/strategy/examples"
         / "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
     )
     source_config = json.loads(source_path.read_text(encoding="utf-8"))
@@ -65,8 +64,7 @@ def test_config_loader_rejects_legacy_runtime_shell(tmp_path) -> None:
 def test_canonical_config_readers_accept_utf8_bom(tmp_path) -> None:
     source_path = (
         _REPO_ROOT
-        / "workspace"
-        / "runs"
+        / "backtester/contracts/strategy/examples"
         / "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
     )
     config_path = tmp_path / "strategy_run_with_bom.json"

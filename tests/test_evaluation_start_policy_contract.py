@@ -26,7 +26,7 @@ SOURCE = (
     / "backtester/contracts/strategy/examples/"
     / "strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json"
 )
-LEGACY_REQUEST_HASH = "6b448417324b64b2af7eacaa315a0554b733d1c9272b45c439a60145e897543a"
+LEGACY_REQUEST_HASH = "24f7f2375fbf3d8e27620cfe9533568cc170e8b7bf4ee1623cb737d602a38dd1"
 
 
 def _config() -> dict:

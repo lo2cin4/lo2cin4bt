@@ -52,7 +52,7 @@ def test_save_uses_checked_bytes_and_keeps_previous_content(tmp_path, monkeypatc
 def test_content_preflight_matches_formal_loader_for_existing_config():
     from autorunner.ConfigLoader_autorunner import ConfigLoader
     from autorunner.StrategyPreparation_autorunner import prepare_strategy_run
-    path = cli.RUNS / "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    path = Path(__file__).resolve().parents[1] / "backtester/contracts/strategy/examples" / "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
     prepared, _ = prepare_strategy_run(str(path), content=path.read_bytes())
     loaded = ConfigLoader().load_config(str(path))
     assert prepared.engine_request == loaded.engine_request

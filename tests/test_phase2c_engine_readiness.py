@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,13 +17,15 @@ def _resolve_settings(existing_target, startup_timeout, requested_wait=0):
     existing_expr = "$null" if existing_target is None else repr(existing_target)
     timeout_expr = "$null" if startup_timeout is None else repr(startup_timeout)
     command = (
-        f". {CONTRACT.as_posix()!r}; "
+        f". {{ {CONTRACT.read_text(encoding='utf-8')} }}; "
         f"Resolve-Lo2cin4btLauncherSettings -ProjectDataRoot {str(REPO_ROOT.parent).replace(chr(92), '/').__repr__()} "
         f"-ExistingCargoTargetDir {existing_expr} -StartupTimeoutRaw {timeout_expr} "
         f"-RequestedWaitSeconds {requested_wait} | ConvertTo-Json -Compress"
     )
+    shell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    assert shell, "PowerShell is required to test the Windows launcher"
     completed = subprocess.run(
-        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+        [shell, "-NoProfile", "-NonInteractive", "-Command", command],
         check=True,
         capture_output=True,
         text=True,

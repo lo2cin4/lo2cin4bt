@@ -1741,7 +1741,7 @@ class AppAPIService:
             payload["benchmark_verification"] = "deferred"
             return payload
         if payload.get("result_type") == "cash_spot":
-            from metricstracker.PerpetualBenchmarkReport_metricstracker import _verified_cash_relation
+            from app.api.benchmark_account_report import _verified_cash_relation
 
             available = {}
             verified_baselines = set()
@@ -2579,7 +2579,7 @@ class AppAPIService:
         if len(matches) != 1 or matches[0].get('result_type') not in ('usdt_perpetual', 'cash_ledger_only'):
             raise CashFinancialDetailError('account_benchmark_report_type', 'benchmark report requires one formal native account candidate')
         if matches[0]['result_type'] == 'cash_ledger_only':
-            from metricstracker.PerpetualBenchmarkReport_metricstracker import load_report
+            from app.api.benchmark_account_report import load_report
             return load_report(self.registry, run_id, candidate_id)
         metadata = self.payloads.load_committed_candidate_index_metadata(run_id)
         return self.perpetual_detail_contract.load_benchmark_report(run_id, candidate_id, metadata=metadata)

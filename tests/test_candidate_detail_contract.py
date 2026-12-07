@@ -369,8 +369,12 @@ def test_candidate_detail_download_resolves_original_bytes_without_read_bytes(
 ):
     service, matrix, descriptor, artifact_path = _fixture(tmp_path)
 
-    def fail_full_read(_self):
-        raise AssertionError("download resolver must not materialize the artifact")
+    read_bytes = Path.read_bytes
+
+    def fail_full_read(path):
+        if path.resolve() == artifact_path.resolve():
+            raise AssertionError("download resolver must not materialize the artifact")
+        return read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", fail_full_read)
     resolved_path, public_descriptor = service.resolve_download(

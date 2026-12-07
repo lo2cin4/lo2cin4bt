@@ -256,7 +256,7 @@ def test_reference_stream_binding_is_preserved_for_the_full_engine_request_chain
             "evaluation_domain"
         ]["feature_id"] = "tampered_reference"
         assert request_builder.engine_request_hash(tampered) != request["request_hash"]
-        with pytest.raises(ValueError, match="request_hash"):
+        with pytest.raises(ValueError, match=r"invalid_computed_field_domain: .* evaluation domain refers to an undeclared external feature"):
             request_builder.validate_engine_request(tampered)
 
 

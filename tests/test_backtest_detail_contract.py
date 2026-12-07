@@ -255,7 +255,7 @@ def _service_for_detail_fallback(
                     "backtest_id": (
                         str(matrix.get("rows", [{}])[0].get("backtest_id"))
                         if isinstance(matrix, dict)
-                        else "fixed-1"
+                        else "fixed_fixture:single_backtest:fixed"
                     ),
                     "projected_session_count": 2,
                     "projected_return_interval_count": 1,
@@ -276,46 +276,46 @@ def test_missing_fixed_detail_materializes_once_then_reads_canonical_detail() ->
     detail = {
         "schema_version": "backtest_detail_bundle.v3",
         "run_id": "run-fixed",
-        "backtest_id": "fixed-1",
+        "backtest_id": "fixed_fixture:single_backtest:fixed",
     }
     service, materialized = _service_for_detail_fallback(
         detail_loads=[FileNotFoundError("missing"), detail]
     )
 
-    result = service.backtest_detail("run-fixed", "fixed-1")
+    result = service.backtest_detail("run-fixed", "fixed_fixture:single_backtest:fixed")
 
-    assert result["backtest_id"] == "fixed-1"
-    assert materialized == ["run-fixed:fixed-1"]
+    assert result["backtest_id"] == "fixed_fixture:single_backtest:fixed"
+    assert materialized == ["run-fixed:fixed_fixture:single_backtest:fixed"]
 
 
 def test_existing_detail_is_read_without_materialization() -> None:
     detail = {
         "schema_version": "backtest_detail_bundle.v3",
         "run_id": "run-fixed",
-        "backtest_id": "fixed-1",
+        "backtest_id": "fixed_fixture:single_backtest:fixed",
     }
     service, materialized = _service_for_detail_fallback(detail_loads=[detail])
 
-    result = service.backtest_detail("run-fixed", "fixed-1")
+    result = service.backtest_detail("run-fixed", "fixed_fixture:single_backtest:fixed")
 
-    assert result["backtest_id"] == "fixed-1"
+    assert result["backtest_id"] == "fixed_fixture:single_backtest:fixed"
     assert materialized == []
 
 
 def test_persisted_matrix_candidate_uses_static_artifact_without_materializing() -> None:
     candidate = {
         "run_id": "run-matrix",
-        "candidate_id": "candidate-1",
+        "candidate_id": "matrix_fixture:parameter_matrix:width_1",
         "status": "available",
     }
     service, materialized = _service_for_detail_fallback(
         detail_loads=[FileNotFoundError("missing")],
-        matrix={"rows": [{"backtest_id": "candidate-1", "candidate_detail_artifact": {}}]},
+        matrix={"rows": [{"backtest_id": "matrix_fixture:parameter_matrix:width_1", "candidate_detail_artifact": {}}]},
         candidate_payload=candidate,
     )
     service._candidate_backtest_detail = lambda _run_id, _backtest_id: candidate
 
-    result = service.backtest_detail("run-matrix", "candidate-1")
+    result = service.backtest_detail("run-matrix", "matrix_fixture:parameter_matrix:width_1")
 
     assert result is candidate
     assert materialized == []
@@ -325,29 +325,29 @@ def test_legacy_matrix_without_descriptor_uses_canonical_materializer() -> None:
     detail = {
         "schema_version": "backtest_detail_bundle.v3",
         "run_id": "run-legacy-matrix",
-        "backtest_id": "candidate-1",
+        "backtest_id": "matrix_fixture:parameter_matrix:width_1",
     }
     service, materialized = _service_for_detail_fallback(
         detail_loads=[FileNotFoundError("missing"), detail],
-        matrix={"rows": [{"backtest_id": "candidate-1"}]},
+        matrix={"rows": [{"backtest_id": "matrix_fixture:parameter_matrix:width_1"}]},
     )
 
-    result = service.backtest_detail("run-legacy-matrix", "candidate-1")
+    result = service.backtest_detail("run-legacy-matrix", "matrix_fixture:parameter_matrix:width_1")
 
-    assert result["backtest_id"] == "candidate-1"
-    assert materialized == ["run-legacy-matrix:candidate-1"]
+    assert result["backtest_id"] == "matrix_fixture:parameter_matrix:width_1"
+    assert materialized == ["run-legacy-matrix:matrix_fixture:parameter_matrix:width_1"]
 
 
 def test_parameter_matrix_candidate_without_descriptor_fails_closed() -> None:
     detail = {
         "schema_version": "backtest_detail_api.v3",
         "run_id": "run-legacy-matrix",
-        "backtest_id": "candidate-1",
+        "backtest_id": "matrix_fixture:parameter_matrix:width_1",
         "status": "available",
     }
     service, materialized = _service_for_detail_fallback(
         detail_loads=[FileNotFoundError("missing"), detail],
-        matrix={"rows": [{"backtest_id": "candidate-1"}]},
+        matrix={"rows": [{"backtest_id": "matrix_fixture:parameter_matrix:width_1"}]},
     )
     service.candidate_detail_contract.load = lambda *_args: (
         (_ for _ in ()).throw(
@@ -358,7 +358,7 @@ def test_parameter_matrix_candidate_without_descriptor_fails_closed() -> None:
     )
 
     with pytest.raises(CandidateDetailContractError, match="committed result package"):
-        service.parameter_matrix_candidate_detail("run-legacy-matrix", "candidate-1")
+        service.parameter_matrix_candidate_detail("run-legacy-matrix", "matrix_fixture:parameter_matrix:width_1")
 
     assert materialized == []
 
@@ -394,9 +394,9 @@ def test_insufficient_detail_source_returns_explicit_unavailable_reason() -> Non
     )
 
     with pytest.raises(Exception, match="detail_unavailable"):
-        service.backtest_detail("run-fixed", "fixed-1")
+        service.backtest_detail("run-fixed", "fixed_fixture:single_backtest:fixed")
 
-    assert materialized == ["run-fixed:fixed-1"]
+    assert materialized == ["run-fixed:fixed_fixture:single_backtest:fixed"]
 
 
 def test_legacy_fixed_id_resolves_from_authoritative_snapshot_and_result_index(

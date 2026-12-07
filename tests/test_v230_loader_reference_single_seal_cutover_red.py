@@ -14,6 +14,8 @@ import copy
 import hashlib
 import inspect
 import json
+import os
+import subprocess
 import textwrap
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -131,6 +133,9 @@ def _session(label: str, *, calendar: str, label_padding: int = 0) -> SessionWin
 def _features(tmp_path: Path) -> list[dict[str, Any]]:
     provider = _json(PROVIDER_FEATURE)
     provider["feature_id"] = "provider_direction"
+    provider["source"]["window"] = {
+        "start": "2024-03-11T00:00:00Z", "end_exclusive": "2024-03-12T00:00:00Z"
+    }
     local = _json(LOCAL_FEATURE)
     local["feature_id"] = "local_direction"
     local["source"]["path"] = str(tmp_path / "source-reference.csv")
@@ -142,7 +147,7 @@ def _spec(features: list[dict[str, Any]]) -> dict[str, Any]:
         "bundle_schema_version": "market_data_bundle.v3",
         "provider": "yfinance",
         "symbols": ["SNDK"],
-        "start_date": "2024-03-08T00:00:00Z",
+        "start_date": "2024-03-11T00:00:00Z",
         "end_date": "2024-03-12T00:00:00Z",
         "adjustment_policy": "split_dividend_adjusted",
         "execution_stream": {
@@ -524,7 +529,21 @@ def _install_real_boundary_spies(
             try:
                 root.symlink_to(external_root, target_is_directory=True)
             except OSError as exc:
-                pytest.skip(f"symlink/reparse fixture unavailable: {exc}")
+                if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+                    raise
+                # Standard Windows users cannot create symlinks without the
+                # privilege, but an NTFS junction still aliases the same target.
+                subprocess.run(
+                    [
+                        "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        "New-Item -ItemType Junction -Path $env:TEST_INGRESS_ALIAS "
+                        "-Target $env:TEST_INGRESS_ALIAS_TARGET -ErrorAction Stop | Out-Null",
+                    ],
+                    env={**os.environ, "TEST_INGRESS_ALIAS": str(root),
+                         "TEST_INGRESS_ALIAS_TARGET": str(external_root)},
+                    check=True, capture_output=True, text=True,
+                )
+                assert root.is_junction()
             claimed_root = root
         relative = Path("raw.parquet")
         path = _write_artifact(claimed_root / relative, call_id.encode())
@@ -994,7 +1013,7 @@ def test_happy_fixture_recomputes_exact_canonical_utf8_metadata_accounting() -> 
     assert happy["aggregate_metadata"] == {
         "reserved_rows": expected_total_rows,
         "reserved_encoded_bytes": expected_total_bytes,
-        "max_rows": 32768,
+        "max_rows": 65536,
         "max_encoded_bytes": 64 * 1024 * 1024,
         "reservation_mode": "streaming_before_materialize",
     }
@@ -1027,7 +1046,7 @@ def test_contract_closes_cumulative_limits_codes_and_safe_ownership() -> None:
         "connector_batch_rows": 8192,
         "connector_batch_decoded_bytes": 64 * 1024 * 1024,
         "connector_batch_scope": "each_connector_batch_before_decode",
-        "max_python_handoff_metadata_rows": 32768,
+        "max_python_handoff_metadata_rows": 65536,
         "max_python_handoff_metadata_bytes": 64 * 1024 * 1024,
         "python_handoff_metadata_scope": (
             "execution_and_all_reference_artifact_descriptors_and_session_windows_combined"
@@ -1237,13 +1256,17 @@ def test_real_atomic_endpoint_schema_rejects_each_missing_descriptor_field(
     state = _install_real_boundary_spies(
         monkeypatch, tmp_path, spec, payload_mutator=mutate
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(MarketDataContractError, match=f"'{field}' is a required property") as error:
         MultiAssetMarketDataLoader(repo_root=tmp_path).load_bundle(
             spec, output_root=tmp_path / "bundles"
         )
+    assert error.value.code == "v3_atomic_handoff_schema_invalid"
+    assert error.value.details["path"] == (
+        ["execution_artifact"] if role == "execution" else ["reference_artifacts", 0]
+    )
     assert len(state.aggregate_builder_calls) == 1
     assert len(state.aggregate_materializer_calls) == 1
-    assert len(state.rust_seal_calls) == 1
+    assert not state.rust_seal_calls
     assert all(not root.exists() for root in state.owned_roots)
     assert state.external_sentinel.is_file()
 
@@ -1601,7 +1624,7 @@ def test_real_v3_rejects_forged_or_alias_owned_root_without_external_cleanup(
     assert not state.aggregate_builder_calls
     assert not state.aggregate_materializer_calls
     assert not state.rust_seal_calls
-    assert state.external_sentinel.is_file()
+    assert state.external_sentinel.read_bytes() == b"keep"
     assert state.borrowed_local_source.is_file()
     if malicious_capability in {"outside_root", "symlink_root"}:
         assert state.unallocated_paths
@@ -1609,7 +1632,7 @@ def test_real_v3_rejects_forged_or_alias_owned_root_without_external_cleanup(
             path.parent == state.external_sentinel.parent.resolve()
             for path in state.unallocated_paths
         )
-        assert all(path.is_file() for path in state.unallocated_paths)
+        assert all(path.read_bytes() == b"provider_direction" for path in state.unallocated_paths)
     else:
         assert not state.unallocated_paths
     assert all(not path.exists() for path in state.owned_paths)

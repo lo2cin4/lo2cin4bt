@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,18 @@ def _alignment(config: dict[str, Any]) -> dict[str, Any]:
 
 def _asof_config() -> dict[str, Any]:
     config = _config()
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
+    data = config["data"]
+    data["evaluation_policy"] = {
+        "contract_version": "evaluation-policy.v1", "start_mode": "cold_start"
+    }
+    score_end = date.fromisoformat(data["end_date"]) - timedelta(days=1)
+    data["evaluation_window"] = {
+        "history_start": data["start_date"],
+        "score_start": data["start_date"],
+        "score_end": score_end.isoformat(),
+    }
     alignment = _alignment(config)
     alignment["policy_version"] = "asof_available.v1"
     alignment["session_relation"] = "latest_available_at_destination_cutoff"
@@ -125,8 +138,8 @@ def test_direct_request_unknown_policy_fails_closed_without_schema_builder() -> 
     with pytest.raises(ExecutionCapabilityPreflightError) as caught:
         _preflight(request)
     assert caught.value.code == "execution_capability_unknown_alignment_policy"
-    assert caught.value.details["feature_id"] == request["data_requirements"]["external_features"][0]["feature_id"]
-    assert caught.value.details["policy"] == "future.v9"
+    assert caught.value.details["field_path"] == "data_requirements.external_features[0].alignment"
+    assert caught.value.details["message"] == "unknown reference alignment policy"
 
 
 @pytest.mark.parametrize("policy", [None, "legacy_strict", True, 7])
@@ -141,17 +154,31 @@ def test_direct_request_non_public_policy_values_fail_closed(policy: Any) -> Non
     with pytest.raises(ExecutionCapabilityPreflightError) as caught:
         _preflight(request)
     assert caught.value.code == "execution_capability_unknown_alignment_policy"
-    assert caught.value.details["feature_id"] == request["data_requirements"]["external_features"][0]["feature_id"]
+    assert caught.value.details["field_path"] == "data_requirements.external_features[0].alignment"
 
 
 def test_active_policy_in_any_feature_is_admitted_by_static_preflight() -> None:
-    request = _request(_config())
+    from backtester.EngineRequest_backtester import engine_request_hash
+
+    config = _config()
+    data = config["data"]
+    data["evaluation_policy"] = {
+        "contract_version": "evaluation-policy.v1", "start_mode": "cold_start"
+    }
+    score_end = date.fromisoformat(data["end_date"]) - timedelta(days=1)
+    data["evaluation_window"] = {
+        "history_start": data["start_date"],
+        "score_start": data["start_date"],
+        "score_end": score_end.isoformat(),
+    }
+    request = _request(config)
     second = deepcopy(request["data_requirements"]["external_features"][0])
     second["feature_id"] = "reserved_reference"
     second["alignment"]["policy_version"] = "asof_available.v1"
     second["alignment"]["session_relation"] = "latest_available_at_destination_cutoff"
     second["alignment"]["carry_policy"] = "bounded_by_max_age"
     request["data_requirements"]["external_features"].append(second)
+    request["request_hash"] = engine_request_hash(request)
     result = _preflight(request)
     assert result.route_authority["owner"] == "rust_only"
     assert result.result_materialization == "full"
@@ -169,7 +196,7 @@ def test_direct_request_mixed_relation_and_carry_fails_closed() -> None:
     with pytest.raises(ExecutionCapabilityPreflightError) as caught:
         _preflight(request)
     assert caught.value.code == "execution_capability_alignment_policy_invalid"
-    assert caught.value.details["feature_id"] == request["data_requirements"]["external_features"][0]["feature_id"]
+    assert caught.value.details["field_path"] == "data_requirements.external_features[0].alignment"
 
 
 @pytest.mark.parametrize(

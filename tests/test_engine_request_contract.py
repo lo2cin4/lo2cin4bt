@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -70,6 +71,9 @@ def _engine_request_validator() -> Draft202012Validator:
 
 def test_six_profiles_build_one_engine_request_contract() -> None:
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
+    from backtester.PerpetualBenchmark_backtester import primary_config
+    from backtester.StrategyRunConfig_backtester import normalize_strategy_run_document
+
     validator = _engine_request_validator()
     fixture_payload = json.loads(
         (
@@ -86,10 +90,23 @@ def test_six_profiles_build_one_engine_request_contract() -> None:
     assert fixture_payload["schema_version"] == "engine_request_profile_fixtures.v2"
     assert set(fixtures) == set(PROFILE_SOURCES)
     for profile_id, source_path in PROFILE_SOURCES.items():
-        request = contract_mod.build_engine_request(_load(source_path))
+        config = _load(source_path)
+        # The frozen wire examples carry the historical account default.
+        config.setdefault("simulation", {}).setdefault("account", {})["balance_mode"] = "normalized_equity"
+        request = contract_mod.build_engine_request(config)
 
         validator.validate(request)
-        assert request == fixtures[profile_id]
+        historical = fixtures[profile_id]
+        assert historical["request_hash"] == contract_mod.engine_request_hash(historical)
+        expected = copy.deepcopy(historical)
+        # Bind the unchanged execution body to today's exact normalized input.
+        source = json.dumps(
+            normalize_strategy_run_document(primary_config(config)),
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+        expected["lineage"]["source_config_hash"] = hashlib.sha256(source).hexdigest()
+        expected["request_hash"] = contract_mod.engine_request_hash(expected)
+        assert request == expected
         assert request["schema_version"] == "engine_request.v2"
         assert request["contract_id"] == "lo2cin4bt.engine_request.v2"
         assert request["strategy"]["strategy_mode_id"] == "multi_asset_portfolio"
@@ -174,11 +191,12 @@ def test_engine_request_rejects_injected_retired_factor_pipeline() -> None:
         for error in schema_errors
     )
 
-    with pytest.raises(
-        ValueError,
-        match=r"factor_pipeline is retired.*computed_fields\[\].*shared Rust",
-    ):
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+
+    with pytest.raises(ExecutionCapabilityPreflightError, match="factor_pipeline is retired; use computed_fields") as error:
         contract_mod.validate_engine_request(request)
+    assert error.value.code == "retired_factor_pipeline"
+    assert error.value.details["field_path"] == "strategy.decision_plan.factor_pipeline"
 
 
 def test_engine_request_materializes_explicit_account_venue_and_clock_defaults() -> (
@@ -196,7 +214,7 @@ def test_engine_request_materializes_explicit_account_venue_and_clock_defaults()
 
     expected_account = {
         "base_currency": "USD",
-        "balance_mode": "normalized_equity",
+        "balance_mode": "cash",
         "starting_balance": 1_000_000.0,
         "position_mode": "netting",
         "account_type": "cash",
@@ -231,7 +249,7 @@ def test_engine_request_uses_user_account_and_venue_values_instead_of_hardcoded_
     config["simulation"] = {
         "account": {
             "base_currency": "HKD",
-            "balance_mode": "cash",
+            "balance_mode": "normalized_equity",
             "starting_balance": 1_000_000.0,
             "position_mode": "hedging",
             "account_type": "margin",
@@ -291,9 +309,16 @@ def test_engine_request_rejects_unknown_profile() -> None:
         contract_mod.build_engine_request(config)
 
 
+def _historical_calendar_config() -> dict:
+    config = _load(PROFILE_SOURCES["calendar_event_portfolio"])
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
+    return config
+
+
 def test_candidate_binding_does_not_mutate_public_strategy_config() -> None:
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
-    config = _load(PROFILE_SOURCES["calendar_event_portfolio"])
+    config = _historical_calendar_config()
     original = copy.deepcopy(config)
 
     request = contract_mod.build_engine_request(
@@ -338,17 +363,21 @@ def test_unified_runtime_rejects_every_uncompiled_config_shape(
         "backtester.UnifiedBacktestRunner_backtester", fromlist=["dummy"]
     )
 
-    with pytest.raises(ValueError, match="EngineRequest"):
+    from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+
+    with pytest.raises(ExecutionCapabilityPreflightError) as error:
         runner_mod.UnifiedBacktestRunnerBacktester().run(
             market_data_bundle=object(),
             engine_request=uncompiled_payload,
         )
+    assert error.value.code == "invalid_fill_terms"
+    assert error.value.details["field_path"] == "simulation.fill_model.cost.transaction_cost"
 
 
 def test_validation_window_adapter_is_one_resolved_internal_run() -> None:
     contract_mod = __import__("backtester.EngineRequest_backtester", fromlist=["dummy"])
     request = contract_mod.build_engine_request(
-        _load(PROFILE_SOURCES["calendar_event_portfolio"]),
+        _historical_calendar_config(),
         request_id="calendar-train-001",
         run_scope="validation_train_window",
         resolved_parameters={"month_week": 2, "weekday": "monday"},
@@ -393,15 +422,16 @@ def test_validation_window_requires_explicit_ordered_history_start() -> None:
         )
 
 
-def test_matrix_validation_scope_reuses_only_canonical_registry_and_resets(monkeypatch):
+def test_matrix_validation_scope_reuses_only_successful_native_admissions_and_resets(monkeypatch):
     import backtester.EngineRequest_backtester as engine
+    import backtester.ExecutionCapabilityPreflight_backtester as preflight
     request = engine.build_engine_request(_load(PROFILE_SOURCES["selection_timing_portfolio"]))
-    original = engine.build_registry
+    original = preflight.prepare_native
     calls = []
     def counted(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
-    monkeypatch.setattr(engine, "build_registry", counted)
+    monkeypatch.setattr(preflight, "prepare_native", counted)
     with engine.matrix_request_validation_scope():
         engine.validate_engine_request(request)
         engine.validate_engine_request(request)
@@ -409,27 +439,28 @@ def test_matrix_validation_scope_reuses_only_canonical_registry_and_resets(monke
         bad = copy.deepcopy(request)
         bad["strategy"]["decision_plan"]["required_operations"] = ["nonexistent.fake"]
         bad["request_hash"] = engine.engine_request_hash(bad)
-        with pytest.raises(ValueError, match="Unknown EngineRequest operations"):
+        with pytest.raises(preflight.ExecutionCapabilityPreflightError, match="nonexistent.fake"):
             engine.validate_engine_request(bad)
+        assert len(calls) == 2
         with engine.matrix_request_validation_scope():
             engine.validate_engine_request(request)
-            assert len(calls) == 2
+            assert len(calls) == 3
         engine.validate_engine_request(request)
-        assert len(calls) == 2
+        assert len(calls) == 3
     engine.validate_engine_request(request)
-    assert len(calls) == 3
+    assert len(calls) == 4
     with engine.matrix_request_validation_scope():
         engine.validate_engine_request(request)
-    assert len(calls) == 4
+    assert len(calls) == 5
     attempts = []
-    def flaky():
+    def flaky(*args, **kwargs):
         attempts.append(1)
         if len(attempts) == 1:
-            raise RuntimeError("registry unavailable")
-        return original()
-    monkeypatch.setattr(engine, "build_registry", flaky)
+            raise RuntimeError("native admission unavailable")
+        return original(*args, **kwargs)
+    monkeypatch.setattr(preflight, "prepare_native", flaky)
     with engine.matrix_request_validation_scope():
-        with pytest.raises(RuntimeError, match="registry unavailable"):
+        with pytest.raises(RuntimeError, match="native admission unavailable"):
             engine.validate_engine_request(request)
         engine.validate_engine_request(request)
     assert len(attempts) == 2

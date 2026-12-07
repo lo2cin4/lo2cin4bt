@@ -22,6 +22,8 @@ def test_engine_runtime_facade_is_small_and_internal_responsibilities_are_split(
         "rank_signal_execution.rs",
         "decision_bar_graph.rs",
         "accounting_inputs.rs",
+        "batch_execution.rs",
+        "special_accounts.rs",
     ):
         assert (RUST_SRC / "engine_runtime" / module_name).is_file(), module_name
 
@@ -30,10 +32,14 @@ def test_engine_runtime_has_one_route_classifier_and_no_include_shortcut() -> No
     facade = (RUST_SRC / "engine_runtime.rs").read_text(encoding="utf-8")
     internals = "\n".join(
         path.read_text(encoding="utf-8")
-        for path in (RUST_SRC / "engine_runtime").glob("*.rs")
+        for path in (RUST_SRC / "engine_runtime").rglob("*.rs")
     )
     assert "include!(" not in facade + internals
     assert facade.count("fn classify_runtime_route(") == 1
-    assert "classify_runtime_route(" not in internals
+    authority = (RUST_SRC / "runtime_route.rs").read_text(encoding="utf-8")
+    assert authority.count("fn classify_runtime_route(") == 1
+    assert "fn classify_runtime_route(" not in internals
+    assert "classify_runtime_route as classify_route" in facade
+    assert "classify_route(request).map_err" in facade
     assert "pub fn execute_engine_request_v3" in facade
     assert "pub fn execute_engine_request_batch_v3" in facade

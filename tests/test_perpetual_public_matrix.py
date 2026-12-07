@@ -179,7 +179,7 @@ def test_matrix_metrics_exports_every_owned_native_table_without_recomputation(
         ),
     }
     monkeypatch.setattr(
-        "backtester.PerpetualResult_backtester.publication_artifacts",
+        "runtime_contracts.perpetual_result.publication_artifacts",
         lambda r, v, root: (r["candidate_id"], {}),
     )
     runner = MetricsRunnerAutorunner()

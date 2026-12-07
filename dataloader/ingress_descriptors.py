@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
@@ -87,12 +88,14 @@ class _IngressDescriptorMixin:
         for root in reversed(tuple(owned_roots)):
             try:
                 company = Path("C:/Company").resolve()
-                resolved = root.resolve()
-                if resolved.is_relative_to(company):
+                # Act on the issued directory entry, never on an alias target.
+                if root.parent.resolve() != root.parent:
+                    warnings.warn("Ingress ancestor changed; preserved at " + str(root))
+                    continue
+                if root.is_relative_to(company):
                     from datetime import datetime
                     import json
-                    import warnings
-                    relative = resolved.relative_to(company)
+                    relative = root.relative_to(company)
                     if not relative.parts or relative.parts[0] == ".trash":
                         raise ValueError("invalid Company cleanup target")
                     recovery_root = company / ".trash" / (datetime.now().strftime("%Y%m%d-%H%M%S%f") + "-" + uuid.uuid4().hex)
@@ -107,6 +110,9 @@ class _IngressDescriptorMixin:
                     continue
                 if root.is_symlink():
                     root.unlink(missing_ok=True)
+                elif root.is_junction():
+                    # rmdir removes the NTFS junction entry without traversing it.
+                    root.rmdir()
                 elif root.is_dir():
                     shutil.rmtree(root)
                 elif root.exists():
@@ -142,6 +148,7 @@ class _IngressDescriptorMixin:
         token = str(issued.get("ownership_token") or "")
         if (
             descriptor_root.is_symlink()
+            or descriptor_root.is_junction()
             or raw_root != issued_text
             or str(resolved_root) != issued_text
             or str(capability.get("allocator_root") or "") != issued_text

@@ -1000,9 +1000,9 @@ def test_real_parquet_reference_two_batches_pass_phase0_and_shared_validator(
 @pytest.mark.parametrize(
     ("corruption", "expected_code"),
     [
-        ("available_before_event", "reference_ingress_rows_invalid"),
-        ("duplicate_row_id", "reference_ingress_rows_invalid"),
-        ("out_of_order", "reference_ingress_rows_invalid"),
+        ("available_before_event", "parquet_reference_availability_invalid"),
+        ("duplicate_row_id", "parquet_duplicate_row_key"),
+        ("out_of_order", "parquet_out_of_order_row_key"),
         ("logical_hash", "reference_ingress_logical_rows_hash_mismatch"),
     ],
 )
@@ -1025,14 +1025,16 @@ def test_parquet_reference_semantic_and_hash_failures_are_typed(
         table["row_id"][2] = table["row_id"][1]
         pq.write_table(pa.table(table), source, row_group_size=2)
     elif corruption == "out_of_order":
-        table["event_at"][2], table["event_at"][3] = (
-            table["event_at"][3],
-            table["event_at"][2],
-        )
+        for column in table.values():
+            column[2], column[3] = column[3], column[2]
         pq.write_table(pa.table(table), source, row_group_size=2)
+    if corruption != "logical_hash":
+        with pytest.raises(EngineServiceError, match=expected_code):
+            _run_parquet_ingress(request)
+        return
+
     result = _run_parquet_ingress(request)
-    if corruption == "logical_hash":
-        result["batches"][1]["source_hash"] = "0" * 64
+    result["batches"][1]["source_hash"] = "0" * 64
 
     with pytest.raises(EngineServiceError) as captured:
         run_reference_ingress_validate_via_cli(

@@ -944,27 +944,15 @@ def test_managed_signal_matrix_uses_summary_only_without_dropping_candidate_arti
         }
         for index in range(2)
     ]
-    fixtures = json.loads(
-        (
-            Path(__file__).parents[1]
-            / "backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
-        ).read_text(encoding="utf-8")
+    from backtester.EngineRequest_backtester import build_engine_request
+
+    config = json.loads(
+        (Path(__file__).with_name("fixtures") / "weight_baseline/qqq_sma_cross.json")
+        .read_text(encoding="utf-8")
     )
-    signal_request = next(
-        request
-        for request in fixtures["requests"]
-        if request["strategy"]["strategy_profile_id"]
-        == "selection_timing_portfolio"
-    )
-    signal_request["workflow"]["workflow_id"] = "parameter_matrix"
-    signal_request["data_requirements"]["symbols"] = ["FIXTURE"]
-    signal_request.get("simulation", {}).pop("cash_quantity_capability", None)
-    decision = signal_request["strategy"]["decision_plan"]
-    decision["allocation"]["method"] = "position_state"
-    decision["signals"] = {
-        "entry": {"op": "gt", "field": "close", "value": 0},
-        "exit": {"op": "gt", "field": "close", "value": 1},
-    }
+    config["metadata"]["strategy_id"] = "candidate"
+    config["simulation"]["account"]["balance_mode"] = "normalized_equity"
+    signal_request = build_engine_request(config)
     calls: list[str] = []
 
     def fake_rust_batch(**kwargs: Any) -> tuple[list[Any], list[dict[str, Any]], list[str]]:

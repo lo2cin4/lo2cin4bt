@@ -21,7 +21,7 @@ def request(symbol="BTCUSDT"):
     return build_engine_request(config)
 
 
-@pytest.mark.parametrize("symbol", ["BTCUSDT", "ETHUSDT", "ANYUSDT"])
+@pytest.mark.parametrize("symbol", ["BTCUSDT", "ETHUSDT", "SOLUSDT"])
 def test_perpetual_public_capability_uses_generic_blocks_and_native_output(symbol):
     result = preflight_execution_capability(request(symbol))
     assert result.output_capability_id == "perpetual_single_candidate_detail.v1"
@@ -147,7 +147,7 @@ def test_committed_summary_reader_uses_exact_long_path_bytes(tmp_path, monkeypat
     monkeypatch.setattr(
         registry,
         "load_artifact_manifest",
-        lambda run: {
+        lambda run, *, artifact_types: {
             "artifacts": [
                 {
                     "artifact_type": "portfolio_matrix_summary_json",

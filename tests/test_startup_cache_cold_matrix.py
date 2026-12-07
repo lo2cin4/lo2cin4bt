@@ -27,7 +27,7 @@ def test_server_sets_cargo_target_before_app_import(monkeypatch, tmp_path):
         if name == "uvicorn":
             return SimpleNamespace(run=lambda *args, **kwargs: None)
         assert name == "app.api"
-        return SimpleNamespace(create_app=lambda root: object())
+        return SimpleNamespace(create_app=lambda root: SimpleNamespace(state=SimpleNamespace()))
     monkeypatch.setattr(server.importlib, "import_module", import_module)
     server.run_server(tmp_path, host="127.0.0.1", port=2424, no_browser=True)
 

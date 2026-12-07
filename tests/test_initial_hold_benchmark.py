@@ -250,7 +250,7 @@ def test_cold_cash_hold_uses_existing_one_session_delay():
 
 
 def test_cash_nonfinancial_opening_anchor_normalization_preserves_strict_nav():
-    from metricstracker.PerpetualBenchmarkReport_metricstracker import (
+    from app.api.benchmark_account_report import (
         _normalize_cash_opening_anchors,
     )
 

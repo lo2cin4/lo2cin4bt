@@ -9,6 +9,22 @@ from app.runtime.registry import AppRegistry
 from runtime_contracts.windows_path_io import io_path
 
 
+def _publish_canonical_cash_bundle(registry: AppRegistry, run_id: str) -> None:
+    canonical = registry.build_run_paths(run_id)["snapshot_dir"] / "canonical_result_bundle.json"
+    canonical.write_text(json.dumps({"artifact_type": "cash_spot_bundle"}), encoding="utf-8")
+    registry.publish_result_package(
+        run_id=run_id,
+        workflow="single_backtest",
+        candidates=[{"candidate_id": "ordinary_candidate"}],
+        artifacts=[{
+            "path": canonical,
+            "artifact_type": "canonical_result_bundle_json",
+            "schema_version": "canonical_result_bundle.v1",
+            "row_count": 1,
+        }],
+    )
+
+
 def test_run_payload_generation_reports_each_postprocessing_step(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -16,6 +32,7 @@ def test_run_payload_generation_reports_each_postprocessing_step(
     service = AppPayloadService(tmp_path, registry)
     run_id = "run-progress"
     registry.write_registry_entry({"run_id": run_id, "module": "autorunner"})
+    _publish_canonical_cash_bundle(registry, run_id)
     monkeypatch.setattr(
         "app.api.metrics_contract_payload.MetricsContractPayloadService.ensure",
         lambda _self, _run_id: tmp_path / "metrics.json",
@@ -241,12 +258,7 @@ def test_ordinary_autorunner_postprocessing_still_requires_plotbundle(
     registry.write_registry_entry(
         {"run_id": run_id, "module": "autorunner", "status": "completed"}
     )
-    registry.publish_result_package(
-        run_id=run_id,
-        workflow="single_backtest",
-        candidates=[{"candidate_id": "ordinary_candidate"}],
-        artifacts=[],
-    )
+    _publish_canonical_cash_bundle(registry, run_id)
 
     with pytest.raises(FileNotFoundError, match="PlotBundle index not found"):
         service.ensure_run_payloads(run_id, module="autorunner")
@@ -291,5 +303,8 @@ def test_cash_ledger_snapshot_without_committed_candidate_still_requires_plotbun
         },
     )
 
-    with pytest.raises(FileNotFoundError, match="PlotBundle index not found"):
+    assert not service._is_committed_cash_ledger_only_run(run_id)
+    from app.runtime.result_package import ResultPackageError
+
+    with pytest.raises(ResultPackageError, match="committed candidate summary is missing"):
         service.ensure_run_payloads(run_id, module="autorunner")

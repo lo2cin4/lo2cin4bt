@@ -89,7 +89,7 @@ def export_perpetual_metrics_artifacts(
     *, time_unit: int, risk_free_rate: float, benchmark_parquet_path: str | None = None,
 ) -> Dict[str, str]:
     """One canonical metrics export, preserving each sole-producer NAV and metrics."""
-    from backtester.PerpetualResult_backtester import publication_artifacts
+    from runtime_contracts.perpetual_result import publication_artifacts
     results = result if isinstance(result, list) else [result]
     reports = report if isinstance(report, list) else [report]
     if not results or len(results) != len(reports):

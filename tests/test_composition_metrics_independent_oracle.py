@@ -212,9 +212,9 @@ def test_fixed_decimal_fixture_is_mathematical_sanity_only():
     }
 
 
-def test_catalog_has_75_fields_and_known_v1_unavailable_subset():
+def test_catalog_has_77_fields_and_known_v1_unavailable_subset():
     catalog = set(_catalog())
-    assert len(catalog) == 75
+    assert len(catalog) == 77
     assert V1_UNAVAILABLE_CONTRACT_FIELDS < catalog
 
 

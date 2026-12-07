@@ -19,6 +19,7 @@ from tests.support.v230_calendar_chain_fixture import (
     build_calendar_chain_case,
     build_draft_manifest,
     build_private_qqq_vix_case,
+    build_qqq_vix_regression_case,
     explicit_engine_binary,
     stage_synthetic_ingress,
     validate_causal_rows,
@@ -266,8 +267,8 @@ def test_calendar_fixture_tamper_negative_preserves_request_hash_boundary() -> N
         validate_request_integrity(tampered)
 
 
-def test_private_qqq_vix_fixture_preserves_original_strategy_semantics() -> None:
-    case = build_private_qqq_vix_case()
+def test_qqq_vix_regression_fixture_preserves_strategy_semantics() -> None:
+    case = build_qqq_vix_regression_case()
     validate_causal_rows(case)
 
     data = case.config["data"]
@@ -306,14 +307,14 @@ def test_private_qqq_vix_fixture_preserves_original_strategy_semantics() -> None
     assert all(row["symbol"] == "QQQ" for row in case.execution_rows)
 
 
-def test_private_qqq_vix_2000_start_variant_only_shifts_dates() -> None:
-    original = build_private_qqq_vix_case()
-    variant = build_private_qqq_vix_case(start_label="2000-01-03")
+def test_qqq_vix_regression_2000_start_variant_only_shifts_dates() -> None:
+    original = build_qqq_vix_regression_case()
+    variant = build_qqq_vix_regression_case(start_label="2000-01-03")
 
     assert variant.start_label == "2000-01-03"
     assert variant.end_exclusive == "2026-09-10"
     assert variant.request["request_id"] == (
-        "v230-calendar-private-qqq-vix-start-2000-01-03"
+        "qqq-vix-calendar-regression-2000-01-03"
     )
     assert variant.request["data_requirements"]["start_date"] == "2000-01-03"
     assert variant.request["data_requirements"]["end_date"] == "2026-09-09"

@@ -153,9 +153,9 @@ def test_rust_detail_contract_projects_rich_portfolio_fields() -> None:
                 {"Time": "2024-02-29", "Equity_value": 120.0, "Turnover": 2.0},
             ],
             "allocation_change_rows": [
-                {"Time": "2024-01-02", "Asset": "SPY", "Action": "buy"},
-                {"Time": "2024-02-01", "Asset": "SPY", "Action": "exit"},
-                {"Time": "2024-02-01", "Asset": "GLD", "Action": "buy"},
+                {"Time": "2024-01-02", "Asset": "SPY", "Action": "buy", "Trade_turnover": 1.0, "Allocated_cost": 0.1},
+                {"Time": "2024-02-01", "Asset": "SPY", "Action": "exit", "Trade_turnover": 1.0, "Allocated_cost": 0.1},
+                {"Time": "2024-02-01", "Asset": "GLD", "Action": "buy", "Trade_turnover": 1.0, "Allocated_cost": 0.1},
             ],
             "strategy_summary": {"strategy_profile_id": "multi_leg_event_portfolio"},
             "data_quality": {"status": "valid"},

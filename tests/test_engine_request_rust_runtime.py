@@ -360,6 +360,7 @@ def test_rotation_engine_request_executes_selection_directly_in_rust(
         pytest.skip("Rust core is unavailable")
 
     config = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(config)
     _bind_fixture_provider(
         config,
         start_date="2024-01-02",
@@ -576,6 +577,7 @@ def test_daily_rank_engine_request_supports_month_start_rebalance(
         pytest.skip("Rust core is unavailable")
 
     config = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(config)
     _bind_fixture_provider(
         config,
         start_date="2024-01-30",
@@ -585,6 +587,7 @@ def test_daily_rank_engine_request_supports_month_start_rebalance(
     config["computed_fields"][0]["period"] = 1
     config["computed_fields"][1]["period"] = 2
     config["rebalance"]["trigger"]["op"] = "calendar.month_start"
+    config["fill_model"]["price"] = "close_to_close"
     request = request_mod.build_engine_request(config)
     dates = pd.date_range("2024-01-30", periods=4, freq="D")
     close = pd.DataFrame({"AAA": [10, 11, 12, 13], "BBB": [10, 9, 8, 7]}, index=dates)
@@ -603,12 +606,12 @@ def test_daily_rank_engine_request_supports_month_start_rebalance(
 
     summary = direct["results"][0]["summary"]
     assert [event["rebalance"] for event in summary["events"]] == [
-        True,
+        False,
         False,
         True,
         False,
     ]
-    assert len(summary["result_tables"]["rebalance_audit"]) == 2
+    assert len(summary["result_tables"]["rebalance_audit"]) == 1
 
 
 def test_engine_request_batch_accepts_complete_mixed_decision_requests(
@@ -620,6 +623,7 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(
         pytest.skip("Rust core is unavailable")
 
     fixed = json.loads(FIXED_ALLOCATION_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(fixed)
     _bind_fixture_provider(
         fixed,
         start_date="2024-01-02",
@@ -630,6 +634,7 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(
     fixed["risk"]["max_positions"] = 2
     fixed["metadata"]["strategy_id"] = "batch_fixed"
     rotation = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(rotation)
     _bind_fixture_provider(
         rotation,
         start_date="2024-01-02",
@@ -676,6 +681,7 @@ def test_engine_request_batch_accepts_complete_mixed_decision_requests(
     )
 
     rotation_b = json.loads(ROTATION_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(rotation_b)
     _bind_fixture_provider(
         rotation_b,
         start_date="2024-01-02",
@@ -725,6 +731,8 @@ def test_calendar_timeline_shapes_execute_directly_from_engine_request(
         pytest.skip("Rust core is unavailable")
 
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(config)
+    config.get("combo_limits", {}).pop("execution_selection", None)
     config["platform"]["workflow_id"] = "single_backtest"
     config["parameter_domains"] = {}
     _bind_fixture_provider(
@@ -823,6 +831,8 @@ def test_single_asset_cross_signal_executes_directly_from_engine_request(
         pytest.skip("Rust core is unavailable")
 
     config = json.loads(SIGNAL_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(config)
+    config.get("combo_limits", {}).pop("execution_selection", None)
     config["platform"]["workflow_id"] = "single_backtest"
     config["parameter_domains"] = {}
     config["computed_fields"][0]["period"] = 2
@@ -934,6 +944,7 @@ def test_f2d5a_supported_normal_route_bypasses_python_pretrim_and_uses_rust_scor
         "destination_execution_stream_id"
     ] = "execution_1d"
     config["metadata"]["strategy_id"] = "f2d5a_supported_normal"
+    _bind_historical_weight_account(config)
     request = request_mod.build_engine_request(config)
     request["data_requirements"]["external_features"][0]["alignment"][
         "policy_version"
@@ -1151,6 +1162,8 @@ def test_one_minute_execution_to_five_minute_decision_runs_in_rust(
         pytest.skip("Rust core is unavailable")
 
     config = json.loads(SIGNAL_CONFIG.read_text(encoding="utf-8"))
+    _bind_historical_weight_account(config)
+    config.get("combo_limits", {}).pop("execution_selection", None)
     config["platform"]["workflow_id"] = "single_backtest"
     config["parameter_domains"] = {}
     config["computed_fields"][0]["period"] = 1

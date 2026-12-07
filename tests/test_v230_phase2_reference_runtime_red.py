@@ -205,7 +205,7 @@ def test_rust_runtime_reference_projection_is_eligibility_driven() -> None:
     from_v3 = source.split("pub(crate) fn from_v3", 1)[1].split(
         "let adjustment_policy", 1
     )[0]
-    projection = source.split("fn build_reference_frame", 1)[1].split(
+    projection = source.split("fn project_validated_reference_selections", 1)[1].split(
         "fn duration_ns", 1
     )[0]
 

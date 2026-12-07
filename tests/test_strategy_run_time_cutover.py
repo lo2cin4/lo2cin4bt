@@ -27,7 +27,8 @@ EXAMPLE_PATH = (
 SCHEMA_PATH = (
     REPO_ROOT / "backtester" / "contracts" / "strategy" / "strategy-run.schema.json"
 )
-LEGACY_TIME_FIELDS = ("frequency", "interval", "calendar", "timezone")
+LEGACY_TIME_FIELDS = ("frequency", "interval", "timezone")
+LEGACY_BENCHMARK_TIME_FIELDS = (*LEGACY_TIME_FIELDS, "calendar")
 
 
 def _config() -> dict[str, object]:
@@ -70,6 +71,24 @@ def test_strategy_run_rejects_each_legacy_time_field(legacy_field: str) -> None:
     assert report["issues"][0]["path"] == f"data.{legacy_field}"
 
 
+def test_strategy_run_accepts_optional_calendar_without_replacing_execution_calendar() -> None:
+    from backtester.EngineRequest_backtester import build_engine_request
+
+    config = _config()
+    config["data"]["calendar"] = "XHKG"
+    request = build_engine_request(config)
+    requirements = request["data_requirements"]
+    assert requirements["calendar"] == "XHKG"
+    assert requirements["bar_time"]["session_model"]["calendar_id"] == "XNYS"
+
+
+def test_strategy_run_rejects_unknown_optional_calendar() -> None:
+    config = _config()
+    config["data"]["calendar"] = "legacy"
+    with pytest.raises(StrategyRunConfigError, match=r"data\.calendar unsupported calendar id 'legacy'"):
+        normalize_strategy_run_config(config)
+
+
 @pytest.mark.parametrize("missing_field", ("bar_time", "stream_binding"))
 def test_strategy_run_rejects_missing_typed_time_contract(missing_field: str) -> None:
     config = _config()
@@ -87,7 +106,7 @@ def test_strategy_run_rejects_stream_binding_that_does_not_match_graph() -> None
         normalize_strategy_run_config(config)
 
 
-@pytest.mark.parametrize("legacy_field", LEGACY_TIME_FIELDS)
+@pytest.mark.parametrize("legacy_field", LEGACY_BENCHMARK_TIME_FIELDS)
 def test_strategy_run_rejects_nested_benchmark_time_authority(
     legacy_field: str,
 ) -> None:

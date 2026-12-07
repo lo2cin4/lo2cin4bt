@@ -26,19 +26,30 @@ def _normalized_route(prefix: str, route: str) -> str:
     return re.sub(r"\{[^}]+\}", "{}", joined)
 
 
+def _literal_route_paths(tree: ast.AST, receiver: str) -> set[str]:
+    return {
+        decorator.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        and isinstance(decorator.func, ast.Attribute)
+        and isinstance(decorator.func.value, ast.Name)
+        and decorator.func.value.id == receiver
+        and decorator.func.attr in {"get", "post", "put", "delete"}
+        and decorator.args
+        and isinstance(decorator.args[0], ast.Constant)
+        and isinstance(decorator.args[0].value, str)
+    }
+
+
 def _mounted_backend_routes() -> set[str]:
     """Collect direct app routes and routes from factories mounted by app.py."""
 
     api_root = REPO_ROOT / "app" / "api"
     app_source = (api_root / "app.py").read_text(encoding="utf-8")
-    routes = {
-        _normalized_route("", route)
-        for route in re.findall(
-            r'@app\.(?:get|post|put|delete)\(\s*"([^"]*)"',
-            app_source,
-        )
-    }
     tree = ast.parse(app_source)
+    routes = {_normalized_route("", route) for route in _literal_route_paths(tree, "app")}
     imported_factories: dict[str, str] = {}
     for node in tree.body:
         if not isinstance(node, ast.ImportFrom) or not node.module:
@@ -68,10 +79,7 @@ def _mounted_backend_routes() -> set[str]:
         prefix = prefix_match.group(1) if prefix_match else ""
         routes.update(
             _normalized_route(prefix, route)
-            for route in re.findall(
-                r'@router\.(?:get|post|put|delete)\(\s*"([^"]*)"',
-                source,
-            )
+            for route in _literal_route_paths(ast.parse(source), "router")
         )
     return routes
 
@@ -159,8 +167,15 @@ def test_interface_classes_do_not_call_undefined_self_methods() -> None:
     assert missing == []
 
 
-def test_every_workspace_strategy_config_compiles_to_engine_request() -> None:
-    for path in sorted((REPO_ROOT / "workspace" / "runs").glob("strategy-run-*.json")):
+def test_every_run_center_strategy_config_compiles_to_engine_request() -> None:
+    from runtime_contracts.builtin_configs import (
+        INCLUDED_STRATEGY_EXAMPLE_FILENAMES,
+        builtin_configs,
+    )
+
+    configs = builtin_configs(REPO_ROOT, "autorunner")
+    assert configs.keys() == INCLUDED_STRATEGY_EXAMPLE_FILENAMES
+    for path in configs.values():
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
         normalized = normalize_strategy_run_config(raw, source_path=path)
         request = build_engine_request(normalized)
@@ -175,20 +190,29 @@ def test_frontend_api_paths_have_backend_routes() -> None:
         encoding="utf-8"
     )
     backend_routes = _mounted_backend_routes()
+    api_methods = frontend.split("export const api = {", 1)[1]
     frontend_paths = set(
         re.findall(r"(?:getJson|postJson|requestJson)<[^>]+>\(`([^`]+)`", frontend)
     )
     frontend_paths.update(
         re.findall(r"(?:getJson|postJson|requestJson)<[^>]+>\('([^']+)'", frontend)
     )
+    constants = dict(re.findall(r"^const (\w+) = '(/[^']*)'$", frontend, re.MULTILINE))
+    frontend_paths.update(
+        constants[name] for name in re.findall(
+            r"(?:getJson|postJson|requestJson)<[^>]+>\(\s*(\w+)(?=[,)])", api_methods
+        )
+    )
     frontend_paths.add("/backtests/${runId}/${backtestId}/export.csv")
 
     missing = []
     for path in sorted(frontend_paths):
         path_without_query = path.split("?", 1)[0]
-        normalized = "/api/app" + re.sub(
-            r"\$\{[^}]+\}", "{}", path_without_query
+        resolved = re.sub(
+            r"\$\{([^}]+)\}", lambda match: constants.get(match[1], "{}"), path_without_query
         )
+        assert resolved.startswith("/"), f"unresolved route prefix: {path}"
+        normalized = constants["API_BASE"] + resolved
         if normalized not in backend_routes:
             missing.append(normalized)
     assert missing == []
@@ -211,12 +235,19 @@ def test_frontend_requested_artifacts_are_never_silently_substituted() -> None:
 
     assert "fallbackRunId" not in page_sources["MetricsOverviewPage.tsx"]
     assert "fallbackRunId" not in page_sources["WFAPage.tsx"]
-    for name in (
-        "BacktestsPage.tsx",
-        "MetricsOverviewPage.tsx",
-        "ParameterMatrixPage.tsx",
-    ):
-        assert "system will not substitute another" in page_sources[name]
+    backtests = page_sources["BacktestsPage.tsx"]
+    assert "const runId = requestedRunId" in backtests
+    assert "const backtestId = searchBacktestId" in backtests
+    assert "if (!backtestId) return <MissingState" in backtests
+    overview = page_sources["MetricsOverviewPage.tsx"]
+    assert "const runId = search.runId || ''" in overview
+    assert "selectedDetail.data?.run_id === runId && selectedDetail.data?.backtest_id === item.backtest_id" in overview
+    matrix = page_sources["ParameterMatrixPage.tsx"]
+    assert "const runId = requestedRunId" in matrix
+    assert "if (query.error || fullQuery.error || !identitiesMatch)" in matrix
+    wfa = page_sources["WFAPage.tsx"]
+    assert "const runId = search.runId || ''" in wfa
+    assert "if (query.error || !query.data)" in wfa
 
 
 def test_payload_contract_docs_name_the_generated_parameter_payload() -> None:

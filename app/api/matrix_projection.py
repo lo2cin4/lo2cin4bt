@@ -98,7 +98,7 @@ def runtime_identity(service):
     from .service import _matrix_executable_hash
     from . import cash_analysis_contract, matrix_presentation, metrics_contract_payload
     from .payload_builders import strategy_display
-    from metricstracker import PerpetualBenchmarkReport_metricstracker
+    from app.api import benchmark_account_report as PerpetualBenchmarkReport_metricstracker
     from backtester import SavedBenchmark_backtester, EngineRequest_backtester
     from validation_workflow import HeatmapMatrixBuilder_validation_workflow, RobustSelector_validation_workflow
     from validation_workflow import _dense_kmeans, WFAAcceptanceEvaluator_validation_workflow

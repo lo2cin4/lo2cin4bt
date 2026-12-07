@@ -121,16 +121,25 @@ def _python_package_edges() -> dict[str, set[str]]:
         if source not in package_roots:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        for node in ast.walk(tree):
-            modules: list[str] = []
-            if isinstance(node, ast.ImportFrom) and node.module:
-                modules = [node.module]
-            elif isinstance(node, ast.Import):
-                modules = [alias.name for alias in node.names]
-            for module in modules:
-                target = module.split(".", 1)[0]
-                if target in package_roots and target != source:
-                    edges[source].add(target)
+        # A module-level __main__ block is a separate CLI process entry.
+        # All imports reachable when the package is imported remain edges.
+        library_nodes = []
+        for node in tree.body:
+            if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+                library_nodes.extend(node.orelse)
+            else:
+                library_nodes.append(node)
+        for statement in library_nodes:
+            for node in ast.walk(statement):
+                modules: list[str] = []
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    modules = [node.module]
+                elif isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                for module in modules:
+                    target = module.split(".", 1)[0]
+                    if target in package_roots and target != source:
+                        edges[source].add(target)
     return edges
 
 

@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 from dataloader.market_data_bundle import MarketDataBundleV3
 from backtester.EngineRequest_backtester import validate_canonical_candidate_id
+from runtime_contracts.builtin_configs import INCLUDED_STRATEGY_EXAMPLE_FILENAMES as INCLUDED_STRATEGY_EXAMPLE_FILENAMES
 from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 
 from backtester.StrategyRunConfig_backtester import (
@@ -50,21 +51,6 @@ from app.api.shared_chart_series import SharedChartSeriesStore
 from .registry import AppRegistry
 from .module_identity import VALIDATION_WORKFLOW_CANONICAL, module_matches
 
-INCLUDED_STRATEGY_EXAMPLE_FILENAMES = frozenset(
-    {
-        "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
-        "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
-        "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
-        "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
-        "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json",
-        "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
-        "strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json",
-        "strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json",
-        "strategy-run-us-sector-etf-yfinance-monthly-12-1-long-short-rotation-example.json",
-        "strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
-        "strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
-    }
-)
 
 _STAGE_ORDER = [
     "config_validation",

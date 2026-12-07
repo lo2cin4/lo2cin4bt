@@ -163,16 +163,18 @@ def test_failed_publication_reaches_all_waiters_without_false_success(tmp_path, 
 def test_read_failure_preserves_cause_and_releases_lock(tmp_path, monkeypatch):
     service, run_id, _ = _contract_run(tmp_path)
     expected = service.load(run_id)
-    original_open = Path.open
+    from app.api import metrics_contract_payload
+
+    original_read = metrics_contract_payload.io_read_text
     error = PermissionError(errno.EACCES, 'injected index read failure')
 
     def fail_read(path, *args, **kwargs):
         if path.name == 'metrics_overview_payload.json':
             raise error
-        return original_open(path, *args, **kwargs)
+        return original_read(path, *args, **kwargs)
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(Path, 'open', fail_read)
+        scoped.setattr(metrics_contract_payload, 'io_read_text', fail_read)
         with pytest.raises(ValueError, match='Unable to read JSON artifact') as raised:
             service.load(run_id)
     assert raised.value.__cause__ is error

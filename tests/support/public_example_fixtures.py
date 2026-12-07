@@ -458,7 +458,10 @@ def _perpetual_bundle(request, root):
     accounting = dict(artifact.metadata_accounting)
     accounting["reserved_encoded_bytes"] += len(data) + 4096
     artifact = replace(artifact, metadata_accounting=accounting,
-                       source_identity=dict(artifact.source_identity, market_type=market, account_inputs=desc))
+                       source_identity=dict(
+                           artifact.source_identity, market_type=market, account_inputs=desc,
+                           archived_contract_spec_sha256=options["archived_contract_spec_sha256"],
+                       ))
     seal = json.loads(json.dumps(_atomic_seal_request_from_artifacts(artifact, []), default=dict))
     for feature in spec["external_features"]:
         source = feature["source"]

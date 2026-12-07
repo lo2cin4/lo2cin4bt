@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -226,24 +227,22 @@ class _BundleLoaderMixin:
                     if cash_capability.get("execution_timing", {}).get(
                         "reference_policy"
                     ) in {"previous_completed_close", "decision_completed_close"}:
-                        import pandas as pd
-
-                        original_start = pd.Timestamp(
-                            execution_request["window"]["start"]
-                        )
+                        original_start = execution_request["window"]["start"]
+                        start_date, separator, clock = original_start.partition("T")
+                        source_date = date.fromisoformat(start_date)
                         history_months = spec.get("completed_month_history", 0)
                         if history_months:
-                            source_start = original_start.replace(
-                                day=1
-                            ) - pd.DateOffset(months=history_months)
-                            execution_request["financial_start"] = (
-                                original_start.isoformat().replace("+00:00", "Z")
+                            month_index = source_date.year * 12 + source_date.month - 1
+                            year, month_index = divmod(month_index - history_months, 12)
+                            source_date = source_date.replace(
+                                year=year, month=month_index + 1, day=1
                             )
+                            execution_request["financial_start"] = original_start
                         else:
-                            source_start = original_start - pd.Timedelta(days=8)
+                            source_date -= timedelta(days=8)
                         execution_request["window"] = {
                             **execution_request["window"],
-                            "start": source_start.isoformat().replace("+00:00", "Z"),
+                            "start": source_date.isoformat() + separator + clock,
                         }
                     execution_request["cash_quantity_capability"] = dict(
                         cash_capability

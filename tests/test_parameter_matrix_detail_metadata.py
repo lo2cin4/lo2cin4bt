@@ -91,13 +91,14 @@ def test_missing_metadata_enriched_in_memory_only(tmp_path):
 
 
 @pytest.mark.parametrize("axes", [0, 1, 2])
-def test_producer_preserves_metadata_on_every_portfolio_branch(tmp_path, axes, monkeypatch):
-    service, summary, _, sp = fixture(tmp_path)
+def test_producer_preserves_metadata_on_every_portfolio_branch(tmp_path, axes):
+    def add_second_axis(summary):
+        if axes == 2:
+            for index, row in enumerate(summary["rows"]):
+                row["semantic_combo"]["m"] = index + 10
+
+    service, summary, _, sp = fixture(tmp_path, summary_change=add_second_axis)
     service._infer_param_axes = lambda rows: ["n", "m"][:axes]
-    class Builder:
-        def build_payload(self, **kw):
-            return {"rows": copy.deepcopy(kw["rows"])}
-    monkeypatch.setattr(service.heatmap_builder, 'build_payload', Builder().build_payload)
     result = service._build_portfolio_parameter_matrix_payload(
         run_id=RID, overview={"rows": summary["rows"]}, overview_path=sp,
         ranking_config_override=None, acceptance_config_override=None)

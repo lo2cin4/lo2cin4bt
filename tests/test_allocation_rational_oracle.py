@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import exchange_calendars
 import pandas as pd
 import pytest
 from tests.support.allocation_checks import compare
@@ -10,6 +11,7 @@ from tests.support.market_data_v3_fixtures import seal_execution_only_v3_bundle
 from tests.test_engine_request_rust_runtime import (
     FIXED_ALLOCATION_CONFIG,
     _bind_fixture_provider,
+    _bind_historical_weight_account,
 )
 from backtester.EngineRequest_backtester import build_engine_request
 from backtester.ExecutionCapabilityPreflight_backtester import (
@@ -25,15 +27,18 @@ CASES = json.loads(
 @pytest.mark.parametrize("case", CASES, ids=[x["id"] for x in CASES])
 def test_allocation_reviewer_rational_oracle(case, tmp_path):
     config = json.loads(FIXED_ALLOCATION_CONFIG.read_text())
+    _bind_historical_weight_account(config)
+    calendar = exchange_calendars.get_calendar("XNYS")
     dates = []
-    year = 2024
-    day = 2
+    year = 2023
+    session_index = 0
     for i, rebalance in enumerate(case["rebalance_flags"]):
         if i and rebalance:
             year += 1
-            day = 2
-        dates.append(f"{year}-01-{day:02d}")
-        day += 1
+            session_index = 0
+        sessions = calendar.sessions_in_range(f"{year}-01-01", f"{year}-01-31")
+        dates.append(sessions[session_index].date().isoformat())
+        session_index += 1
     _bind_fixture_provider(config, start_date=dates[0], end_date=dates[-1])
     symbols = [f"ASSET{i}" for i in range(len(case["weights"]))]
     config["universe"]["symbols"] = symbols

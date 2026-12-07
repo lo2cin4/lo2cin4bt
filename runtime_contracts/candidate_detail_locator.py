@@ -123,7 +123,7 @@ def _validated_summary_reference(
             )
         )
         # Reuse the real native schema and mandatory-check contract, no new financial validator.
-        from backtester.PerpetualResult_backtester import _validate_native_report
+        from .perpetual_result import _validate_native_report
 
         _validate_native_report(native, envelope.get("result_validation"))
         if envelope.get("perpetual_backtest_result") != native or native.get(

@@ -34,6 +34,9 @@ def _benchmark_request() -> tuple[dict, dict]:
 
 def _provider_request(provider: str) -> dict:
     config = json.loads(LONG_SHORT_CONFIG.read_text(encoding="utf-8"))
+    config["simulation"] = {"account": {"balance_mode": "normalized_equity"}}
+    config["data"].pop("tradable_benchmark", None)
+    config.pop("instrument_terms", None)
     data = config["data"]
     data.pop("benchmark", None)
     data.update(
