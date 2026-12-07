@@ -247,6 +247,18 @@ def test_focus_security_and_state(gateway: Gateway) -> None:
     assert status == 200
     assert json.loads(body) == {"seq": 1, "latest": event}
 
+    status, _, body = _request(
+        port,
+        FOCUS,
+        method="POST",
+        payload={"route": "/metrics", "search": {"run_id": "offline-run"}},
+        headers=origin,
+    )
+    assert status == 200, body
+    event = json.loads(body)
+    assert event["path"] == "/metrics"
+    assert event["search"] == {"runId": "offline-run"}
+
 
 def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
     from app.api.service import AppAPIService

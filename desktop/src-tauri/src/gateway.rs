@@ -100,6 +100,7 @@ struct FocusEvent {
 
 #[derive(Deserialize)]
 struct FocusRequest {
+    #[serde(alias = "route")]
     path: String,
     #[serde(default)]
     search: std::collections::BTreeMap<String, String>,
@@ -211,6 +212,11 @@ impl Gateway {
         let Ok(mut request) = serde_json::from_slice::<FocusRequest>(&body.to_bytes()) else {
             return error(StatusCode::BAD_REQUEST, "Invalid UI focus payload.");
         };
+        if let Some(run_id) = request.search.remove("run_id") {
+            if request.search.insert("runId".into(), run_id).is_some() {
+                return error(StatusCode::BAD_REQUEST, "Specify only one run ID.");
+            }
+        }
         let path = python_trim(&request.path);
         if !ALLOWED_UI_ROUTES.contains(&path) {
             return error(

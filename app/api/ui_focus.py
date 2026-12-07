@@ -10,7 +10,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 ALLOWED_UI_ROUTES = frozenset(
     {
@@ -27,7 +27,7 @@ ALLOWED_SEARCH_KEYS = frozenset({"runId", "backtestId", "tab", "candidateId"})
 
 
 class UiFocusRequest(BaseModel):
-    path: str
+    path: str = Field(validation_alias=AliasChoices("path", "route"))
     search: Dict[str, str] = Field(default_factory=dict)
     reason: str = ""
 
@@ -40,7 +40,11 @@ def validate_ui_focus(path: str, search: Dict[str, str] | None = None) -> Dict[s
             f"Unsupported UI route {path!r}. Allowed routes: {sorted(ALLOWED_UI_ROUTES)}"
         )
     cleaned_search: Dict[str, str] = {}
+    if search and "run_id" in search and "runId" in search:
+        raise ValueError("Specify only one run ID.")
     for key, value in (search or {}).items():
+        if key == "run_id":
+            key = "runId"
         if key not in ALLOWED_SEARCH_KEYS:
             raise ValueError(
                 f"Unsupported search parameter {key!r}. Allowed keys: {sorted(ALLOWED_SEARCH_KEYS)}"

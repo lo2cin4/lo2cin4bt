@@ -123,6 +123,15 @@ def test_mcp_roundtrip_against_live_fastapi_testclient(tmp_path: Path) -> None:
         bad = client.post("/api/app/ui/focus", json={"path": "https://evil.example"}, headers={"Origin": "http://127.0.0.1:2424"})
         assert bad.status_code == 422
 
+        response = client.post(
+            "/api/app/ui/focus",
+            json={"route": "/metrics", "search": {"run_id": "offline-run"}},
+            headers={"Origin": "http://127.0.0.1:2424"},
+        )
+        assert response.status_code == 200
+        assert response.json()["path"] == "/metrics"
+        assert response.json()["search"] == {"runId": "offline-run"}
+
 
 def test_build_mcp_client_config_and_hub_monotonic_seq() -> None:
     cfg = build_mcp_client_config(python_executable="python", repo_root=REPO_ROOT)
