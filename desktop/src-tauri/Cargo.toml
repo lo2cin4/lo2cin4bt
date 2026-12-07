@@ -1,0 +1,16 @@
+[package]
+name = "lo2cin4bt-desktop"
+version = "2.4.0-dev"
+description = "Cross-platform Tauri v2 desktop workbench shell for lo2cin4bt"
+authors = ["lo2cin4"]
+license = "CC-BY-NC-4.0"
+edition = "2021"
+rust-version = "1.82"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -352,6 +352,26 @@ function MetricsLayout({ children }: PropsWithChildren) {
 
 function RouterView() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (memberEmbed || typeof EventSource === 'undefined') return
+    const stream = new EventSource('/api/app/ui/events')
+    const onFocus = (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(String(event.data || '{}'))
+        if (typeof data?.path === 'string' && data.path.startsWith('/')) {
+          navigate({ to: data.path, search: data.search && typeof data.search === 'object' ? data.search : undefined })
+        }
+      } catch {
+        // Ignore malformed SSE frames.
+      }
+    }
+    stream.addEventListener('focus', onFocus as EventListener)
+    return () => {
+      stream.removeEventListener('focus', onFocus as EventListener)
+      stream.close()
+    }
+  }, [navigate])
   const route = pathname === '/'
     ? lazyPage(<CommandCenterPage />)
     : pathname === '/run-center'

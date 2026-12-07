@@ -23,6 +23,7 @@ from .service import AppAPIService
 from .shared_chart_series import ResponseBudgetExceededError
 from .composition_routes import composition_router
 from .composition_export_routes import composition_export_router
+from .ui_focus import ui_focus_router
 from .candidate_detail_contract import CandidateDetailContractError
 from app.runtime.result_package import ResultPackageError
 from runtime_contracts.candidate_detail_locator import CandidateDetailLocatorError
@@ -254,6 +255,7 @@ def create_app(
     app.state.app_service = service
     app.include_router(composition_router(service))
     app.include_router(composition_export_router(service))
+    app.include_router(ui_focus_router())
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
     @app.exception_handler(HTTPException)
