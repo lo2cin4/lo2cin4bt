@@ -2,236 +2,395 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>lo2cin4bt</title>
   <style>
     :root {
-      --bg: #0c0b09;
-      --surface: rgba(20, 18, 14, 0.95);
-      --gold: #d8b268;
-      --gold-bright: #f4d694;
-      --gold-dim: rgba(216, 178, 104, 0.28);
-      --text: #f3eee3;
-      --muted: #9e9687;
+      --bg-0: #090a0d;
+      --bg-1: #0f1116;
+      --surface: rgba(255, 255, 255, 0.025);
+      --border: rgba(226, 194, 126, 0.22);
+      --border-soft: rgba(255, 255, 255, 0.06);
+      --gold-bright: #f3dba2;
+      --gold: #d6b267;
+      --gold-dim: rgba(214, 178, 103, 0.55);
+      --text: #f5f3ee;
+      --muted: #8b8f9c;
     }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
     html, body {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: transparent;
-      font-family: "Segoe UI", "PingFang TC", "Noto Sans TC", sans-serif;
+      background: var(--bg-0);
+      font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", "Microsoft JhengHei UI", sans-serif;
+      color: var(--text);
       user-select: none;
-      -webkit-user-select: none;
+      -webkit-font-smoothing: antialiased;
     }
+
     .frame {
       position: relative;
       width: 100%;
       height: 100%;
+      padding: 32px 36px 28px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: 34px 38px 26px;
-      border-radius: 22px;
       background:
-        radial-gradient(circle at 82% 18%, rgba(216, 178, 104, 0.20), transparent 46%),
-        radial-gradient(circle at 18% 88%, rgba(216, 178, 104, 0.12), transparent 52%),
-        var(--surface);
-      border: 1px solid rgba(216, 178, 104, 0.38);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(244, 214, 148, 0.22);
-      transition: opacity 180ms ease, transform 180ms ease;
-      cursor: pointer;
+        radial-gradient(680px 320px at 82% -10%, rgba(214, 178, 103, 0.14), transparent 62%),
+        radial-gradient(460px 260px at 10% 110%, rgba(214, 178, 103, 0.07), transparent 65%),
+        linear-gradient(165deg, var(--bg-1) 0%, var(--bg-0) 100%);
+      border: 1px solid var(--border);
+      transition: opacity 0.16s ease-out;
     }
-    .frame.leaving {
+
+    .frame.fade-out {
       opacity: 0;
-      transform: scale(1.02);
     }
-    .top {
+
+    .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 16px;
     }
+
     .brand {
-      font-family: Georgia, "Times New Roman", serif;
-      font-size: 34px;
-      font-weight: 700;
-      letter-spacing: 1px;
-      background: linear-gradient(120deg, var(--gold) 0%, var(--gold-bright) 48%, var(--gold) 100%);
-      background-size: 200% auto;
-      -webkit-background-clip: text;
-      color: transparent;
-      animation: shimmer 2.2s linear infinite;
+      display: flex;
+      align-items: center;
+      gap: 14px;
     }
-    @keyframes shimmer {
-      0% { background-position: 0% center; }
-      100% { background-position: 200% center; }
+
+    .mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(145deg, rgba(243, 219, 162, 0.16), rgba(214, 178, 103, 0.04));
+      border: 1px solid rgba(243, 219, 162, 0.34);
+      box-shadow: 0 0 22px rgba(214, 178, 103, 0.16);
+      flex-shrink: 0;
     }
-    .badge {
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 11px;
-      letter-spacing: 0.8px;
-      color: var(--gold-bright);
-      background: rgba(216, 178, 104, 0.12);
-      border: 1px solid var(--gold-dim);
-    }
-    .stage {
-      position: relative;
-      height: 118px;
-      margin: 10px 0 6px;
-      border-radius: 14px;
-      background: rgba(8, 7, 5, 0.65);
-      border: 1px solid rgba(216, 178, 104, 0.16);
-      overflow: hidden;
-    }
-    .grid-line {
-      stroke: rgba(216, 178, 104, 0.08);
-      stroke-width: 1;
-    }
-    .curve-glow {
-      fill: none;
-      stroke: rgba(244, 214, 148, 0.42);
-      stroke-width: 6.5;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      filter: blur(4px);
-      stroke-dasharray: 560;
-      stroke-dashoffset: 560;
-    }
-    .curve {
-      fill: none;
-      stroke: url(#goldStroke);
-      stroke-width: 2.8;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      stroke-dasharray: 560;
-      stroke-dashoffset: 560;
-    }
-    .curve-area {
-      fill: url(#goldArea);
-      opacity: 0;
-    }
-    .pulse-dot {
-      fill: var(--gold-bright);
-      opacity: 0;
-    }
-    .playing .curve-glow,
-    .playing .curve {
-      animation: drawCurve 920ms cubic-bezier(0.22, 0.9, 0.3, 1) forwards;
-    }
-    .playing .curve-area {
-      animation: fadeArea 520ms ease 360ms forwards;
-    }
-    .playing .pulse-dot {
-      animation: dotIn 220ms ease 860ms forwards, dotPulse 1.4s ease-in-out 1050ms infinite;
-    }
-    @keyframes drawCurve { to { stroke-dashoffset: 0; } }
-    @keyframes fadeArea { to { opacity: 1; } }
-    @keyframes dotIn { to { opacity: 1; } }
-    @keyframes dotPulse {
-      0%, 100% { r: 4.2; opacity: 1; }
-      50% { r: 7; opacity: 0.65; }
-    }
-    .bottom {
+
+    .brand-copy {
       display: flex;
       flex-direction: column;
-      gap: 9px;
+      gap: 2px;
     }
-    .status-row {
+
+    .title-row {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 12px;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .wordmark {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--text);
+      line-height: 1.1;
+    }
+
+    .version-chip {
+      font-family: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: var(--gold-bright);
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(214, 178, 103, 0.12);
+      border: 1px solid rgba(214, 178, 103, 0.32);
+      white-space: nowrap;
+    }
+
+    .subtitle {
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
       color: var(--muted);
     }
-    .status-text {
-      color: var(--text);
-      letter-spacing: 0.3px;
-    }
-    .hint {
+
+    .engine-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
       font-size: 11px;
-      color: rgba(216, 178, 104, 0.72);
+      color: var(--muted);
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-soft);
+      white-space: nowrap;
     }
-    .bar {
+
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--gold-bright);
+      box-shadow: 0 0 8px var(--gold);
+      animation: pulseDot 1.2s ease-in-out infinite;
+    }
+
+    .chart-card {
+      position: relative;
+      height: 186px;
+      border-radius: 14px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0.008) 100%);
+      border: 1px solid var(--border-soft);
+      overflow: hidden;
+      padding: 14px 18px 10px;
+    }
+
+    .chart-card::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 14px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      pointer-events: none;
+    }
+
+    .chart-meta {
+      position: absolute;
+      top: 12px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: rgba(139, 143, 156, 0.72);
+      z-index: 2;
+    }
+
+    .chart-meta span.metric {
+      color: var(--gold);
+    }
+
+    .chart-card svg {
       width: 100%;
-      height: 4px;
+      height: 100%;
+      display: block;
+    }
+
+    .curve-line {
+      stroke-dasharray: 760;
+      stroke-dashoffset: 760;
+    }
+
+    .curve-area {
+      opacity: 0;
+    }
+
+    .curve-tip {
+      opacity: 0;
+      transform-origin: 536px 34px;
+    }
+
+    .playing .curve-line {
+      animation: drawCurve 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .playing .curve-area {
+      animation: fadeArea 0.75s ease-out 0.12s forwards;
+    }
+
+    .playing .curve-tip {
+      animation: popTip 0.32s cubic-bezier(0.16, 1, 0.3, 1) 0.72s forwards;
+    }
+
+    .footer {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .status-text {
+      color: #d7d8de;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+    }
+
+    .status-text.error {
+      color: #f48771;
+    }
+
+    .status-meta {
+      font-family: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+      font-size: 11px;
+      color: var(--gold-dim);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 2px;
       border-radius: 999px;
-      background: rgba(216, 178, 104, 0.14);
+      background: rgba(255, 255, 255, 0.08);
       overflow: hidden;
     }
-    .bar-fill {
-      width: 38%;
+
+    .progress-bar {
+      width: 36%;
       height: 100%;
       border-radius: 999px;
       background: linear-gradient(90deg, transparent, var(--gold), var(--gold-bright));
-      animation: sweep 1.15s ease-in-out infinite;
+      animation: slideBar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
     }
-    @keyframes sweep {
+
+    .progress-bar.done {
+      width: 100%;
+      animation: none;
+      background: linear-gradient(90deg, var(--gold), var(--gold-bright));
+      transition: width 0.18s ease-out;
+    }
+
+    @keyframes drawCurve {
+      to { stroke-dashoffset: 0; }
+    }
+
+    @keyframes fadeArea {
+      to { opacity: 1; }
+    }
+
+    @keyframes popTip {
+      0% { opacity: 0; transform: scale(0.4); }
+      100% { opacity: 1; transform: scale(1); }
+    }
+
+    @keyframes slideBar {
       0% { transform: translateX(-110%); }
-      100% { transform: translateX(310%); }
+      100% { transform: translateX(340%); }
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 0.5; transform: scale(0.9); }
+      50% { opacity: 1; transform: scale(1.15); }
     }
   </style>
 </head>
 <body>
-  <main class="frame" id="splashFrame" title="點擊即可跳過動畫">
-    <div class="top" data-tauri-drag-region>
-      <div class="brand">lo2cin4bt</div>
-      <div class="badge">v2.4 DESKTOP</div>
+  <div class="frame" id="splash-frame">
+    <div class="header">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M4 17.5L9.2 12.6L13 15.2L20 6.5" stroke="#f3dba2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="20" cy="6.5" r="2.2" fill="#f3dba2"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <div class="title-row">
+            <span class="wordmark">lo2cin4bt</span>
+            <span class="version-chip">v2.4</span>
+          </div>
+          <div class="subtitle">Quantitative Backtesting Workbench</div>
+        </div>
+      </div>
+      <div class="engine-tag">
+        <span class="live-dot"></span>
+        <span>RUST CORE</span>
+      </div>
     </div>
 
-    <div class="stage" aria-hidden="true">
-      <svg viewBox="0 0 444 118" width="100%" height="100%" preserveAspectRatio="none">
+    <div class="chart-card">
+      <div class="chart-meta">
+        <span>EQUITY TRAJECTORY</span>
+        <span class="metric">DETERMINISTIC ENGINE</span>
+      </div>
+      <svg viewBox="0 0 560 154" fill="none" preserveAspectRatio="none" aria-hidden="true">
         <defs>
-          <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#9e7a3b" />
-            <stop offset="55%" stop-color="#d8b268" />
-            <stop offset="100%" stop-color="#f8e1a6" />
+          <linearGradient id="goldStroke" x1="0" y1="0" x2="560" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#9e7f42"/>
+            <stop offset="55%" stop-color="#d6b267"/>
+            <stop offset="100%" stop-color="#fae6b4"/>
           </linearGradient>
-          <linearGradient id="goldArea" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="rgba(216,178,104,0.30)" />
-            <stop offset="100%" stop-color="rgba(216,178,104,0.0)" />
+          <linearGradient id="goldFill" x1="0" y1="24" x2="0" y2="150" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#e4c37b" stop-opacity="0.24"/>
+            <stop offset="75%" stop-color="#d6b267" stop-opacity="0.04"/>
+            <stop offset="100%" stop-color="#d6b267" stop-opacity="0"/>
           </linearGradient>
+          <filter id="glow" x="-10%" y="-20%" width="120%" height="140%">
+            <feGaussianBlur stdDeviation="2.6" result="blur"/>
+            <feMerge>
+              <feMergeNode in="blur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
         </defs>
-        <line class="grid-line" x1="0" y1="29" x2="444" y2="29" />
-        <line class="grid-line" x1="0" y1="59" x2="444" y2="59" />
-        <line class="grid-line" x1="0" y1="89" x2="444" y2="89" />
-        <path class="curve-area" d="M16 98 L64 90 L108 94 L152 74 L198 78 L246 56 L292 62 L342 35 L388 41 L426 18 L426 118 L16 118 Z" />
-        <path class="curve-glow" d="M16 98 L64 90 L108 94 L152 74 L198 78 L246 56 L292 62 L342 35 L388 41 L426 18" />
-        <path class="curve" d="M16 98 L64 90 L108 94 L152 74 L198 78 L246 56 L292 62 L342 35 L388 41 L426 18" />
-        <circle class="pulse-dot" cx="426" cy="18" r="4.2" />
+
+        <g stroke="rgba(255,255,255,0.045)" stroke-width="1">
+          <line x1="0" y1="42" x2="560" y2="42"/>
+          <line x1="0" y1="78" x2="560" y2="78"/>
+          <line x1="0" y1="114" x2="560" y2="114"/>
+          <line x1="140" y1="24" x2="140" y2="146" stroke-dasharray="2 4"/>
+          <line x1="280" y1="24" x2="280" y2="146" stroke-dasharray="2 4"/>
+          <line x1="420" y1="24" x2="420" y2="146" stroke-dasharray="2 4"/>
+        </g>
+
+        <path class="curve-area" d="M 16 134 C 58 130, 74 118, 112 121 C 150 124, 174 96, 214 100 C 254 104, 282 76, 326 80 C 370 84, 398 52, 444 58 C 482 62, 508 42, 536 34 L 536 146 L 16 146 Z" fill="url(#goldFill)"/>
+        <path class="curve-line" d="M 16 134 C 58 130, 74 118, 112 121 C 150 124, 174 96, 214 100 C 254 104, 282 76, 326 80 C 370 84, 398 52, 444 58 C 482 62, 508 42, 536 34" stroke="url(#goldStroke)" stroke-width="2.5" stroke-linecap="round" filter="url(#glow)"/>
+        <g class="curve-tip">
+          <circle cx="536" cy="34" r="9" fill="rgba(243, 219, 162, 0.18)"/>
+          <circle cx="536" cy="34" r="3.8" fill="#fae6b4"/>
+        </g>
       </svg>
     </div>
 
-    <div class="bottom">
+    <div class="footer">
       <div class="status-row">
-        <span class="status-text" id="status">正在啟動本機量化回測核心…</span>
-        <span class="hint">點擊略過 · Rust Core</span>
+        <span class="status-text" id="status-text">正在連線本機回測核心…</span>
+        <span class="status-meta" id="status-meta">LOCALHOST :2424</span>
       </div>
-      <div class="bar"><div class="bar-fill"></div></div>
+      <div class="progress-track">
+        <div class="progress-bar" id="progress-bar"></div>
+      </div>
     </div>
-  </main>
+  </div>
 
   <script>
-    const frame = document.getElementById('splashFrame');
-    const invoke = window.__TAURI__?.core?.invoke;
+    const frame = document.getElementById("splash-frame");
+    const statusText = document.getElementById("status-text");
+    const statusMeta = document.getElementById("status-meta");
+    const progressBar = document.getElementById("progress-bar");
+
+    window.__lo2cin4btSetStatus = (message, isError) => {
+      if (statusText) {
+        statusText.textContent = message;
+        statusText.classList.toggle("error", Boolean(isError));
+      }
+    };
 
     window.__lo2cin4btFadeOut = () => {
-      frame?.classList.add('leaving');
+      if (progressBar) progressBar.classList.add("done");
+      if (statusText) statusText.textContent = "工作台就緒";
+      if (statusMeta) statusMeta.textContent = "READY";
+      frame.classList.add("fade-out");
     };
 
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        frame?.classList.add('playing');
-        if (typeof invoke === 'function') {
-          invoke('splash_painted').catch(() => {});
-        }
+        frame.classList.add("playing");
+        window.__TAURI__?.core?.invoke("splash_painted").catch(() => {});
       });
-    });
-
-    frame?.addEventListener('click', () => {
-      if (typeof invoke === 'function') {
-        invoke('skip_splash').catch(() => {});
-      }
     });
   </script>
 </body>

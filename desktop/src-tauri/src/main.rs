@@ -14,20 +14,23 @@ use tauri::{LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewWindow}
 
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 2424;
+const WINDOW_STATE_VERSION: u8 = 2;
 const MIN_MAIN_WIDTH: f64 = 1080.0;
 const MIN_MAIN_HEIGHT: f64 = 700.0;
-const MAX_DEFAULT_WIDTH: f64 = 1720.0;
-const MAX_DEFAULT_HEIGHT: f64 = 1040.0;
+const MAX_DEFAULT_WIDTH: f64 = 1920.0;
+const MAX_DEFAULT_HEIGHT: f64 = 1140.0;
+const MIN_SPLASH_VISIBLE_MS: u64 = 900;
 
 struct BackendChild(Mutex<Option<Child>>);
 
 struct SplashSync {
     painted: AtomicBool,
-    skipped: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedWindowState {
+    #[serde(default)]
+    version: u8,
     width: f64,
     height: f64,
     x: f64,
@@ -51,11 +54,6 @@ fn splash_painted(state: tauri::State<'_, SplashSync>) {
     state.painted.store(true, Ordering::SeqCst);
 }
 
-#[tauri::command]
-fn skip_splash(state: tauri::State<'_, SplashSync>) {
-    state.skipped.store(true, Ordering::SeqCst);
-}
-
 fn window_state_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     let dir = app.path().app_config_dir().ok()?;
     Some(dir.join("window-state.json"))
@@ -65,7 +63,8 @@ fn load_window_state(app: &tauri::AppHandle) -> Option<SavedWindowState> {
     let path = window_state_path(app)?;
     let raw = fs::read_to_string(path).ok()?;
     let parsed: SavedWindowState = serde_json::from_str(&raw).ok()?;
-    if parsed.width >= MIN_MAIN_WIDTH
+    if parsed.version == WINDOW_STATE_VERSION
+        && parsed.width >= MIN_MAIN_WIDTH
         && parsed.height >= MIN_MAIN_HEIGHT
         && parsed.width <= 7680.0
         && parsed.height <= 4320.0
@@ -94,6 +93,7 @@ fn save_window_state(app: &tauri::AppHandle, window: &WebviewWindow) {
         return;
     }
     let state = SavedWindowState {
+        version: WINDOW_STATE_VERSION,
         width: logical_w,
         height: logical_h,
         x: (pos.x as f64 / scale).round(),
@@ -118,23 +118,21 @@ fn apply_optimal_window_geometry(app: &tauri::AppHandle, window: &WebviewWindow)
         return;
     }
 
-    // First launch: compute optimal geometry from the active monitor's logical work area.
+    // First launch: maximize on standard laptop/1080p work areas, or open generously
+    // (92% x 92%, clamped up to 1920x1140) on 2K/4K/ultrawide displays.
     if let Ok(Some(monitor)) = window.current_monitor() {
         let scale = monitor.scale_factor().max(0.5);
         let work = monitor.work_area();
         let work_w = work.size.width as f64 / scale;
         let work_h = work.size.height as f64 / scale;
 
-        // Compact/laptop displays (e.g. 1080p at 125% DPI or 13-14" MacBook) start maximized
-        // so side-by-side benchmark charts and wide tables never clip behind the taskbar.
-        if work_w <= 1560.0 || work_h <= 920.0 {
+        if work_w <= 1680.0 || work_h <= 960.0 {
             let _ = window.maximize();
             return;
         }
 
-        // Large 2K/4K displays use 86% x 88% of logical work area (clamped cleanly) and centered.
-        let target_w = (work_w * 0.86).clamp(1280.0, MAX_DEFAULT_WIDTH).round();
-        let target_h = (work_h * 0.88).clamp(780.0, MAX_DEFAULT_HEIGHT).round();
+        let target_w = (work_w * 0.92).clamp(1360.0, MAX_DEFAULT_WIDTH).round();
+        let target_h = (work_h * 0.92).clamp(840.0, MAX_DEFAULT_HEIGHT).round();
         let _ = window.set_size(LogicalSize::new(target_w, target_h));
         let _ = window.center();
     }
@@ -149,7 +147,7 @@ fn is_backend_healthy(host: &str, port: u16) -> bool {
         Ok(conn) => conn,
         Err(_) => return false,
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let request = format!(
         "GET /api/app/health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
@@ -157,11 +155,15 @@ fn is_backend_healthy(host: &str, port: u16) -> bool {
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
-    let mut response = String::new();
-    if stream.read_to_string(&mut response).is_err() {
-        return false;
-    }
-    response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200")
+    // Read only the initial status-line chunk instead of waiting for TCP EOF,
+    // which avoids false timeouts on keep-alive HTTP servers.
+    let mut buf = [0u8; 512];
+    let n = match stream.read(&mut buf) {
+        Ok(bytes) if bytes > 0 => bytes,
+        _ => return false,
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
 }
 
 fn locate_repo_root() -> Option<PathBuf> {
@@ -172,13 +174,13 @@ fn locate_repo_root() -> Option<PathBuf> {
         }
     }
     let mut probe_dirs = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        probe_dirs.push(cwd);
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             probe_dirs.push(parent.to_path_buf());
         }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        probe_dirs.push(cwd);
     }
     for start in probe_dirs {
         let mut cursor: Option<&Path> = Some(start.as_path());
@@ -228,6 +230,15 @@ fn spawn_local_backend(host: &str, port: u16) -> Option<Child> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
+    if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+        if let Some(parent) = repo_root.parent() {
+            let shared_target = parent.join(".cache").join("rust-target");
+            if shared_target.is_dir() {
+                cmd.env("CARGO_TARGET_DIR", shared_target);
+            }
+        }
+    }
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -244,20 +255,20 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_PORT);
-    let skip_splash_env = std::env::var("LO2CIN4BT_SKIP_SPLASH").ok().as_deref() == Some("1");
 
     let app = tauri::Builder::default()
         .manage(BackendChild(Mutex::new(None)))
         .manage(SplashSync {
             painted: AtomicBool::new(false),
-            skipped: AtomicBool::new(skip_splash_env),
         })
-        .invoke_handler(tauri::generate_handler![splash_painted, skip_splash])
+        .invoke_handler(tauri::generate_handler![splash_painted])
         .setup(move |app| {
             let handle = app.handle().clone();
             let host_bg = host.clone();
             std::thread::spawn(move || {
-                // Start navigating main window as soon as backend is healthy so it pre-renders underneath.
+                let splash_started = Instant::now();
+
+                // Probe or launch the local backend immediately in parallel with the splash animation.
                 let mut backend_ready = is_backend_healthy(&host_bg, port);
                 if !backend_ready {
                     if let Some(child) = spawn_local_backend(&host_bg, port) {
@@ -267,57 +278,56 @@ fn main() {
                             }
                         }
                     }
-                    let deadline = Instant::now() + Duration::from_secs(45);
+                    let deadline = Instant::now() + Duration::from_secs(30);
                     while Instant::now() < deadline {
                         if is_backend_healthy(&host_bg, port) {
                             backend_ready = true;
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(180));
+                        std::thread::sleep(Duration::from_millis(120));
                     }
                 }
 
-                if backend_ready {
-                    if let Some(main_window) = handle.get_webview_window("main") {
-                        apply_optimal_window_geometry(&handle, &main_window);
-                        if let Ok(url) = Url::parse(&format!("http://{host_bg}:{port}/")) {
-                            let _ = main_window.navigate(url);
-                        }
+                if !backend_ready {
+                    if let Some(splash_window) = handle.get_webview_window("splash") {
+                        let _ = splash_window.eval(
+                            "window.__lo2cin4btSetStatus?.('無法連線本機核心 (:2424)，請確認 .venv 與 main.py 可正常啟動', true)",
+                        );
+                    }
+                    return;
+                }
+
+                // Pre-load the workbench inside the hidden main window while the curve completes.
+                if let Some(main_window) = handle.get_webview_window("main") {
+                    apply_optimal_window_geometry(&handle, &main_window);
+                    if let Ok(url) = Url::parse(&format!("http://{host_bg}:{port}/")) {
+                        let _ = main_window.navigate(url);
                     }
                 }
 
-                // Wait until the splash WebView actually paints frame 1 (bounded 1.2s fallback),
-                // then allow the 1.15s golden equity-curve draw animation to complete unless skipped.
+                // Ensure the user sees the crisp ~0.9s curve draw animation, then enter immediately
+                // without any extra artificial pause when the backend took longer than 0.9s.
                 if let Some(sync) = handle.try_state::<SplashSync>() {
-                    if !sync.skipped.load(Ordering::SeqCst) {
-                        let paint_deadline = Instant::now() + Duration::from_millis(1200);
-                        while !sync.painted.load(Ordering::SeqCst)
-                            && !sync.skipped.load(Ordering::SeqCst)
-                            && Instant::now() < paint_deadline
-                        {
-                            std::thread::sleep(Duration::from_millis(25));
-                        }
-                        let anim_deadline = Instant::now() + Duration::from_millis(1150);
-                        while !sync.skipped.load(Ordering::SeqCst)
-                            && Instant::now() < anim_deadline
-                        {
-                            std::thread::sleep(Duration::from_millis(30));
-                        }
+                    let paint_wait = Instant::now() + Duration::from_millis(600);
+                    while !sync.painted.load(Ordering::SeqCst) && Instant::now() < paint_wait {
+                        std::thread::sleep(Duration::from_millis(20));
                     }
                 }
+                let min_duration = Duration::from_millis(MIN_SPLASH_VISIBLE_MS);
+                if let Some(remaining) = min_duration.checked_sub(splash_started.elapsed()) {
+                    std::thread::sleep(remaining);
+                }
 
-                if backend_ready {
-                    if let Some(splash_window) = handle.get_webview_window("splash") {
-                        let _ = splash_window.eval("window.__lo2cin4btFadeOut?.()");
-                        std::thread::sleep(Duration::from_millis(180));
-                    }
-                    if let Some(main_window) = handle.get_webview_window("main") {
-                        let _ = main_window.show();
-                        let _ = main_window.set_focus();
-                    }
-                    if let Some(splash_window) = handle.get_webview_window("splash") {
-                        let _ = splash_window.close();
-                    }
+                if let Some(splash_window) = handle.get_webview_window("splash") {
+                    let _ = splash_window.eval("window.__lo2cin4btFadeOut?.()");
+                    std::thread::sleep(Duration::from_millis(160));
+                }
+                if let Some(main_window) = handle.get_webview_window("main") {
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
+                }
+                if let Some(splash_window) = handle.get_webview_window("splash") {
+                    let _ = splash_window.close();
                 }
             });
             Ok(())

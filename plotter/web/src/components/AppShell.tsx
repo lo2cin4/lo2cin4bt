@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from 'react'
 import { useIsFetching } from '@tanstack/react-query'
 import type { PropsWithChildren } from 'react'
 
@@ -5,6 +6,10 @@ import { Link, useRouterState } from '../routing'
 
 import { useCopy } from '../i18n'
 import { useAppStore } from '../store'
+
+const CopilotDrawer = lazy(() =>
+  import('./CopilotDrawer').then((module) => ({ default: module.CopilotDrawer })),
+)
 
 const NAV_ITEMS = [
   { to: '/', labelKey: 'nav.commandCenter' },
@@ -26,6 +31,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const language = useAppStore((state) => state.language)
   const setLanguage = useAppStore((state) => state.setLanguage)
+  const [copilotOpen, setCopilotOpen] = useState(false)
   const t = useCopy(language)
   const promotion = (
     <section className="sidebar-cta" aria-label={t('sidebarCta.label')}>
@@ -70,6 +76,21 @@ export function AppShell({ children }: PropsWithChildren) {
               </> : t(item.labelKey)}
             </Link>
           ))}
+          <button
+            type="button"
+            className={`nav-link ${copilotOpen ? 'active' : ''}`}
+            onClick={() => setCopilotOpen(true)}
+            style={{
+              marginTop: 6,
+              border: '1px solid rgba(214, 178, 103, 0.34)',
+              background: 'rgba(214, 178, 103, 0.08)',
+              color: '#f3dba2',
+              textAlign: 'left',
+              cursor: 'pointer',
+            }}
+          >
+            ✦ {language === 'zh-Hant' ? 'AI Copilot' : 'AI Copilot'}
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-promotion">{promotion}</div>
@@ -95,6 +116,11 @@ export function AppShell({ children }: PropsWithChildren) {
         {children}
       </main>
       <footer className="mobile-promotion">{promotion}</footer>
+      {copilotOpen && (
+        <Suspense fallback={null}>
+          <CopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }
