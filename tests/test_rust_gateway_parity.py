@@ -1,6 +1,8 @@
 """Exercise the built Rust gateway against the repository's Python API."""
 
+import base64
 import http.client
+import http.server
 import json
 import os
 import re
@@ -10,8 +12,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 from urllib.parse import urljoin
 
@@ -21,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
 HEALTH = "/api/app/health"
 FOCUS = "/api/app/ui/focus"
+COPILOT_CONFIG = "/api/app/copilot/config"
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 
 
@@ -43,6 +48,9 @@ def _desktop_binary() -> Path:
             target / profile / "lo2cin4bt-desktop.exe"
             for profile in (Path("release"), Path(WINDOWS_TARGET) / "release")
         ]
+        # Cargo can link a new image even when Windows has the top-level
+        # release executable open in a running desktop session.
+        candidates.extend(path.parent / "deps" / "lo2cin4bt_desktop.exe" for path in candidates[:])
         binaries = [candidate for candidate in candidates if candidate.is_file()]
         if binaries:
             return max(binaries, key=lambda path: path.stat().st_mtime_ns).resolve()
@@ -116,7 +124,7 @@ def _cold_health(process: subprocess.Popen[bytes], port: int, log: Path) -> Gate
     )
 
 
-def _stop_gateway(process: subprocess.Popen[bytes], ports: tuple[int, int]) -> None:
+def _stop_gateway(process: subprocess.Popen[bytes], ports: tuple[int, ...]) -> None:
     if sys.platform == "win32":
         # Closing the Rust process also closes its kill-on-close worker job.
         if process.poll() is None:
@@ -139,10 +147,11 @@ def _stop_gateway(process: subprocess.Popen[bytes], ports: tuple[int, int]) -> N
             time.sleep(0.05)
 
 
-@pytest.fixture(scope="module")
-def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
+@contextmanager
+def _start_gateway(
+    ports: tuple[int, int], directory: Path, *, worker_blocked: bool = False
+) -> Iterator[Gateway]:
     binary = _desktop_binary()
-    ports = _ephemeral_ports()
     port, worker_port = ports
     env = {
         **os.environ,
@@ -150,9 +159,10 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
         "LO2CIN4BT_PORT": str(port),
         "LO2CIN4BT_PYTHON_PORT": str(worker_port),
         "LO2CIN4BT_REPO_ROOT": str(REPO_ROOT),
+        "LO2CIN4BT_COPILOT_CONFIG_DIR": str(directory / "copilot"),
         "CARGO_NET_OFFLINE": "true",
     }
-    log = tmp_path_factory.mktemp("rust-gateway") / "gateway.log"
+    log = directory / "gateway.log"
     with log.open("wb") as output:
         process = subprocess.Popen(
             [binary, "--headless"],
@@ -167,7 +177,104 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
         try:
             yield _cold_health(process, port, log)
         finally:
-            _stop_gateway(process, ports)
+            _stop_gateway(process, (port,) if worker_blocked else ports)
+
+
+@pytest.fixture(scope="module")
+def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
+    with _start_gateway(_ephemeral_ports(), tmp_path_factory.mktemp("rust-gateway")) as app:
+        yield app
+
+
+def test_cold_copilot_config_without_python(tmp_path: Path) -> None:
+    # Reserve the worker port for the lifetime of this app, forcing the
+    # supervisor to keep readiness false without launching a Python process.
+    port, worker_port = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, worker_port))
+        blocked_worker.listen()
+        with _start_gateway((port, worker_port), tmp_path, worker_blocked=True) as app:
+            assert json.loads(app.health_body)["python_worker_ready"] is False
+            started = time.perf_counter()
+            status, _, body = _request(app.port, COPILOT_CONFIG, timeout=1)
+            elapsed = time.perf_counter() - started
+            assert status == 200, body
+            assert elapsed < 0.1, f"Cold Copilot config took {elapsed * 1000:.1f} ms"
+            print(f"Cold Copilot config took {elapsed * 1000:.1f} ms")
+
+            from app.copilot.providers import PROVIDER_PRESETS
+
+            config = json.loads(body)
+            preset_ids = ["openai", "anthropic", "gemini", "openrouter", "deepseek", "ollama", "custom"]
+            assert [preset["id"] for preset in config["presets"]] == preset_ids
+            assert config["presets"] == [preset.to_dict() for preset in PROVIDER_PRESETS]
+            assert config["has_api_key"] is False
+            assert config["api_key_preview"] is None
+            assert config["key_status_by_provider"] == dict.fromkeys(preset_ids, False)
+            assert config["provider_id"] == "openai"
+
+            status, _, body = _request(
+                app.port, COPILOT_CONFIG, method="PUT", payload={"provider_id": "ollama"}
+            )
+            assert status == 200, body
+            updated = json.loads(body)
+            assert updated["provider_id"] == "ollama"
+            assert updated["base_url"] == "http://127.0.0.1:11434/v1"
+            assert updated["has_api_key"] is False
+            assert updated["requires_api_key"] is False
+            status, _, body = _request(
+                app.port,
+                COPILOT_CONFIG,
+                method="PUT",
+                payload={"provider_id": "ollama", "base_url": "file:///etc/passwd"},
+            )
+            assert status == 400, body
+            assert json.loads(body)["error"]["code"] == "invalid_request"
+            assert json.loads(_request(app.port, COPILOT_CONFIG)[2]) == updated
+            assert json.loads((tmp_path / "copilot" / "copilot-config.json").read_bytes())[
+                "provider_id"
+            ] == "ollama"
+
+            if sys.platform == "win32":
+                from app.copilot.secret_store import CopilotSecretStore
+
+                store = CopilotSecretStore(tmp_path / "copilot")
+                key = "python-parity-secret-token"
+                try:
+                    store.set_api_key("openai", key)
+                except OSError as exc:
+                    if str(exc) != "Windows DPAPI CryptProtectData failed":
+                        raise
+                    # Some restricted Windows accounts have no DPAPI profile.
+                    # Verify compatibility with the portable Python file scheme.
+                    can_protect = False
+                    (store.config_dir / "copilot-secrets.json").write_text(
+                        json.dumps({
+                            "openai": {
+                                "scheme": "file_0600_b64_v1",
+                                "ciphertext": base64.b64encode(key.encode()).decode(),
+                            }
+                        }),
+                        encoding="utf-8",
+                    )
+                else:
+                    can_protect = True
+                status, _, body = _request(
+                    app.port, COPILOT_CONFIG, method="PUT", payload={"provider_id": "openai"}
+                )
+                assert status == 200, body
+                assert json.loads(body)["api_key_preview"] == "pyth…oken"
+                assert b"python-parity-secret-token" not in body
+                if can_protect:
+                    status, _, body = _request(
+                        app.port,
+                        COPILOT_CONFIG,
+                        method="PUT",
+                        payload={"provider_id": "openai", "api_key": "rust-parity-secret-token"},
+                    )
+                    assert status == 200, body
+                    assert store.get_api_key("openai") == "rust-parity-secret-token"
+                    assert b"rust-parity-secret-token" not in body
 
 
 def test_cold_health(gateway: Gateway) -> None:
@@ -260,9 +367,7 @@ def test_focus_security_and_state(gateway: Gateway) -> None:
     assert event["search"] == {"runId": "offline-run"}
 
 
-def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
-    from app.api.service import AppAPIService
-
+def _wait_for_worker(gateway: Gateway) -> None:
     deadline = time.monotonic() + 60
     while True:
         status, _, body = _request(gateway.port, HEALTH, timeout=5)
@@ -274,6 +379,12 @@ def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
             + gateway.log.read_text(encoding="utf-8", errors="replace")
         )
         time.sleep(0.1)
+
+
+def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
+    from app.api.service import AppAPIService
+
+    _wait_for_worker(gateway)
 
     # The reference reads the same workspace. Only the worker needs to prewarm
     # an engine subprocess, which is owned by the gateway's worker lifecycle.
@@ -289,3 +400,93 @@ def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
         assert status == 200, (path, body[:500])
         assert content_type.startswith("application/json"), path
         assert json.loads(body) == read(), path
+
+
+def test_copilot_chat_validates_through_private_worker(gateway: Gateway) -> None:
+    from app.mcp.server import TOOLS_SCHEMA, _validate_strategy_config_locally
+
+    _wait_for_worker(gateway)
+    config_path = "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
+    expected = _validate_strategy_config_locally(config_path=config_path, repo_root=REPO_ROOT)
+    assert expected["valid"] is True
+    requests: list[tuple[str, str | None, dict[str, object]]] = []
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, self.headers.get("User-Agent"), payload))
+            if len(requests) == 1:
+                message = {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "id": "validate_1",
+                            "function": {
+                                "name": "lo2cin4bt_validate_config",
+                                "arguments": json.dumps({"config_path": config_path}),
+                            },
+                        }
+                    ],
+                }
+            else:
+                message = {"role": "assistant", "content": "Validation finished."}
+            body = json.dumps({"choices": [{"message": message}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with http.server.ThreadingHTTPServer((HOST, 0), Provider) as provider:
+        service = Thread(target=provider.serve_forever, daemon=True)
+        service.start()
+        try:
+            status, _, body = _request(
+                gateway.port,
+                COPILOT_CONFIG,
+                method="PUT",
+                payload={"provider_id": "custom", "base_url": f"http://{HOST}:{provider.server_port}/v1"},
+            )
+            assert status == 200, body
+            status, _, body = _request(
+                gateway.port,
+                "/api/app/copilot/chat",
+                method="POST",
+                payload={"messages": [{"role": "user", "content": "Validate the built-in strategy"}]},
+            )
+            assert status == 200, body
+        finally:
+            provider.shutdown()
+            service.join(timeout=5)
+
+    result = json.loads(body)
+    assert result["reply"] == "Validation finished."
+    assert result["tool_events"][0]["ok"] is True, result
+    assert len(requests) == 2
+    assert all(path == "/v1/chat/completions" for path, _, _ in requests)
+    assert all(agent == "lo2cin4bt/2.4.0 (byok-copilot)" for _, agent, _ in requests)
+    assert requests[0][2]["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool["inputSchema"],
+            },
+        }
+        for tool in TOOLS_SCHEMA
+    ]
+    second_payload = requests[1][2]
+    messages = second_payload["messages"]
+    assert isinstance(messages, list)
+    assert messages[-1]["tool_call_id"] == "validate_1"
+    assert json.loads(messages[-1]["content"]) == expected
+    for path in ("/api/app/internal/copilot/validate-config", "/api/app/internal/%63opilot/validate-config"):
+        assert _request(
+            gateway.port,
+            path,
+            method="POST",
+            payload={"config_path": config_path},
+            headers={"x-lo2cin4bt-worker-tool": "validate-config"},
+        )[0] == 404

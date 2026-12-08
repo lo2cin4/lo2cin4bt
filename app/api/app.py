@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from threading import Thread
 import io
 import mimetypes
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Literal
@@ -31,6 +32,11 @@ from runtime_contracts.candidate_detail_locator import CandidateDetailLocatorErr
 from runtime_transport.engine_service_client import EngineServiceError, EngineServiceTimeoutError
 from .backtest_detail_contract import BacktestDetailUnavailableError
 from .cash_financial_detail_contract import CashFinancialDetailError
+
+
+class _CopilotValidationRequest(BaseModel):
+    config_path: str | None = None
+    config_json: dict[str, Any] | None = None
 
 
 class _OwnedDownloadResponse(FileResponse):
@@ -258,6 +264,25 @@ def create_app(
     app.include_router(composition_export_router(service))
     app.include_router(ui_focus_router())
     app.include_router(build_copilot_router(repo_root=repo_root))
+    if os.getenv("LO2CIN4BT_DESKTOP_WORKER") == "1":
+        from app.mcp.server import _validate_strategy_config_locally
+
+        @app.post("/api/app/internal/copilot/validate-config", include_in_schema=False)
+        def validate_copilot_config(
+            payload: _CopilotValidationRequest, request: Request
+        ) -> dict[str, Any]:
+            if request.headers.get("x-lo2cin4bt-worker-tool") != "validate-config":
+                raise HTTPException(status_code=404, detail="Not Found")
+            try:
+                return _validate_strategy_config_locally(
+                    config_path=payload.config_path,
+                    config_json=payload.config_json,
+                    repo_root=repo_root,
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
     @app.exception_handler(HTTPException)

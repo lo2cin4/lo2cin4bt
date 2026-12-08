@@ -1,0 +1,278 @@
+{
+  "presets": [
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "protocol": "openai_compatible",
+      "default_base_url": "https://api.openai.com/v1",
+      "default_model": "gpt-4.1-mini",
+      "suggested_models": [
+        "gpt-4.1-mini",
+        "gpt-4.1",
+        "o4-mini"
+      ],
+      "requires_api_key": true,
+      "key_placeholder": "sk-..."
+    },
+    {
+      "id": "anthropic",
+      "label": "Anthropic Claude",
+      "protocol": "anthropic",
+      "default_base_url": "https://api.anthropic.com",
+      "default_model": "claude-sonnet-4-20250514",
+      "suggested_models": [
+        "claude-sonnet-4-20250514",
+        "claude-3-5-haiku-latest"
+      ],
+      "requires_api_key": true,
+      "key_placeholder": "sk-ant-..."
+    },
+    {
+      "id": "gemini",
+      "label": "Google Gemini",
+      "protocol": "openai_compatible",
+      "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "default_model": "gemini-2.5-flash",
+      "suggested_models": [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro"
+      ],
+      "requires_api_key": true,
+      "key_placeholder": "AIza..."
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter (All Models)",
+      "protocol": "openai_compatible",
+      "default_base_url": "https://openrouter.ai/api/v1",
+      "default_model": "anthropic/claude-sonnet-4",
+      "suggested_models": [
+        "anthropic/claude-sonnet-4",
+        "openai/gpt-4.1-mini",
+        "google/gemini-2.5-flash",
+        "deepseek/deepseek-chat"
+      ],
+      "requires_api_key": true,
+      "key_placeholder": "sk-or-..."
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "protocol": "openai_compatible",
+      "default_base_url": "https://api.deepseek.com/v1",
+      "default_model": "deepseek-chat",
+      "suggested_models": [
+        "deepseek-chat",
+        "deepseek-reasoner"
+      ],
+      "requires_api_key": true,
+      "key_placeholder": "sk-..."
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama (Local Free)",
+      "protocol": "openai_compatible",
+      "default_base_url": "http://127.0.0.1:11434/v1",
+      "default_model": "qwen2.5:14b",
+      "suggested_models": [
+        "qwen2.5:14b",
+        "llama3.2",
+        "deepseek-r1:14b"
+      ],
+      "requires_api_key": false,
+      "key_placeholder": "Optional (not needed locally)"
+    },
+    {
+      "id": "custom",
+      "label": "Custom OpenAI-Compatible",
+      "protocol": "openai_compatible",
+      "default_base_url": "http://127.0.0.1:1234/v1",
+      "default_model": "local-model",
+      "suggested_models": [
+        "local-model"
+      ],
+      "requires_api_key": false,
+      "key_placeholder": "Optional API key"
+    }
+  ],
+  "tools": [
+    {
+      "name": "lo2cin4bt_health",
+      "description": "Check whether the local lo2cin4bt engine/workbench server is running and healthy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_list_configs",
+      "description": "List selectable built-in and user strategy/WFA configs available in Run Center.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module": {
+            "type": "string",
+            "enum": [
+              "all",
+              "autorunner",
+              "wfa"
+            ],
+            "default": "all"
+          },
+          "include_user": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_validate_config",
+      "description": "Statically validate a strategy run JSON config (file path or inline object) through prepare_strategy_run, EngineRequest compilation, and ExecutionCapabilityPreflight without downloading market data or placing any orders.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "config_path": {
+            "type": "string",
+            "description": "Absolute or repo-relative path to a strategy JSON file."
+          },
+          "config_json": {
+            "type": "object",
+            "description": "Inline strategy run JSON object."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_list_runs",
+      "description": "List saved completed runs (backtests, WFA, or saved-strategy compositions).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "backtest",
+              "wfa",
+              "composition"
+            ],
+            "default": "backtest"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_get_run_summary",
+      "description": "Read verified summary KPIs and top ranked candidates for a completed backtest run (bounded response safe for LLM context).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "top_n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 25,
+            "default": 5
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_run_backtest",
+      "description": "Submit one or more strategy or WFA config paths to the official local Run Center FIFO scheduler. Local research simulation only; never places live orders.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module": {
+            "type": "string",
+            "enum": [
+              "autorunner",
+              "wfa"
+            ],
+            "default": "autorunner"
+          },
+          "config_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "wait": {
+            "type": "boolean",
+            "default": false,
+            "description": "Wait for the submitted batch to finish (up to timeout_seconds)."
+          },
+          "timeout_seconds": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 600,
+            "default": 120
+          },
+          "focus_when_done": {
+            "type": "boolean",
+            "default": true,
+            "description": "When wait=true and a run completes, auto-navigate the open app to the result."
+          }
+        },
+        "required": [
+          "config_paths"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_focus_app_view",
+      "description": "Navigate the open lo2cin4bt desktop or browser app window directly to a verified internal route (e.g. /metrics/backtests, /metrics/parameter-matrix, /wfa, /compositions) without Computer Use.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "enum": [
+              "/",
+              "/compositions",
+              "/metrics",
+              "/metrics/backtests",
+              "/metrics/parameter-matrix",
+              "/run-center",
+              "/wfa"
+            ]
+          },
+          "search": {
+            "type": "object",
+            "description": "Optional query params from ['backtestId', 'candidateId', 'runId', 'tab'].",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

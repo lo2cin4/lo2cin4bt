@@ -1,4 +1,5 @@
 mod catalog;
+mod copilot;
 mod gateway;
 mod http_server;
 mod worker;

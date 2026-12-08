@@ -21,12 +21,17 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::{catalog, http_server};
+use crate::{catalog, copilot, http_server};
 
 const HEALTH: &str = "/api/app/health";
 const FOCUS: &str = "/api/app/ui/focus";
 const EVENTS: &str = "/api/app/ui/events";
 const CONFIGS: &str = "/api/app/run-center/configs";
+const COPILOT_CONFIG: &str = "/api/app/copilot/config";
+const COPILOT_TEST: &str = "/api/app/copilot/test";
+const COPILOT_CHAT: &str = "/api/app/copilot/chat";
+pub(crate) const WORKER_VALIDATE: &str = "/api/app/internal/copilot/validate-config";
+pub(crate) const WORKER_TOOL_HEADER: &str = "x-lo2cin4bt-worker-tool";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_TIMEOUT: Duration = Duration::from_secs(25);
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss:";
@@ -53,6 +58,7 @@ pub(crate) struct Gateway {
     started_at: String,
     focus: Mutex<FocusSnapshot>,
     events: broadcast::Sender<Arc<FocusEvent>>,
+    copilot: copilot::Copilot,
 }
 
 enum Route {
@@ -61,6 +67,8 @@ enum Route {
     FocusPublish,
     Events,
     Configs,
+    Copilot(copilot::Action),
+    WorkerOnly,
     Proxy,
     Static,
     Disallowed(&'static str),
@@ -73,6 +81,13 @@ fn route_for<B>(request: &Request<B>) -> Route {
         (&Method::POST, FOCUS) => Route::FocusPublish,
         (&Method::GET, EVENTS) => Route::Events,
         (&Method::GET, CONFIGS) => Route::Configs,
+        (&Method::GET, COPILOT_CONFIG) => Route::Copilot(copilot::Action::ReadConfig),
+        (&Method::PUT, COPILOT_CONFIG) => Route::Copilot(copilot::Action::UpdateConfig),
+        (&Method::POST, COPILOT_TEST) => Route::Copilot(copilot::Action::Test),
+        (&Method::POST, COPILOT_CHAT) => Route::Copilot(copilot::Action::Chat),
+        (_, COPILOT_CONFIG) => Route::Disallowed("GET, PUT"),
+        (_, COPILOT_TEST | COPILOT_CHAT) => Route::Disallowed("POST"),
+        (_, WORKER_VALIDATE) => Route::WorkerOnly,
         (_, FOCUS) => Route::Disallowed("GET, POST"),
         (_, HEALTH | EVENTS | CONFIGS) => Route::Disallowed("GET"),
         (_, path) if path.starts_with("/api/") || path == "/api" => Route::Proxy,
@@ -122,6 +137,7 @@ impl Gateway {
             started_at: Utc::now().to_rfc3339(),
             focus: Mutex::default(),
             events: broadcast::channel(64).0,
+            copilot: copilot::Copilot::default(),
         }
     }
 
@@ -160,32 +176,24 @@ impl Gateway {
         response
     }
 
-    async fn route(&self, request: Request<GatewayBody>) -> GatewayResponse {
+    async fn route(&self, mut request: Request<GatewayBody>) -> GatewayResponse {
         match route_for(&request) {
-            Route::Health => json_response(&json!({
-                "status": "ok",
-                "gateway": "rust_in_process_v1",
-                "server_session_id": self.session_id,
-                "server_started_at": self.started_at,
-                "python_worker_ready": *self.worker_ready.borrow(),
-            })),
+            Route::Health => json_response(&self.health()),
             Route::FocusSnapshot => json_response(&*self.focus.lock().unwrap()),
             Route::FocusPublish => self.publish_focus(request.into_body()).await,
             Route::Events => self.ui_events(),
-            Route::Configs => {
-                let root = self.root.clone();
-                match tokio::task::spawn_blocking(move || catalog::run_center_configs(&root)).await
-                {
-                    Ok(Ok(configs)) => json_response(&configs),
-                    failure => {
-                        eprintln!("Run Center config listing failed: {failure:?}");
-                        error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Unable to list Run Center configs.",
-                        )
-                    }
-                }
+            Route::Configs => match self.run_center_configs().await {
+                Ok(configs) => json_response(&configs),
+                Err(message) => error(StatusCode::INTERNAL_SERVER_ERROR, message),
+            },
+            Route::Copilot(action) => {
+                let (parts, body) = request.into_parts();
+                let host = parts.headers[header::HOST]
+                    .to_str()
+                    .expect("validated Host");
+                self.copilot.handle(action, body, self, host).await
             }
+            Route::WorkerOnly => error(StatusCode::NOT_FOUND, "Not Found"),
             Route::Disallowed(allowed) => {
                 let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
                 response
@@ -193,7 +201,10 @@ impl Gateway {
                     .insert(header::ALLOW, HeaderValue::from_static(allowed));
                 response
             }
-            Route::Proxy => self.proxy(request).await,
+            Route::Proxy => {
+                request.headers_mut().remove(WORKER_TOOL_HEADER);
+                self.proxy(request).await
+            }
             Route::Static => {
                 serve_static(
                     self.root.join("plotter/web/dist"),
@@ -205,7 +216,28 @@ impl Gateway {
         }
     }
 
-    async fn publish_focus(&self, body: GatewayBody) -> GatewayResponse {
+    pub(crate) fn health(&self) -> serde_json::Value {
+        json!({
+            "status": "ok",
+            "gateway": "rust_in_process_v1",
+            "server_session_id": self.session_id,
+            "server_started_at": self.started_at,
+            "python_worker_ready": *self.worker_ready.borrow(),
+        })
+    }
+
+    pub(crate) async fn run_center_configs(&self) -> Result<serde_json::Value, &'static str> {
+        let root = self.root.clone();
+        match tokio::task::spawn_blocking(move || catalog::run_center_configs(&root)).await {
+            Ok(Ok(configs)) => Ok(configs),
+            failure => {
+                eprintln!("Run Center config listing failed: {failure:?}");
+                Err("Unable to list Run Center configs.")
+            }
+        }
+    }
+
+    pub(crate) async fn publish_focus(&self, body: GatewayBody) -> GatewayResponse {
         let Ok(body) = Limited::new(body, 64 * 1024).collect().await else {
             return error(StatusCode::BAD_REQUEST, "Invalid UI focus payload.");
         };
@@ -290,7 +322,7 @@ impl Gateway {
         response
     }
 
-    async fn proxy(&self, mut request: Request<GatewayBody>) -> GatewayResponse {
+    pub(crate) async fn proxy(&self, mut request: Request<GatewayBody>) -> GatewayResponse {
         let deadline = Instant::now() + WORKER_TIMEOUT;
         let stream = loop {
             if *self.worker_ready.borrow() {
@@ -552,7 +584,7 @@ where
         .expect("valid response headers")
 }
 
-fn json_response(value: &impl Serialize) -> GatewayResponse {
+pub(crate) fn json_response(value: &impl Serialize) -> GatewayResponse {
     response(
         StatusCode::OK,
         "application/json",

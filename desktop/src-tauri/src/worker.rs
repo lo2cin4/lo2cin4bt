@@ -76,6 +76,7 @@ impl Worker {
                 "--no-browser",
             ])
             .env("LO2CIN4BT_PUBLIC_BASE_URL", public_url)
+            .env("LO2CIN4BT_DESKTOP_WORKER", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         if let Some(parent) = root.parent() {
