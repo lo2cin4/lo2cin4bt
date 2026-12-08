@@ -1,13 +1,21 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use lo2cin4bt_core::static_exchange_calendars::{
+    StaticCalendarId, static_calendar_metadata, static_sessions_in_range,
+};
+use lo2cin4bt_core::yahoo_market_data_ingress::{
+    YAHOO_MAX_ATTEMPTS, YahooChartWindow, YahooMarketDataIngressInput, YahooNullBarPolicy,
+    YahooReqwestTransport, run_yahoo_market_data_ingress,
+};
 use lo2cin4bt_core::{
+    ENGINE_SERVICE_MAX_PAYLOAD_BYTES, ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES,
+    ENGINE_SERVICE_PROTOCOL_VERSION, EngineOperation, EngineServiceCommand, EngineServiceError,
+    EngineServiceRequest, EngineServiceResponse, EngineServiceStatus, MeasuredEngineServiceRequest,
     handle_measured_engine_service_request,
-    handle_measured_engine_service_request_with_cancellation_and_progress, EngineOperation,
-    EngineServiceCommand, EngineServiceError, EngineServiceRequest, EngineServiceResponse,
-    EngineServiceStatus, MeasuredEngineServiceRequest, ENGINE_SERVICE_MAX_PAYLOAD_BYTES,
-    ENGINE_SERVICE_MAX_REQUEST_LINE_BYTES, ENGINE_SERVICE_PROTOCOL_VERSION,
+    handle_measured_engine_service_request_with_cancellation_and_progress,
 };
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -203,11 +211,85 @@ impl Drop for ResourceReservation {
 }
 
 fn main() {
-    if let Err(exc) = run_server() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let result = if args.is_empty() || args == ["--server"] {
+        run_server()
+    } else {
+        market_data_command(&args)
+    };
+    if let Err(exc) = result {
         eprintln!("{exc}");
         std::process::exit(2);
     }
 }
+
+fn market_data_command(args: &[String]) -> Result<(), String> {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["static-calendar", calendar, first, last] => {
+            let id = StaticCalendarId::parse_strict(calendar).map_err(|err| err.to_string())?;
+            let date =
+                |label| NaiveDate::parse_from_str(label, "%Y-%m-%d").map_err(|err| err.to_string());
+            let first = date(first)?;
+            let last = date(last)?;
+            if (last - first).num_days() > 46 * 366 {
+                return Err("Static calendar query exceeds 46 years.".into());
+            }
+            let sessions =
+                static_sessions_in_range(id, first, last).map_err(|err| err.to_string())?;
+            serde_json::json!({"metadata": static_calendar_metadata(id), "sessions": sessions})
+        }
+        [
+            "yahoo-ingress",
+            symbol,
+            interval,
+            start,
+            end,
+            source_identity,
+            output,
+            options @ ..,
+        ] => {
+            let null_policy = match options {
+                [] => YahooNullBarPolicy::RejectAnyNull,
+                ["--skip-all-null-placeholders"] => YahooNullBarPolicy::SkipAllNullPlaceholders,
+                _ => return Err(MARKET_DATA_USAGE.into()),
+            };
+            let instant = |value| {
+                DateTime::parse_from_rfc3339(value)
+                    .map(|timestamp| timestamp.with_timezone(&Utc))
+                    .map_err(|err| err.to_string())
+            };
+            let input = YahooMarketDataIngressInput {
+                symbol: (*symbol).into(),
+                interval: (*interval).into(),
+                source_identity: (*source_identity).into(),
+                window: YahooChartWindow {
+                    start: instant(start)?,
+                    end_exclusive: instant(end)?,
+                },
+                max_attempts: YAHOO_MAX_ATTEMPTS,
+                null_policy,
+            };
+            let mut transport = YahooReqwestTransport::new().map_err(|err| err.to_string())?;
+            let result = run_yahoo_market_data_ingress(input, &mut transport, output)
+                .map_err(|err| err.to_string())?;
+            serde_json::to_value(result).map_err(|err| err.to_string())?
+        }
+        ["--help" | "-h"] => {
+            println!("{MARKET_DATA_USAGE}");
+            return Ok(());
+        }
+        _ => return Err(MARKET_DATA_USAGE.into()),
+    };
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &result).map_err(|err| err.to_string())?;
+    writeln!(stdout).map_err(|err| err.to_string())
+}
+
+const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_service.v1 JSON Lines server.\n\
+    static-calendar <calendar-id> <first-date> <last-date-inclusive>\n\
+    yahoo-ingress <symbol> <interval> <start-rfc3339> <end-exclusive-rfc3339> \
+    <source-identity> <output.parquet> [--skip-all-null-placeholders]";
 
 fn consumes_worker_resources(command: EngineServiceCommand) -> bool {
     matches!(

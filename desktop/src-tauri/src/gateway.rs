@@ -62,6 +62,7 @@ pub(crate) struct Gateway {
     copilot: copilot::Copilot,
     read_side: read_side::ReadSide,
     authoring: authoring::Authoring,
+    scheduler: crate::scheduler::Scheduler,
 }
 
 enum Route {
@@ -91,6 +92,7 @@ fn route_for<B>(request: &Request<B>) -> Route {
         (_, COPILOT_CONFIG) => Route::Disallowed("GET, PUT"),
         (_, COPILOT_TEST | COPILOT_CHAT) => Route::Disallowed("POST"),
         (_, WORKER_VALIDATE) => Route::WorkerOnly,
+        (_, path) if path.starts_with("/api/app/internal/scheduler/") => Route::WorkerOnly,
         (_, FOCUS) => Route::Disallowed("GET, POST"),
         (_, HEALTH | EVENTS | CONFIGS) => Route::Disallowed("GET"),
         (_, path) if path.starts_with("/api/") || path == "/api" => Route::Proxy,
@@ -131,26 +133,35 @@ impl Gateway {
         &self.root
     }
 
+    pub(crate) fn scheduler(&self) -> crate::scheduler::Scheduler {
+        self.scheduler.clone()
+    }
+
     pub(crate) fn new(
         root: PathBuf,
         worker: SocketAddr,
         worker_ready: watch::Receiver<bool>,
     ) -> Self {
+        let session_id = format!("app-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let started_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+        let scheduler = crate::scheduler::Scheduler::new(worker, worker_ready.clone(), &session_id, &started_at);
         Self {
             root,
             worker,
             worker_ready,
-            session_id: format!("app-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-            started_at: Utc::now().to_rfc3339(),
+            session_id,
+            started_at,
             focus: Mutex::default(),
             events: broadcast::channel(64).0,
             copilot: copilot::Copilot::default(),
             read_side: read_side::ReadSide::default(),
             authoring: authoring::Authoring::default(),
+            scheduler,
         }
     }
 
     pub(crate) async fn serve(self, listener: TcpListener) {
+        self.scheduler.prewarm_compiler(&self.root);
         let gateway = Arc::new(self);
         loop {
             let stream = match listener.accept().await {
@@ -215,14 +226,21 @@ impl Gateway {
                 response
             }
             Route::Proxy => {
+                if request.method() == Method::GET && request.uri().path() == "/api/app/live-status" {
+                    let include_services = request.headers().get(READ_PROJECTION_HEADER)
+                        .is_some_and(|value| value == "live");
+                    let live = self.scheduler.live_status(include_services);
+                    return read_side::native_response(StatusCode::OK, Bytes::from(serde_json::to_vec(&live).unwrap()));
+                }
+                if request.uri().path() == "/api/app/batches" || request.uri().path().starts_with("/api/app/batches/") {
+                    return self.scheduler.route(request, &self.root).await;
+                }
                 if let Some(action) = authoring::Action::parse(request.method(), request.uri().path()) {
                     return self.authoring.handle(action, request, self, &self.root).await;
                 }
                 if request.method() == Method::GET && request.uri().path() == "/api/app/command-center" {
-                    if let Some(host) = request.headers().get(header::HOST).cloned() {
-                        if let Some(response) = self.native_command_center(host).await {
-                            return response;
-                        }
+                    if let Some(response) = self.native_command_center().await {
+                        return response;
                     }
                 }
                 if let Some(response) = self.read_side.get(request.method(), request.uri(), &self.root).await {
@@ -233,7 +251,38 @@ impl Gateway {
                 if request.method() == Method::GET && read_side::publish_on_fallback(request.uri()) {
                     request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("publish"));
                 }
-                self.proxy(request).await
+                let observe_legacy = request.method() == Method::POST
+                    && (matches!(request.uri().path(), "/api/app/compositions" | "/api/app/compositions/analysis")
+                        || (request.uri().path().starts_with("/api/app/runs/")
+                            && request.uri().path().ends_with("/selected-replay")));
+                let merge_command = request.method() == Method::GET
+                    && request.uri().path() == "/api/app/command-center";
+                if observe_legacy || merge_command {
+                    request.headers_mut().remove(header::ACCEPT_ENCODING);
+                }
+                let mut response = self.proxy(request).await;
+                if response.status().is_success() && (observe_legacy || merge_command) {
+                    let (mut parts, body) = response.into_parts();
+                    let Ok(bytes) = Limited::new(body, 32 * 1024 * 1024).collect().await else {
+                        return error(StatusCode::BAD_GATEWAY, "Invalid worker response body.");
+                    };
+                    let mut bytes = bytes.to_bytes();
+                    if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) {
+                        if observe_legacy {
+                            self.scheduler.observe_legacy(value);
+                        } else {
+                            let live = self.scheduler.live_status(true);
+                            value["active_batches"] = live["active_batches"].clone();
+                            value["resource_snapshot"]["active_batch_count"] =
+                                live["resource_snapshot"]["active_batch_count"].clone();
+                            parts.headers.remove(header::CONTENT_LENGTH);
+                            bytes = Bytes::from(serde_json::to_vec(&value).unwrap());
+                        }
+                    }
+                    response = Response::from_parts(parts, Full::new(bytes)
+                        .map_err(|never| match never {}).boxed_unsync());
+                }
+                response
             }
             Route::Static => {
                 serve_static(
@@ -246,36 +295,9 @@ impl Gateway {
         }
     }
 
-    async fn native_command_center(&self, host: HeaderValue) -> Option<GatewayResponse> {
+    async fn native_command_center(&self) -> Option<GatewayResponse> {
         let mut snapshot = self.read_side.command(&self.root).await?;
-        let ready = *self.worker_ready.borrow();
-        let live = if ready {
-            let mut live_request = Request::new(Full::new(Bytes::new())
-                .map_err(|error| match error {}).boxed_unsync());
-            *live_request.uri_mut() = Uri::from_static("/api/app/live-status");
-            live_request.headers_mut().insert(header::HOST, host);
-            live_request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("live"));
-            let response = self.proxy(live_request).await;
-            if response.status() != StatusCode::OK {
-                return None;
-            }
-            let body = Limited::new(response.into_body(), 8 * 1024 * 1024)
-                .collect().await.ok()?.to_bytes();
-            serde_json::from_slice::<Value>(&body).ok()?
-        } else {
-            json!({
-                "server_session_id": self.session_id,
-                "server_started_at": self.started_at,
-                "rust_batch_services": {},
-                "active_batches": [],
-                "resource_snapshot": {
-                    "cpu_count": std::thread::available_parallelism().map_or(1, usize::from),
-                    "scheduler_capacity": 1,
-                    "active_batch_count": 0,
-                },
-            })
-        };
-        snapshot.merge_live(&live)?;
+        snapshot.merge_live(&self.scheduler.live_status(true))?;
         Some(read_side::native_response(StatusCode::OK, Bytes::from(serde_json::to_vec(&snapshot).ok()?)))
     }
 
@@ -385,12 +407,19 @@ impl Gateway {
         response
     }
 
-    pub(crate) async fn proxy(&self, mut request: Request<GatewayBody>) -> GatewayResponse {
+    pub(crate) async fn proxy(&self, request: Request<GatewayBody>) -> GatewayResponse {
+        proxy_worker(self.worker, &self.worker_ready, request).await
+    }
+}
+
+pub(crate) async fn proxy_worker(
+    worker: SocketAddr, worker_ready: &watch::Receiver<bool>, mut request: Request<GatewayBody>,
+) -> GatewayResponse {
         let deadline = Instant::now() + WORKER_TIMEOUT;
         let stream = loop {
-            if *self.worker_ready.borrow() {
+            if *worker_ready.borrow() {
                 if let Ok(Ok(stream)) =
-                    timeout(POLL_INTERVAL, TcpStream::connect(self.worker)).await
+                    timeout(POLL_INTERVAL, TcpStream::connect(worker)).await
                 {
                     break stream;
                 }
@@ -449,7 +478,6 @@ impl Gateway {
         }
         strip_hop_headers(upstream.headers_mut(), switched);
         upstream.map(|body: Incoming| body.map_err(io::Error::other).boxed_unsync())
-    }
 }
 
 fn python_trim(text: &str) -> &str {

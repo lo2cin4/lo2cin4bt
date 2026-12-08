@@ -1,5 +1,6 @@
 mod authoring;
 mod strategy_compiler;
+mod scheduler;
 mod benchmark_catalog;
 mod catalog;
 mod copilot;
@@ -241,12 +242,15 @@ async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Resu
         io::Error::other("Unable to find the repository. Set LO2CIN4BT_REPO_ROOT.")
     })?;
     let (ready, readiness) = watch::channel(false);
-    tokio::spawn(gateway::Gateway::new(root.clone(), settings.worker, readiness).serve(listener));
+    let gateway = gateway::Gateway::new(root.clone(), settings.worker, readiness);
+    let scheduler = gateway.scheduler();
+    tokio::spawn(gateway.serve(listener));
     tokio::spawn(worker::supervise(
         root,
         settings.worker,
         url.to_owned(),
         ready,
+        scheduler,
     ));
     Ok(())
 }

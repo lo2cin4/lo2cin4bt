@@ -128,6 +128,10 @@ class AppAPIService:
         self.server_started_at = (
             datetime.now().astimezone().isoformat(timespec="seconds")
         )
+        desktop_worker = os.getenv("LO2CIN4BT_DESKTOP_WORKER") == "1"
+        if desktop_worker:
+            self.server_session_id = os.getenv("LO2CIN4BT_DESKTOP_SESSION", self.server_session_id)
+            self.server_started_at = os.getenv("LO2CIN4BT_DESKTOP_STARTED_AT", self.server_started_at)
         self._parameter_review_templates_lock = threading.RLock()
         self._metrics_selector_lock = threading.Lock()
         self._metrics_selector_entries = {}
@@ -161,6 +165,8 @@ class AppAPIService:
             publish_run_read_side=self._publish_completed_run_read_side,
         )
         self.rust_batch_services = self._prewarm_rust_batch_services()
+        if desktop_worker:
+            print(f"LO2CIN4BT_WORKER_SERVICES={json.dumps(self.rust_batch_services)}", flush=True)
 
     def _prewarm_rust_batch_services(self) -> Dict[str, Any]:
         service_names = [

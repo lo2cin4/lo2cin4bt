@@ -267,6 +267,19 @@ def create_app(
     if os.getenv("LO2CIN4BT_DESKTOP_WORKER") == "1":
         from app.mcp.server import _validate_strategy_config_locally
 
+        @app.post("/api/app/internal/scheduler/{batch_id}", include_in_schema=False)
+        def execute_desktop_batch(
+            batch_id: str, payload: BatchRequest, request: Request
+        ) -> dict[str, Any]:
+            if request.headers.get("x-lo2cin4bt-worker-tool") != "execute-batch":
+                raise HTTPException(status_code=404, detail="Not Found")
+            try:
+                return service.scheduler.submit_batch(
+                    payload.module, payload.config_paths, batch_id=batch_id
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         @app.post("/api/app/internal/copilot/validate-config", include_in_schema=False)
         def validate_copilot_config(
             payload: _CopilotValidationRequest, request: Request

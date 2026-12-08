@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,8 +14,9 @@ pub(crate) async fn supervise(
     address: SocketAddr,
     public_url: String,
     ready: watch::Sender<bool>,
+    scheduler: crate::scheduler::Scheduler,
 ) {
-    let result = supervise_worker(&root, address, &public_url, &ready).await;
+    let result = supervise_worker(&root, address, &public_url, &ready, scheduler).await;
     let _ = ready.send(false);
     if let Err(error) = result {
         eprintln!("Python worker: {error}");
@@ -27,11 +28,22 @@ async fn supervise_worker(
     address: SocketAddr,
     public_url: &str,
     ready: &watch::Sender<bool>,
+    scheduler: crate::scheduler::Scheduler,
 ) -> io::Result<()> {
     // Refuse an occupied worker port so requests cannot be sent to an
     // unrelated local process.
     drop(std::net::TcpListener::bind(address)?);
-    let mut worker = Worker::spawn(root, address, public_url)?;
+    let mut worker = Worker::spawn(root, address, public_url, &scheduler)?;
+    let stdout = worker.child.stdout.take().expect("piped worker stdout");
+    std::thread::Builder::new().name("worker-status".into()).spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(payload) = line.strip_prefix("LO2CIN4BT_WORKER_SERVICES=") {
+                if let Ok(services) = serde_json::from_str(payload) {
+                    scheduler.set_worker_services(services);
+                }
+            }
+        }
+    })?;
     let mut healthy = false;
     loop {
         if let Some(status) = worker.child.try_wait()? {
@@ -59,7 +71,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn(root: &Path, address: SocketAddr, public_url: &str) -> io::Result<Self> {
+    fn spawn(
+        root: &Path, address: SocketAddr, public_url: &str, scheduler: &crate::scheduler::Scheduler,
+    ) -> io::Result<Self> {
         #[cfg(windows)]
         let python = root.join(".venv/Scripts/python.exe");
         #[cfg(not(windows))]
@@ -77,8 +91,10 @@ impl Worker {
             ])
             .env("LO2CIN4BT_PUBLIC_BASE_URL", public_url)
             .env("LO2CIN4BT_DESKTOP_WORKER", "1")
+            .env("LO2CIN4BT_DESKTOP_SESSION", scheduler.session())
+            .env("LO2CIN4BT_DESKTOP_STARTED_AT", scheduler.started_at())
             .stdin(Stdio::null())
-            .stdout(Stdio::null());
+            .stdout(Stdio::piped());
         if let Some(parent) = root.parent() {
             let target = parent.join(".cache/rust-target");
             if target.is_dir() {

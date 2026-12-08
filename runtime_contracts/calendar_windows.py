@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
@@ -13,12 +14,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import exchange_calendars as xcals
 import pandas as pd
-from pandas.tseries.offsets import CustomBusinessDay
-from exchange_calendars.errors import NoSessionsError
-from exchange_calendars.exchange_calendar_xkrx import XKRXExchangeCalendar
-from exchange_calendars.exchange_calendar_xnys import XNYSExchangeCalendar
 
 
 _NANOSECOND = pd.Timedelta(1, unit="ns")
@@ -61,24 +57,42 @@ class CalendarWindowResolution:
     materialized_last_session: str | None
 
 
-class _BoundedXNYSCalendar(XNYSExchangeCalendar):
-    def __init__(self, *, start: date, end: date) -> None:
-        self._holiday_bounds = pd.Timestamp(start), pd.Timestamp(end)
-        super().__init__(start=start, end=end)
-
-    @cached_property
-    def day(self) -> CustomBusinessDay:
-        # Materialize regular closures over the same bounds as the schedule.
-        regular = self.regular_holidays.holidays(*self._holiday_bounds)
-        return CustomBusinessDay(
-            holidays=[*self.adhoc_holidays, *regular], weekmask=self.weekmask
-        )
-
-
-_CALENDAR_CLASS_MAP: dict[str, type[Any]] = {
-    "XNYS": _BoundedXNYSCalendar,
-    "XKRX": XKRXExchangeCalendar,
+_STATIC_ROOT = Path(__file__).resolve().parents[1] / "rust/lo2cin4bt_core/data/static_calendars"
+_STATIC_FIRST, _STATIC_LAST = date(1990, 1, 1), date(2035, 12, 31)
+# Class-level bounds from the same pinned package that generated the tables.
+_STATIC_PACKAGE_BOUNDS = {
+    "XNYS": (None, None),
+    "XKRX": ("1956-01-01", "2050-12-31"),
 }
+
+
+@lru_cache(maxsize=1)
+def _exchange_classes() -> dict[str, type[Any]]:
+    from exchange_calendars.exchange_calendar_xkrx import XKRXExchangeCalendar
+    from exchange_calendars.exchange_calendar_xnys import XNYSExchangeCalendar
+    from pandas.tseries.offsets import CustomBusinessDay
+
+    class BoundedXNYSCalendar(XNYSExchangeCalendar):
+        def __init__(self, *, start: date, end: date) -> None:
+            self._holiday_bounds = pd.Timestamp(start), pd.Timestamp(end)
+            super().__init__(start=start, end=end)
+
+        @cached_property
+        def day(self) -> CustomBusinessDay:
+            regular = self.regular_holidays.holidays(*self._holiday_bounds)
+            return CustomBusinessDay(
+                holidays=[*self.adhoc_holidays, *regular], weekmask=self.weekmask
+            )
+
+    return {"XNYS": BoundedXNYSCalendar, "XKRX": XKRXExchangeCalendar}
+
+
+class _CalendarClassOverrides(dict[str, type[Any]]):
+    def __missing__(self, key: str) -> type[Any]:
+        return _exchange_classes()[key]
+
+
+_CALENDAR_CLASS_MAP = _CalendarClassOverrides()
 
 
 @dataclass(frozen=True)
@@ -327,11 +341,65 @@ def _exchange_resolution(
     start: pd.Timestamp,
     end_exclusive: pd.Timestamp,
 ) -> CalendarWindowResolution:
+    first, last = _session_label_bounds(start, end_exclusive)
+    if (
+        calendar_id in _STATIC_PACKAGE_BOUNDS
+        and calendar_id not in _CALENDAR_CLASS_MAP
+        and _STATIC_FIRST <= first <= last <= _STATIC_LAST
+    ):
+        return _static_exchange_resolution(calendar_id, start, end_exclusive)
     return _cached_exchange_resolution(
         calendar_id,
         _CALENDAR_CLASS_MAP[calendar_id],
         start,
         end_exclusive,
+    )
+
+
+@lru_cache(maxsize=2)
+def _static_schedule(calendar_id: str) -> tuple[str, str, list[str], pd.DataFrame]:
+    manifest = json.loads((_STATIC_ROOT / "manifest.json").read_bytes())
+    entry = manifest["calendars"][calendar_id]
+    raw = (_STATIC_ROOT / entry["file"]).read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+        raise _error("calendar_source_hash", f"{calendar_id} static schedule hash mismatch")
+    frame = pd.read_csv(io.BytesIO(raw))
+    labels = frame["session_label"].tolist()
+    return manifest["source_package"], entry["timezone"], labels, frame
+
+
+@lru_cache(maxsize=128)
+def _static_exchange_resolution(
+    calendar_id: str, start: pd.Timestamp, end_exclusive: pd.Timestamp,
+) -> CalendarWindowResolution:
+    first, last = _session_label_bounds(start, end_exclusive)
+    version, timezone, labels, frame = _static_schedule(calendar_id)
+    left = bisect_left(labels, first.isoformat())
+    right = bisect_right(labels, last.isoformat())
+    selected = frame.iloc[left:right]
+    opened = selected["open_utc_sec"]
+    rows = tuple(SessionWindow(*values) for values in zip(
+        labels[left:right],
+        pd.to_datetime(opened, unit="s", utc=True),
+        pd.to_datetime(opened + selected["duration_sec"], unit="s", utc=True),
+        strict=True,
+    ))
+    minimum, maximum = _STATIC_PACKAGE_BOUNDS[calendar_id]
+    bound_min, bound_max = _bound_timestamp(minimum), _bound_timestamp(maximum)
+    construction_start, construction_end = _construction_bounds(first, last, bound_min, bound_max)
+    return CalendarWindowResolution(
+        calendar_id=calendar_id,
+        requested_start=start,
+        requested_end_exclusive=end_exclusive,
+        sessions=rows,
+        timezone=timezone,
+        calendar_rules_version=version,
+        package_bound_min=bound_min,
+        package_bound_max=bound_max,
+        construction_start=pd.Timestamp(construction_start, tz="UTC"),
+        construction_end_inclusive=pd.Timestamp(construction_end, tz="UTC"),
+        materialized_first_session=rows[0].session_label if rows else None,
+        materialized_last_session=rows[-1].session_label if rows else None,
     )
 
 
@@ -342,6 +410,9 @@ def _cached_exchange_resolution(
     start: pd.Timestamp,
     end_exclusive: pd.Timestamp,
 ) -> CalendarWindowResolution:
+    from exchange_calendars import __version__
+    from exchange_calendars.errors import NoSessionsError
+
     bound_min, bound_max = _class_bounds(calendar_class)
     first_label, last_label = _session_label_bounds(start, end_exclusive)
     _validate_package_bounds(
@@ -378,7 +449,7 @@ def _cached_exchange_resolution(
         requested_end_exclusive=end_exclusive,
         sessions=tuple(rows),
         timezone=timezone,
-        calendar_rules_version=f"exchange_calendars-{xcals.__version__}",
+        calendar_rules_version=f"exchange_calendars-{__version__}",
         package_bound_min=bound_min,
         package_bound_max=bound_max,
         construction_start=pd.Timestamp(construction_start, tz="UTC"),

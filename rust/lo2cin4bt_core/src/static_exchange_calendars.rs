@@ -82,28 +82,51 @@ pub enum StaticCalendarError {
     CorruptEmbeddedTable { calendar_id: String, reason: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaticSessionWindow {
     pub session_label: String,
+    #[serde(serialize_with = "serialize_display")]
     pub date: NaiveDate,
+    #[serde(serialize_with = "serialize_utc")]
     pub open_utc: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_utc")]
     pub close_utc: DateTime<Utc>,
     pub is_early_close: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaticCalendarMetadata {
     pub calendar_id: String,
     pub timezone: String,
     pub source_rules_version: String,
+    #[serde(serialize_with = "serialize_optional_date")]
     pub coverage_start: Option<NaiveDate>,
+    #[serde(serialize_with = "serialize_optional_date")]
     pub coverage_end_inclusive: Option<NaiveDate>,
+    #[serde(serialize_with = "serialize_optional_date")]
     pub first_session: Option<NaiveDate>,
+    #[serde(serialize_with = "serialize_optional_date")]
     pub last_session: Option<NaiveDate>,
     pub session_count: Option<usize>,
     pub regular_duration_sec: i64,
     pub early_close_count: usize,
     pub sha256: Option<String>,
+}
+
+fn serialize_display<T: std::fmt::Display, S: serde::Serializer>(
+    value: &T, serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+fn serialize_optional_date<S: serde::Serializer>(
+    value: &Option<NaiveDate>, serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.map(|date| date.to_string()).serialize(serializer)
+}
+
+fn serialize_utc<S: serde::Serializer>(value: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 #[derive(Debug, Deserialize)]

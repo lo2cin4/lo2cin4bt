@@ -150,19 +150,25 @@ pub struct YahooBar {
     pub adj_close: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct YahooDividendEvent {
+    #[serde(serialize_with = "serialize_utc")]
     pub timestamp: DateTime<Utc>,
     pub amount: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct YahooSplitEvent {
+    #[serde(serialize_with = "serialize_utc")]
     pub timestamp: DateTime<Utc>,
     pub numerator: f64,
     pub denominator: f64,
     pub ratio: f64,
     pub split_ratio_label: String,
+}
+
+fn serialize_utc<S: serde::Serializer>(value: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&value.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,7 +669,7 @@ pub struct YahooMarketDataIngressInput {
     pub null_policy: YahooNullBarPolicy,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct YahooMarketDataIngressResult {
     pub schema_version: String,
     pub contract_id: String,

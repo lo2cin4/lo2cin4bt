@@ -14,7 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -57,7 +57,10 @@ def _compile_calendar(
     calendar_cls: type[Any],
     expected_timezone: str,
 ) -> tuple[str, dict[str, Any]]:
-    cal = calendar_cls(start=COVERAGE_START, end=COVERAGE_END_INCLUSIVE)
+    # XKRX's special-offset lookup can apply an unmatched holiday offset to
+    # the last materialized session. Match the runtime's padded construction.
+    padding = timedelta(days=8) if calendar_id == "XKRX" else timedelta()
+    cal = calendar_cls(start=COVERAGE_START, end=COVERAGE_END_INCLUSIVE + padding)
     tz_name = str(cal.tz)
     if tz_name != expected_timezone:
         raise RuntimeError(

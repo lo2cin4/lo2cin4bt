@@ -78,8 +78,13 @@ class AppBatchScheduler:
         self._dispatcher = threading.Thread(target=self._dispatch_loop, daemon=True)
         self._dispatcher.start()
 
-    def submit_batch(self, module: str, config_paths: List[str]) -> Dict[str, Any]:
-        batch_id = self._new_batch_id()
+    def submit_batch(
+        self, module: str, config_paths: List[str], *, batch_id: str | None = None
+    ) -> Dict[str, Any]:
+        batch_id = batch_id or self._new_batch_id()
+        with self._lock:
+            if batch_id in self._batches:
+                return self._public_batch(self._batches[batch_id], include_events=True)
         created_at = self._now_iso()
         jobs: List[Dict[str, Any]] = []
         for index, config_path in enumerate(config_paths):
@@ -142,6 +147,8 @@ class AppBatchScheduler:
             "events": [],
         }
         with self._condition:
+            if batch_id in self._batches:
+                return self._public_batch(self._batches[batch_id], include_events=True)
             self._batches[batch_id] = batch
             for job in jobs:
                 self._pending.append({"batch_id": batch_id, "job_id": job["job_id"]})

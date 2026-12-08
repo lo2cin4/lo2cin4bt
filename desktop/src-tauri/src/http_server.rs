@@ -82,6 +82,10 @@ pub(crate) async fn serve_connection(stream: TcpStream, gateway: &Gateway) -> Re
     }
     let mut response = gateway.handle(request).await;
     if upgrade_requested && response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        if let Some(stream) = response.extensions_mut().remove::<crate::scheduler::BatchStream>() {
+            write_response(&mut writer, response, head, version).await?;
+            return batch_socket(reader.take().unwrap(), writer, stream).await;
+        }
         let upgrade = upgrade::on(&mut response);
         write_response(&mut writer, response, head, version).await?;
         let mut downstream = reader.take().unwrap();
@@ -94,6 +98,110 @@ pub(crate) async fn serve_connection(stream: TcpStream, gateway: &Gateway) -> Re
         write_response(&mut writer, response, head, version).await?;
     }
     Ok(())
+}
+
+async fn batch_socket(
+    mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    mut stream: crate::scheduler::BatchStream,
+) -> Result<(), BoxError> {
+    let (control, mut frames) = tokio::sync::mpsc::channel(8);
+    let receive = async move {
+        while let Some((opcode, message)) = websocket_control(&mut reader).await? {
+            if control.send((opcode, message)).await.is_err() || opcode == 8 {
+                break;
+            }
+        }
+        Ok::<_, io::Error>(())
+    };
+    let send = async {
+        let mut cursor = None;
+        loop {
+            let Some(events) = stream.page(&mut cursor) else {
+                websocket_frame(&mut writer, 8, &1000u16.to_be_bytes()).await?;
+                break;
+            };
+            for event in events {
+                websocket_frame(&mut writer, 1, &serde_json::to_vec(&event)?).await?;
+            }
+            tokio::select! {
+                frame = frames.recv() => match frame {
+                    Some((8, message)) => {
+                        websocket_frame(&mut writer, 8, &message).await?;
+                        break;
+                    }
+                    Some((9, message)) => websocket_frame(&mut writer, 10, &message).await?,
+                    _ => break,
+                },
+                changed = stream.changed() => if !changed { break },
+            }
+        }
+        writer.shutdown().await?;
+        Ok::<_, BoxError>(())
+    };
+    tokio::pin!(receive, send);
+    tokio::select! {
+        result = &mut send => result,
+        result = &mut receive => {
+            result?;
+            send.await
+        }
+    }
+}
+
+async fn websocket_control(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<(u8, Vec<u8>)>> {
+    loop {
+        let mut header = [0; 2];
+        match reader.read_exact(&mut header).await {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let opcode = header[0] & 0xf;
+        let short_len = header[1] & 0x7f;
+        if header[0] & 0x70 != 0 || header[1] & 0x80 == 0
+            || !matches!(opcode, 0 | 1 | 2 | 8 | 9 | 10)
+            || (opcode >= 8 && (header[0] & 0x80 == 0 || short_len > 125))
+        {
+            return Err(invalid("Invalid client WebSocket frame."));
+        }
+        let length = match short_len {
+            126 => u64::from(reader.read_u16().await?),
+            127 => reader.read_u64().await?,
+            length => u64::from(length),
+        };
+        if length > 64 * 1024 || (opcode == 8 && length == 1) {
+            return Err(invalid("Invalid client WebSocket frame length."));
+        }
+        let mut mask = [0; 4];
+        reader.read_exact(&mut mask).await?;
+        let mut body = vec![0; length as usize];
+        reader.read_exact(&mut body).await?;
+        if matches!(opcode, 8 | 9) {
+            for (index, byte) in body.iter_mut().enumerate() {
+                *byte ^= mask[index % mask.len()];
+            }
+            return Ok(Some((opcode, body)));
+        }
+    }
+}
+
+async fn websocket_frame(
+    writer: &mut (impl AsyncWrite + Unpin), opcode: u8, body: &[u8],
+) -> io::Result<()> {
+    writer.write_u8(0x80 | opcode).await?;
+    match body.len() {
+        0..=125 => writer.write_u8(body.len() as u8).await?,
+        126..=65535 => {
+            writer.write_u8(126).await?;
+            writer.write_u16(body.len() as u16).await?;
+        }
+        _ => {
+            writer.write_u8(127).await?;
+            writer.write_u64(body.len() as u64).await?;
+        }
+    }
+    writer.write_all(body).await
 }
 
 async fn copy_and_shutdown(

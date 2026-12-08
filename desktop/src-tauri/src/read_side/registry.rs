@@ -115,6 +115,16 @@ impl Registry {
         let registry = root.join("run_registry");
         let packages = root.join("result_packages");
         for path in [repo, root.parent()?, &root, &registry, &packages] {
+            if matches!(kind, View::Command) && path != packages
+                && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return command(&[], Vec::new()).map(Snapshot::Command);
+            }
+            if matches!(kind, View::Command) && path == packages
+                && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
             safe_directory(path)?;
         }
         if matches!(kind, View::Metrics) {
@@ -195,7 +205,7 @@ impl Registry {
                     .map(|(name, stamp)| (name.clone(), Some(*stamp)))
                     .collect(),
             ),
-            (packages.clone(), directory(&packages)?),
+            (packages.clone(), directory_stamp(&packages)?.unwrap_or_default()),
         ]);
         if self.projections.len() >= 512 {
             self.projections.clear();

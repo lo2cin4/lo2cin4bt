@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
@@ -15,41 +16,94 @@ pub(crate) fn compile(
     content: &str,
     new_account_only: bool,
 ) -> Result<Value, Failure> {
-    let binary = executable(root).ok_or_else(|| {
-        Failure::Unavailable("Native strategy compiler executable is unavailable.".into())
-    })?;
-    let mut command = Command::new(binary);
-    command
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        command.creation_flags(CREATE_NO_WINDOW);
+    Compiler::default().compile(root, content, new_account_only)
+}
+
+#[derive(Default)]
+pub(crate) struct Compiler(Mutex<Option<CompilerProcess>>);
+
+impl Compiler {
+    pub(crate) fn prewarm(&self, root: &Path) {
+        let mut slot = self.0.lock().unwrap();
+        if slot.is_none() {
+            *slot = CompilerProcess::spawn(root).ok();
+        }
     }
-    let unavailable =
-        |error: std::io::Error| Failure::Unavailable(format!("Native strategy compiler: {error}"));
-    let mut child = command.spawn().map_err(unavailable)?;
-    let message = json!({"protocol_version":"engine_service.v1","request_id":"strategy-config",
-        "command":"compile_strategy_config","payload":{"content":content,"new_account_only":new_account_only}});
-    let mut stdin = child.stdin.take().expect("piped compiler stdin");
-    let mut stdout = BufReader::new(child.stdout.take().expect("piped compiler stdout"));
-    // The service treats EOF as cancellation, so retain stdin until it replies.
-    let received = (|| {
-        writeln!(stdin, "{message}").map_err(unavailable)?;
+
+    pub(crate) fn compile(
+        &self,
+        root: &Path,
+        content: &str,
+        new_account_only: bool,
+    ) -> Result<Value, Failure> {
+        let mut slot = self.0.lock().unwrap();
+        for _ in 0..2 {
+            if slot.is_none() {
+                *slot = Some(CompilerProcess::spawn(root)?);
+            }
+            let result = slot.as_mut().unwrap().compile(content, new_account_only);
+            if !matches!(result, Err(Failure::Unavailable(_))) {
+                return result;
+            }
+            *slot = None;
+        }
+        Err(Failure::Unavailable(
+            "Native strategy compiler could not complete the request.".into(),
+        ))
+    }
+}
+
+struct CompilerProcess {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl CompilerProcess {
+    fn spawn(root: &Path) -> Result<Self, Failure> {
+        let binary = executable(root).ok_or_else(|| {
+            Failure::Unavailable("Native strategy compiler executable is unavailable.".into())
+        })?;
+        let mut command = Command::new(binary);
+        command
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(unavailable)?;
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().expect("piped compiler stdout"));
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    fn compile(&mut self, content: &str, new_account_only: bool) -> Result<Value, Failure> {
+        let message = json!({"protocol_version":"engine_service.v1","request_id":"strategy-config",
+            "command":"compile_strategy_config","payload":{"content":content,"new_account_only":new_account_only}});
+        writeln!(
+            self.stdin.as_mut().expect("piped compiler stdin"),
+            "{message}"
+        )
+        .map_err(unavailable)?;
         let mut line = String::new();
         loop {
             line.clear();
-            if stdout.read_line(&mut line).map_err(unavailable)? == 0 {
+            if self.stdout.read_line(&mut line).map_err(unavailable)? == 0 {
                 return Err(Failure::Unavailable(
                     "Native strategy compiler closed its output.".into(),
                 ));
             }
-            let response: Value = serde_json::from_str(&line).map_err(|e| {
-                Failure::Unavailable(format!("Invalid native strategy compiler response: {e}"))
+            let response: Value = serde_json::from_str(&line).map_err(|err| {
+                Failure::Unavailable(format!("Invalid native strategy compiler response: {err}"))
             })?;
             if response["request_id"] != "strategy-config"
                 || response["protocol_version"] != "engine_service.v1"
@@ -59,18 +113,24 @@ pub(crate) fn compile(
                 ));
             }
             if response["status"] != "progress" {
-                return Ok(response);
+                return decode(response);
             }
         }
-    })();
-    drop(stdin);
-    let status = child.wait().map_err(unavailable)?;
-    let response = received?;
-    if !status.success() {
-        return Err(Failure::Unavailable(
-            "Native strategy compiler could not complete the request.".into(),
-        ));
     }
+}
+
+impl Drop for CompilerProcess {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn unavailable(error: std::io::Error) -> Failure {
+    Failure::Unavailable(format!("Native strategy compiler: {error}"))
+}
+
+fn decode(response: Value) -> Result<Value, Failure> {
     if response["result"]["valid"] == true {
         return Ok(response["result"].clone());
     }

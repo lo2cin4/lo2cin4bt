@@ -310,6 +310,34 @@ def test_cold_health(gateway: Gateway) -> None:
     )
 
 
+def test_cold_live_status_and_command_center_without_python(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "main.py").touch()
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path, worker_blocked=True, repo_root=root) as app:
+            health = json.loads(app.health_body)
+            assert health["python_worker_ready"] is False
+            for route in ("live-status", "command-center"):
+                headers: dict[str, str] = {}
+                started = time.perf_counter()
+                status, _, body = _request(
+                    app.port, f"/api/app/{route}", timeout=2, response_headers=headers
+                )
+                elapsed = time.perf_counter() - started
+                print(f"{route} with Python blocked: {elapsed * 1000:.2f} ms")
+                assert elapsed < 0.05
+                assert status == 200, body
+                assert headers[READ_SIDE_HEADER] == "native"
+                payload = json.loads(body)
+                assert payload["server_session_id"] == health["server_session_id"]
+                assert payload["active_batches"] == []
+                assert payload["resource_snapshot"]["active_batch_count"] == 0
+
+
 def test_static_assets_and_traversal(gateway: Gateway) -> None:
     port = gateway.port
     status, content_type, html = _request(port, "/")
@@ -744,6 +772,114 @@ def _write_isolated_worker(root: Path) -> None:
         "uvicorn.run(app, host=args.host, port=args.port)\n",
         encoding="utf-8",
     )
+
+
+def test_native_fifo_batch_stream_and_committed_overview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from websockets.sync.client import connect
+
+    from tests.support.bounded_historical_candidate_fixture import (
+        _fixture_config,
+        _write_csv_inputs,
+    )
+
+    root = tmp_path / "repo"
+    configs = root / "workspace/runs"
+    configs.mkdir(parents=True)
+    dataset = root / "workspace/datasets"
+    dataset.mkdir()
+    csv, dates = _write_csv_inputs(dataset, periods=40)
+    strategy, config = _fixture_config(configs, csv, dates)
+    strategy["parameter_domains"]["short_ma"]["values"] = [2, 3]
+    strategy["parameter_domains"]["long_ma"]["values"] = [9]
+    config.write_text(json.dumps(strategy), encoding="utf-8")
+    invalid = config.with_name("invalid.json")
+    invalid.write_text('{"schema_version":"strategy_run"}', encoding="utf-8")
+    _write_isolated_worker(root)
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(REPO_ROOT.parent / ".cache/rust-target"))
+    with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
+        path = "/api/app/batches"
+        headers: dict[str, str] = {}
+        started = time.perf_counter()
+        invalid_status, _, invalid_body = _request(
+            gateway.port, path, method="POST",
+            payload={"module": "autorunner", "config_paths": [str(invalid)]},
+            response_headers=headers,
+        )
+        print(f"native invalid-config rejection: {(time.perf_counter() - started) * 1000:.2f} ms")
+        assert invalid_status == 400, invalid_body
+        assert headers[READ_SIDE_HEADER] == "native"
+        status, _, body = _request(
+            gateway.port, path, method="POST",
+            payload={"module": "autorunner", "config_paths": [str(config)]},
+        )
+        assert status == 200, body
+        batch = json.loads(body)
+        assert batch["status"] == "queued"
+        target = f"{path}/{batch['batch_id']}"
+        origin = f"http://{HOST}:{gateway.port}"
+        with connect(f"ws://{HOST}:{gateway.port}{target}/stream", origin=origin) as stream:
+            assert stream.response.status_code == 101
+            first = json.loads(stream.recv(timeout=5))
+            assert first["type"] == "batch_snapshot"
+            assert first["batch"]["batch_id"] == batch["batch_id"]
+            active = json.loads(_request(gateway.port, "/api/app/command-center")[2])
+            assert any(row["batch_id"] == batch["batch_id"] for row in active["active_batches"])
+
+            status, _, body = _request(
+                gateway.port, path, method="POST",
+                payload={"module": "autorunner", "config_paths": [str(config)]},
+            )
+            assert status == 200, body
+            queued = json.loads(body)
+            assert queued["status"] == "queued"
+            status, _, body = _request(
+                gateway.port, f"{path}/{queued['batch_id']}/cancel", method="POST",
+            )
+            assert status == 200 and json.loads(body)["status"] == "canceled", body
+
+            cursor = first["cursor"]
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                status, _, body = _request(gateway.port, target, response_headers=headers)
+                assert status == 200 and headers[READ_SIDE_HEADER] == "native", body
+                batch = json.loads(body)
+                if batch["status"] not in {"queued", "running"}:
+                    break
+                try:
+                    event = json.loads(stream.recv(timeout=1))
+                except TimeoutError:
+                    continue
+                assert event["seq"] > cursor
+                cursor = event["seq"]
+            assert batch["status"] == "completed", batch["jobs"][0].get("error")
+            assert cursor > first["cursor"]
+        run_id = batch["jobs"][0]["run_id"]
+        app_root = root / "outputs/app"
+        package = json.loads((app_root / "result_packages" / f"{run_id}.json").read_bytes())
+        assert package["status"] == "committed"
+        artifacts = {row["artifact_type"]: row for row in package["artifacts"]}
+        for artifact_type in ("metrics_overview_payload_json", "chart_shared_series_json"):
+            assert (app_root / artifacts[artifact_type]["relative_path"]).is_file()
+        status, _, body = _request(gateway.port, f"/api/app/metrics/{run_id}/overview")
+        assert status == 200, body
+        assert json.loads(body)["run_id"] == run_id
+
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, cold, worker_blocked=True, repo_root=root) as gateway:
+            status, _, body = _request(
+                gateway.port, "/api/app/command-center", timeout=2, response_headers=headers
+            )
+            assert status == 200 and headers[READ_SIDE_HEADER] == "native", body
+            archive = json.loads(body)
+            assert archive["active_batches"] == []
+            assert any(row["run_id"] == run_id for row in archive["successful_runs"])
 
 
 @pytest.fixture(scope="module")

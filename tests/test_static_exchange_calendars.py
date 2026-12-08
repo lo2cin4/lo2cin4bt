@@ -55,26 +55,16 @@ def test_static_calendar_manifest_checksums_and_counts() -> None:
 
 @pytest.mark.parametrize("calendar_id", ["XNYS", "XKRX"])
 def test_static_calendar_matches_exchange_calendars_1_to_1(calendar_id: str) -> None:
-    """Verify exact session labels and UTC open/close seconds across DST & holidays."""
-    static_rows = _load_static_rows(calendar_id)
-    resolution = resolve_calendar_window(
-        calendar_id,
-        "2020-01-01T00:00:00Z",
-        "2025-01-01T00:00:00Z",
+    """Compare every session and metadata field with the padded package path."""
+    from runtime_contracts import calendar_windows as resolver
+
+    start = pd.Timestamp("1990-01-01", tz="UTC")
+    end = pd.Timestamp("2036-01-01", tz="UTC")
+    resolution = resolve_calendar_window(calendar_id, start.isoformat(), end.isoformat())
+    expected = resolver._cached_exchange_resolution(
+        calendar_id, resolver._CALENDAR_CLASS_MAP[calendar_id], start, end
     )
-    runtime_by_label = {
-        s.session_label: (
-            int(s.open_timestamp.value // 1_000_000_000),
-            int((s.close_timestamp.value - s.open_timestamp.value) // 1_000_000_000),
-        )
-        for s in resolution.sessions
-    }
-    static_slice = {
-        label: (open_sec, dur_sec)
-        for label, (open_sec, dur_sec, _) in static_rows.items()
-        if "2020-01-01" <= label < "2025-01-01"
-    }
-    assert static_slice == runtime_by_label
+    assert resolution == expected
 
 
 def test_xnys_known_early_closes_and_holidays() -> None:
