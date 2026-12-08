@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 
 import pytest
 
@@ -32,6 +33,7 @@ WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 @dataclass(frozen=True)
 class Gateway:
     port: int
+    worker_port: int
     health_status: int
     health_body: bytes
     health_seconds: float
@@ -75,6 +77,7 @@ def _request(
     payload: Mapping[str, object] | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 60,
+    response_headers: dict[str, str] | None = None,
 ) -> tuple[int, str, bytes]:
     connection = http.client.HTTPConnection(HOST, port, timeout=timeout)
     try:
@@ -88,6 +91,8 @@ def _request(
             headers=request_headers,
         )
         with connection.getresponse() as response:
+            if response_headers is not None:
+                response_headers.update((key.lower(), value) for key, value in response.getheaders())
             return (
                 response.status,
                 response.getheader("Content-Type", ""),
@@ -97,7 +102,9 @@ def _request(
         connection.close()
 
 
-def _cold_health(process: subprocess.Popen[bytes], port: int, log: Path) -> Gateway:
+def _cold_health(
+    process: subprocess.Popen[bytes], port: int, worker_port: int, log: Path
+) -> Gateway:
     deadline = time.monotonic() + 15
     while process.poll() is None and time.monotonic() < deadline:
         connection = http.client.HTTPConnection(HOST, port, timeout=0.05)
@@ -114,7 +121,7 @@ def _cold_health(process: subprocess.Popen[bytes], port: int, log: Path) -> Gate
             with connection.getresponse() as response:
                 body = response.read()
                 return Gateway(
-                    port, response.status, body, time.perf_counter() - started, log
+                    port, worker_port, response.status, body, time.perf_counter() - started, log
                 )
         finally:
             connection.close()
@@ -149,7 +156,11 @@ def _stop_gateway(process: subprocess.Popen[bytes], ports: tuple[int, ...]) -> N
 
 @contextmanager
 def _start_gateway(
-    ports: tuple[int, int], directory: Path, *, worker_blocked: bool = False
+    ports: tuple[int, int],
+    directory: Path,
+    *,
+    worker_blocked: bool = False,
+    repo_root: Path = REPO_ROOT,
 ) -> Iterator[Gateway]:
     binary = _desktop_binary()
     port, worker_port = ports
@@ -158,7 +169,7 @@ def _start_gateway(
         "LO2CIN4BT_HOST": HOST,
         "LO2CIN4BT_PORT": str(port),
         "LO2CIN4BT_PYTHON_PORT": str(worker_port),
-        "LO2CIN4BT_REPO_ROOT": str(REPO_ROOT),
+        "LO2CIN4BT_REPO_ROOT": str(repo_root),
         "LO2CIN4BT_COPILOT_CONFIG_DIR": str(directory / "copilot"),
         "CARGO_NET_OFFLINE": "true",
     }
@@ -175,7 +186,7 @@ def _start_gateway(
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         try:
-            yield _cold_health(process, port, log)
+            yield _cold_health(process, port, worker_port, log)
         finally:
             _stop_gateway(process, (port,) if worker_blocked else ports)
 
@@ -400,6 +411,132 @@ def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
         assert status == 200, (path, body[:500])
         assert content_type.startswith("application/json"), path
         assert json.loads(body) == read(), path
+
+
+REAL_RUN_ID = "20261208_10c18341654a"
+READ_SIDE_HEADER = "x-lo2cin4bt-read-side"
+COMPOSITION_CATALOG = "/api/app/compositions/catalog"
+
+
+def _assert_live_read_parity(gateway: Gateway, path: str, *, native: bool | None) -> None:
+    headers: dict[str, str] = {}
+    status, content_type, body = _request(gateway.port, path, response_headers=headers)
+    worker_status, worker_type, worker_body = _request(gateway.worker_port, path)
+    assert (status, content_type) == (worker_status, worker_type), path
+    assert status == 200, (path, worker_body[:500])
+    # JSON booleans compare equal to integers in Python. Re-encode decoded
+    # documents to also check types and signed zero.
+    assert json.dumps(json.loads(body), sort_keys=True) == json.dumps(
+        json.loads(worker_body), sort_keys=True
+    ), path
+    if native is not None:
+        assert (headers.get(READ_SIDE_HEADER) == "native") == native, path
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"page": 2, "page_size": 20, "include_history": True},
+        {"q": "QQQ yfinance", "include_history": False},
+        {"q": "QQQ", "page": 2, "page_size": 10, "include_history": True},
+        {"kind": "results", "q": "\u7d44\u5408", "page_size": 50},
+        {"kind": "results", "page_size": 10},
+    ],
+)
+def test_saved_composition_catalog_matches_live_worker(
+    gateway: Gateway, params: dict[str, str | int | bool]
+) -> None:
+    if not (REPO_ROOT / "outputs/app/result_packages" / f"{REAL_RUN_ID}.json").is_file():
+        pytest.skip("Mission 11 real run corpus is unavailable")
+    _wait_for_worker(gateway)
+    path = COMPOSITION_CATALOG + ("?" + urlencode(params) if params else "")
+    _assert_live_read_parity(gateway, path, native=True)
+
+
+def test_committed_ai_readable_matches_live_worker(gateway: Gateway) -> None:
+    if not (REPO_ROOT / "outputs/app/ai_review" / REAL_RUN_ID / "ai_review_pack.json").is_file():
+        pytest.skip("Mission 11 committed AI review pack is unavailable")
+    _wait_for_worker(gateway)
+    _assert_live_read_parity(gateway, f"/api/app/ai-readable/{REAL_RUN_ID}", native=True)
+
+
+@pytest.mark.parametrize("query", ["", "?projection=header"])
+def test_metrics_overview_matches_live_worker(gateway: Gateway, query: str) -> None:
+    if not (REPO_ROOT / "outputs/app/run_snapshots" / REAL_RUN_ID).is_dir():
+        pytest.skip("Mission 11 real metrics run is unavailable")
+    _wait_for_worker(gateway)
+    # The real fixture has a cash projection and no committed overview index.
+    # Both projections must reach the worker so its validation remains intact.
+    _assert_live_read_parity(gateway, f"/api/app/metrics/{REAL_RUN_ID}/overview{query}", native=False)
+
+
+def test_committed_metrics_overview_matches_live_worker(tmp_path: Path) -> None:
+    from app.runtime.result_package import ResultPackageStore
+
+    run = "20261208_8e2cf154a723"
+    source = REPO_ROOT / "outputs/app"
+    index = Path("chart_payloads") / run / "metrics_overview_payload.json"
+    if not (source / index).is_file():
+        pytest.skip("Mission 11 real portfolio overview is unavailable")
+
+    # Commit the saved overview in a private copy. The real run's artifact
+    # bytes stay the same and the live corpus is untouched.
+    root = tmp_path / "repo"
+    app_root = root / "outputs/app"
+    for relative in (
+        index,
+        Path("result_packages") / f"{run}.json",
+        Path("run_snapshots") / run / "canonical_result_bundle.json",
+        Path("run_snapshots") / run / "backtest_result_index.json",
+    ):
+        target = app_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+    store = ResultPackageStore(app_root)
+    store.append_artifacts(
+        run_id=run,
+        artifacts=[{
+            "path": app_root / index,
+            "artifact_type": "metrics_overview_payload_json",
+            "schema_version": "metrics_overview_index.v1",
+            "row_count": 1,
+        }],
+    )
+
+    # The gateway launches its normal worker against the private output root.
+    # Reuse the test interpreter and the installed application's modules.
+    interpreter = Path(sys.executable)
+    launcher = root / ".venv" / (
+        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    )
+    launcher.parent.mkdir(parents=True)
+    if sys.platform == "win32":
+        shutil.copyfile(interpreter, launcher)
+        shutil.copyfile(interpreter.parent.parent / "pyvenv.cfg", launcher.parent.parent / "pyvenv.cfg")
+    else:
+        launcher.symlink_to(interpreter)
+    (root / "main.py").write_text(
+        "import argparse, sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.extend({sys.path!r})\n"
+        "import uvicorn\n"
+        "from unittest.mock import patch\n"
+        "from app.api.app import create_app\n"
+        "from app.api.service import AppAPIService\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('--host')\n"
+        "parser.add_argument('--port', type=int)\n"
+        "parser.add_argument('--no-browser', action='store_true')\n"
+        "args = parser.parse_args()\n"
+        "with patch.object(AppAPIService, '_prewarm_rust_batch_services', return_value={}):\n"
+        f"    app = create_app(Path(__file__).parent, product_root=Path({str(REPO_ROOT)!r}))\n"
+        "uvicorn.run(app, host=args.host, port=args.port)\n",
+        encoding="utf-8",
+    )
+    with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        _assert_live_read_parity(gateway, f"/api/app/metrics/{run}/overview", native=True)
 
 
 def test_copilot_chat_validates_through_private_worker(gateway: Gateway) -> None:

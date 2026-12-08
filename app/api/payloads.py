@@ -128,7 +128,7 @@ class AppPayloadService(
                     created['metrics_overview'] = 'unavailable: Summary retains native metrics without NAV series'
                 else:
                     created["metrics_overview"] = str(
-                        MetricsContractPayloadService(self.registry).ensure(run_id)
+                        MetricsContractPayloadService(self.registry).ensure(run_id, publish=True)
                     )
                 report("metrics_overview_complete", "Metrics overview completed")
                 try:

@@ -1,0 +1,262 @@
+use std::collections::HashMap;
+use std::fs::{File, Metadata};
+use std::io::Read;
+use std::path::Path;
+
+const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
+    platform::directory(path)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Generation {
+    pub(super) size: u64,
+    identity: (u64, u64, u64, u64, u64),
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{File, Generation, Path};
+    use std::collections::HashMap;
+    use std::io;
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Foundation::ERROR_NO_MORE_FILES,
+        Storage::FileSystem::{
+            FileBasicInfo, FileIdBothDirectoryInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        },
+    };
+
+    const DIRECTORY: u32 = 0x10;
+    const REPARSE: u32 = 0x400;
+
+    pub(super) fn stamp(file: &File) -> Option<Generation> {
+        let mut basic = FILE_BASIC_INFO::default();
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // The buffers match the information classes and the handle stays live.
+        unsafe {
+            if GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            ) == 0
+                || GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0
+            {
+                return None;
+            }
+        }
+        make_stamp(
+            (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+            basic.CreationTime,
+            basic.LastWriteTime,
+            basic.ChangeTime,
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            basic.FileAttributes,
+        )
+    }
+
+    fn make_stamp(
+        size: u64,
+        creation: i64,
+        write: i64,
+        change: i64,
+        id: u64,
+        attrs: u32,
+    ) -> Option<Generation> {
+        if attrs & (DIRECTORY | REPARSE) != 0 || change == 0 || id == 0 {
+            return None;
+        }
+        Some(Generation {
+            size,
+            identity: (
+                creation as u64,
+                write as u64,
+                change as u64,
+                id,
+                u64::from(attrs),
+            ),
+        })
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<File> {
+        File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    }
+
+    pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
+        let file = File::options()
+            .access_mode(FILE_LIST_DIRECTORY)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        let mut out = HashMap::new();
+        let mut buffer = vec![0u64; 8192];
+        let capacity = buffer.len() * size_of::<u64>();
+        loop {
+            // Each record has a fixed header followed by its variable UTF-16 name.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileIdBothDirectoryInfo,
+                    buffer.as_mut_ptr().cast(),
+                    capacity as u32,
+                )
+            };
+            if ok == 0 {
+                return (io::Error::last_os_error().raw_os_error()? as u32 == ERROR_NO_MORE_FILES)
+                    .then_some(out);
+            }
+            let mut offset = 0usize;
+            loop {
+                let name_offset = offset + offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+                if offset + size_of::<FILE_ID_BOTH_DIR_INFO>() > capacity {
+                    return None;
+                }
+                // The records are copied by value, so no reference to the buffer escapes.
+                let item = unsafe {
+                    buffer
+                        .as_ptr()
+                        .cast::<u8>()
+                        .add(offset)
+                        .cast::<FILE_ID_BOTH_DIR_INFO>()
+                        .read_unaligned()
+                };
+                let name_len = item.FileNameLength as usize;
+                if name_offset % 2 != 0 || name_len % 2 != 0 || name_offset + name_len > capacity {
+                    return None;
+                }
+                let name = unsafe {
+                    std::slice::from_raw_parts(
+                        buffer.as_ptr().cast::<u8>().add(name_offset).cast::<u16>(),
+                        name_len / 2,
+                    )
+                };
+                let name = String::from_utf16(name).ok()?;
+                if !matches!(name.as_str(), "." | "..") {
+                    let stamp = make_stamp(
+                        item.EndOfFile as u64,
+                        item.CreationTime,
+                        item.LastWriteTime,
+                        item.ChangeTime,
+                        item.FileId as u64,
+                        item.FileAttributes,
+                    );
+                    if out.insert(name, stamp).is_some() {
+                        return None;
+                    }
+                }
+                if item.NextEntryOffset == 0 {
+                    break;
+                }
+                if (item.NextEntryOffset as usize) < name_offset + name_len - offset {
+                    return None;
+                }
+                offset += item.NextEntryOffset as usize;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::{redirected, File, Generation, Metadata, Path};
+    use std::collections::HashMap;
+    use std::io;
+    use std::os::unix::fs::MetadataExt;
+
+    pub(super) fn open(path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
+
+    fn metadata_stamp(metadata: &Metadata) -> Option<Generation> {
+        (!redirected(metadata) && metadata.is_file()).then(|| Generation {
+            size: metadata.len(),
+            identity: (
+                metadata.ino(),
+                metadata.mtime() as u64,
+                metadata.mtime_nsec() as u64,
+                metadata.ctime() as u64,
+                metadata.ctime_nsec() as u64,
+            ),
+        })
+    }
+
+    pub(super) fn stamp(file: &File) -> Option<Generation> {
+        metadata_stamp(&file.metadata().ok()?)
+    }
+
+    pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
+        path.read_dir()
+            .ok()?
+            .map(|item| {
+                let item = item.ok()?;
+                Some((
+                    item.file_name().into_string().ok()?,
+                    metadata_stamp(&item.metadata().ok()?),
+                ))
+            })
+            .collect()
+    }
+}
+
+fn redirected(metadata: &Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+pub(super) fn safe_directory(path: &Path) -> Option<()> {
+    let metadata = path.symlink_metadata().ok()?;
+    (metadata.is_dir() && !redirected(&metadata)).then_some(())
+}
+
+pub(super) fn file_generation(path: &Path) -> Option<Option<Generation>> {
+    #[cfg(unix)]
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && !redirected(&meta) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        _ => return None,
+    }
+    match platform::open(path) {
+        Ok(file) => Some(Some(platform::stamp(&file)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+pub(super) fn read(root: &Path, path: &Path, expected: Generation) -> Option<Vec<u8>> {
+    if expected.size > MAX_JSON_BYTES
+        || path.canonicalize().ok()? != path
+        || !path.starts_with(root)
+    {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    if platform::stamp(&file)? != expected {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(expected.size + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 == expected.size
+        && platform::stamp(&file)? == expected
+        && path.canonicalize().ok()? == path)
+        .then_some(bytes)
+}

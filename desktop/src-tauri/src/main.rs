@@ -2,6 +2,7 @@ mod catalog;
 mod copilot;
 mod gateway;
 mod http_server;
+mod read_side;
 mod worker;
 
 use std::fs;

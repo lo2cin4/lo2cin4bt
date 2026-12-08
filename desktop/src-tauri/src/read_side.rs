@@ -1,0 +1,548 @@
+mod catalog;
+mod filesystem;
+mod metrics;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::{Method, StatusCode, Uri};
+use percent_encoding::percent_decode_str;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use self::catalog::{Catalog, CatalogQuery};
+use self::filesystem::{file_generation, read, safe_directory, Generation};
+use self::metrics::Overviews;
+use crate::gateway::{response, GatewayResponse};
+
+const APP: &str = "/api/app/";
+const CATALOG: &str = "/api/app/compositions/catalog";
+
+#[derive(Default)]
+pub(crate) struct ReadSide {
+    catalog: Arc<Mutex<Catalog>>,
+    reviews: Arc<Mutex<Reviews>>,
+    overviews: Arc<Mutex<Overviews>>,
+}
+
+impl ReadSide {
+    pub(crate) async fn get(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        root: &Path,
+    ) -> Option<GatewayResponse> {
+        if method != Method::GET {
+            return None;
+        }
+        let route = Route::parse(uri)?;
+        let catalog = Arc::clone(&self.catalog);
+        let reviews = Arc::clone(&self.reviews);
+        let overviews = Arc::clone(&self.overviews);
+        let root = root.to_owned();
+        let body = tokio::task::spawn_blocking(move || {
+            let root = root.canonicalize().ok()?.join("outputs/app");
+            match route {
+                Route::Catalog(query) => catalog.lock().ok()?.get(&root, &query),
+                Route::AiReadable(run) => reviews.lock().ok()?.get(&root, &run),
+                Route::MetricsOverview(run) => overviews.lock().ok()?.get(&root, &run),
+            }
+        })
+        .await
+        .ok()??;
+        let mut reply = response(StatusCode::OK, "application/json", Full::new(body));
+        reply.headers_mut().insert(
+            "x-lo2cin4bt-read-side",
+            hyper::header::HeaderValue::from_static("native"),
+        );
+        Some(reply)
+    }
+}
+
+enum Route {
+    Catalog(CatalogQuery),
+    AiReadable(String),
+    MetricsOverview(String),
+}
+
+impl Route {
+    fn parse(uri: &Uri) -> Option<Self> {
+        if uri.path() == CATALOG {
+            return Some(Self::Catalog(CatalogQuery::parse(
+                uri.query().unwrap_or(""),
+            )?));
+        }
+        let path = uri.path().strip_prefix(APP)?;
+        if let Some(run) = path.strip_prefix("ai-readable/") {
+            return valid_run_id(run).then(|| Self::AiReadable(run.to_owned()));
+        }
+        let run = path.strip_prefix("metrics/")?.strip_suffix("/overview")?;
+        let params = query_params(uri.query().unwrap_or(""))?;
+        // Header is derived from canonical requests and portfolio facts, not
+        // from the saved overview index. It stays with its worker authority.
+        (valid_run_id(run) && params.get("projection").is_none_or(|p| p == "full"))
+            .then(|| Self::MetricsOverview(run.to_owned()))
+    }
+}
+
+fn valid_run_id(run: &str) -> bool {
+    let device = run.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !((device.starts_with("COM") || device.starts_with("LPT"))
+            && device.len() == 4
+            && matches!(device.as_bytes()[3], b'1'..=b'9'))
+        && run.len() <= 255
+        && run
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && !run.ends_with('.')
+        && run
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+}
+
+fn relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn decode(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice(bytes).ok()
+}
+
+// serde_json can round oversized integers to f64. A projection may only
+// interpret values whose integer representation survives both JSON decoders.
+fn exact_json_numbers(raw: &[u8]) -> Option<()> {
+    let mut pos = 0;
+    while let Some(byte) = raw.get(pos) {
+        match byte {
+            b'"' => {
+                pos += 1;
+                while let Some(byte) = raw.get(pos) {
+                    pos += 1;
+                    match byte {
+                        b'"' => break,
+                        b'\\' => pos += 1,
+                        _ => {}
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = pos;
+                pos += 1;
+                while raw
+                    .get(pos)
+                    .is_some_and(|digit| digit.is_ascii_digit() || b".eE+-".contains(digit))
+                {
+                    pos += 1;
+                }
+                let number = &raw[start..pos];
+                if !number.iter().any(|c| b".eE".contains(c)) {
+                    let text = std::str::from_utf8(number).ok()?;
+                    if text == "-0"
+                        || (text.parse::<i64>().is_err() && text.parse::<u64>().is_err())
+                    {
+                        return None;
+                    }
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    Some(())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+struct Package {
+    workflow: String,
+    candidate_count: usize,
+    // Keep only the artifact records used by these routes.
+    records: Vec<Value>,
+}
+
+fn manifest(raw: &[u8], run: &str) -> Option<Package> {
+    let value = decode(raw)?;
+    if value["schema_version"] != "result_package_manifest.v1"
+        || value["contract_id"] != "lo2cin4bt.result_package.v1"
+        || value["status"] != "committed"
+        || value["run_id"] != run
+    {
+        return None;
+    }
+    let candidates = value["candidates"].as_array()?;
+    let mut ids = HashSet::with_capacity(candidates.len());
+    let mut references = Vec::new();
+    for candidate in candidates {
+        let id = candidate["candidate_id"].as_str()?;
+        if id.len() > 256
+            || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+            || !ids.insert(id)
+        {
+            return None;
+        }
+        let mut refs = HashSet::new();
+        for reference in candidate["artifact_refs"].as_array()? {
+            let path = reference.as_str()?;
+            if !refs.insert(path) {
+                return None;
+            }
+            references.push(path);
+        }
+    }
+    let mut paths = HashSet::new();
+    let mut records = Vec::new();
+    for record in value["artifacts"].as_array()? {
+        let path = record["relative_path"].as_str()?;
+        if !relative_path(path)
+            || !paths.insert(path)
+            || record["artifact_type"].as_str()?.is_empty()
+            || record["schema_version"].as_str()?.is_empty()
+            || !record["content_hash"].as_str()?.starts_with("sha256:")
+            || record["row_count"].as_u64().is_none()
+            || record["size_bytes"].as_u64().is_none()
+            || (!record["candidate_id"].is_null()
+                && !ids.contains(record["candidate_id"].as_str()?))
+        {
+            return None;
+        }
+        if record["artifact_type"] == "ai_readable_output_json"
+            || path.ends_with("/metrics_overview_payload.json")
+            || path.ends_with("/canonical_result_bundle.json")
+        {
+            records.push(record.clone());
+        }
+    }
+    if !references.into_iter().all(|path| paths.contains(path)) {
+        return None;
+    }
+    Some(Package {
+        workflow: value["workflow"].as_str()?.to_owned(),
+        candidate_count: candidates.len(),
+        records,
+    })
+}
+
+#[derive(Default)]
+struct Reviews {
+    rows: HashMap<String, ([Generation; 3], Bytes)>,
+}
+
+impl Reviews {
+    fn get(&mut self, root: &Path, run: &str) -> Option<Bytes> {
+        let directory = root.join("ai_review").join(run);
+        for path in [
+            root.parent()?,
+            root,
+            &root.join("ai_review"),
+            &directory,
+            &root.join("result_packages"),
+            &root.join("run_registry"),
+        ] {
+            safe_directory(path)?;
+        }
+        let review = directory.join("ai_review_pack.json");
+        let commit = root.join("result_packages").join(format!("{run}.json"));
+        let registry = root.join("run_registry").join(format!("{run}.json"));
+        let paths = [&commit, &registry, &review];
+        let stamp = paths.map(|path| file_generation(path).flatten());
+        let stamp = [stamp[0]?, stamp[1]?, stamp[2]?];
+        if let Some((old, body)) = self.rows.get(run) {
+            if stamp == *old {
+                return Some(body.clone());
+            }
+        }
+        let package = manifest(&read(root, &commit, stamp[0])?, run)?;
+        let entry = decode(&read(root, &registry, stamp[1])?)?;
+        let relative = format!("ai_review/{run}/ai_review_pack.json");
+        let record = package
+            .records
+            .iter()
+            .find(|record| record["relative_path"] == relative)?;
+        if entry["run_id"] != run
+            || record["artifact_type"] != "ai_readable_output_json"
+            || record["schema_version"] != "1.0"
+            || record["row_count"] != 1
+            || record["size_bytes"].as_u64()? != stamp[2].size
+            || !record["candidate_id"].is_null()
+        {
+            return None;
+        }
+        let bytes = read(root, &review, stamp[2])?;
+        if record["content_hash"].as_str()? != format!("sha256:{}", digest(&bytes)) {
+            return None;
+        }
+        let value = decode(&bytes)?;
+        if !valid_review(&value, run)
+            || paths
+                .iter()
+                .zip(stamp)
+                .any(|(p, s)| file_generation(p) != Some(Some(s)))
+        {
+            return None;
+        }
+        let body = Bytes::from(bytes);
+        if self.rows.len() >= 16 {
+            self.rows.clear();
+        }
+        self.rows.insert(run.to_owned(), (stamp, body.clone()));
+        Some(body)
+    }
+}
+fn valid_review(value: &Value, run: &str) -> bool {
+    value["schema_version"] == "1.0"
+        && value["contract_id"] == "lo2cin4bt-app-ai-readable-output-v1"
+        && value["run_id"] == run
+        && [
+            "run_registry",
+            "stage_status",
+            "artifact_manifest",
+            "artifact_summary",
+            "source_payloads",
+            "snapshot_payloads",
+            "metric_field_catalog",
+        ]
+        .iter()
+        .all(|key| value[key].is_object())
+        && ["artifact_index", "payload_index", "snapshot_index"]
+            .iter()
+            .all(|key| value[key].is_array())
+}
+
+fn query_params(query: &str) -> Option<HashMap<String, String>> {
+    let mut params = HashMap::new();
+    for pair in query.split('&').filter(|item| !item.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = key.replace('+', " ");
+        let key = percent_decode_str(&key).decode_utf8().ok()?;
+        let value = value.replace('+', " ");
+        let value = percent_decode_str(&value).decode_utf8().ok()?;
+        params.insert(key.into_owned(), value.into_owned());
+    }
+    Some(params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    const RUN: &str = "20261208_10c18341654a";
+
+    fn app_root(temp: &tempfile::TempDir) -> std::path::PathBuf {
+        let root = temp.path().canonicalize().unwrap().join("outputs/app");
+        for path in [
+            "result_packages",
+            "run_registry",
+            "run_snapshots",
+            "chart_payloads",
+            "ai_review",
+        ] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        root
+    }
+
+    fn commit(workflow: &str, records: &[Value]) -> Value {
+        json!({
+            "schema_version": "result_package_manifest.v1",
+            "contract_id": "lo2cin4bt.result_package.v1",
+            "status": "committed", "run_id": RUN, "workflow": workflow,
+            "candidates": [{"candidate_id": "strategy:fixed", "artifact_refs": []}],
+            "artifacts": records,
+        })
+    }
+
+    fn write_json(root: &Path, path: &str, value: &Value) -> Vec<u8> {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = serde_json::to_vec(value).unwrap();
+        fs::write(path, &raw).unwrap();
+        raw
+    }
+
+    fn artifact(path: &str, kind: &str, schema: &str, bytes: &[u8]) -> Value {
+        json!({
+            "relative_path": path, "artifact_type": kind, "schema_version": schema,
+            "size_bytes": bytes.len(), "row_count": 1,
+            "content_hash": format!("sha256:{}", digest(bytes)),
+        })
+    }
+
+    #[test]
+    fn run_paths_reject_traversal_and_windows_aliases() {
+        for bad in [
+            "..", "a/../b", "a%2Fb", "a%5Cb", "a\\b", "a:b", "nul.json", "com9.run", "valid.",
+            "a b",
+        ] {
+            assert!(!valid_run_id(bad), "{bad}");
+        }
+        for path in ["a/../b", "a\\b", "/a", "a:stream", "a/./b", "a//b"] {
+            assert!(!relative_path(path), "{path}");
+        }
+        assert!(valid_run_id(RUN));
+    }
+
+    #[test]
+    fn missing_and_uncommitted_artifacts_fall_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let mut cache = Reviews::default();
+        assert!(cache.get(&root, RUN).is_none());
+        assert!(Overviews::default().get(&root, RUN).is_none());
+        write_json(
+            &root,
+            &format!("ai_review/{RUN}/ai_review_pack.json"),
+            &json!({}),
+        );
+        write_json(
+            &root,
+            &format!("run_registry/{RUN}.json"),
+            &json!({"run_id": RUN}),
+        );
+        write_json(
+            &root,
+            &format!("result_packages/{RUN}.json"),
+            &commit("single_backtest", &[]),
+        );
+        assert!(cache.get(&root, RUN).is_none());
+    }
+
+    #[test]
+    fn catalog_cache_invalidates_registry_snapshot_and_package_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let mut cache = Catalog::default();
+        let query = CatalogQuery::parse("").unwrap();
+        let read_rows = |cache: &mut Catalog| decode(&cache.get(&root, &query).unwrap()).unwrap();
+        let package = format!("result_packages/{RUN}.json");
+        write_json(&root, &package, &commit("single_backtest", &[]));
+        let registry = format!("run_registry/{RUN}.json");
+        write_json(
+            &root,
+            &registry,
+            &json!({"run_id": RUN, "display_label": "before"}),
+        );
+        let initial = read_rows(&mut cache);
+        assert_eq!(
+            initial,
+            json!({
+                "page": 1, "page_size": 10, "total_rows": 1, "rows": [{
+                    "run_id": RUN, "label": "before", "created_at": "",
+                    "candidate_count": 1, "workflow": "single_backtest",
+                    "series_id": format!("isolated-package-sha256:{}", digest(RUN.as_bytes())),
+                    "series_status": "isolated", "history_count": 1, "is_latest": true,
+                    "series_rank": 1, "latest_run_id": RUN,
+                }]
+            })
+        );
+        write_json(
+            &root,
+            &registry,
+            &json!({"run_id": RUN, "display_label": "after!"}),
+        );
+        assert_eq!(read_rows(&mut cache)["rows"][0]["label"], "after!");
+        let snapshot = format!("run_snapshots/{RUN}/strategy_run.json");
+        write_json(
+            &root,
+            &snapshot,
+            &json!({"schema_version": "strategy_run", "platform": {"workflow_id": "single_backtest"}}),
+        );
+        assert_eq!(
+            read_rows(&mut cache)["rows"][0]["series_status"],
+            "verified"
+        );
+        fs::remove_file(root.join(package)).unwrap();
+        assert_eq!(read_rows(&mut cache)["total_rows"], 0);
+    }
+
+    #[test]
+    fn overview_checks_commit_and_preserves_api_schema() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let canonical = format!("run_snapshots/{RUN}/canonical_result_bundle.json");
+        let canonical_raw = write_json(
+            &root,
+            &canonical,
+            &json!({
+                "schema_version": "canonical_result_bundle.v1", "artifact_type": "perpetual_backtest_bundle",
+            }),
+        );
+        let index = format!("chart_payloads/{RUN}/metrics_overview_payload.json");
+        let index_raw = write_json(
+            &root,
+            &index,
+            &json!({
+                "schema_version": "metrics_overview_index.v1",
+                "contract_id": "lo2cin4bt.metrics_overview_index.v1", "run_id": RUN,
+                "payload": {"schema_version": "1.32", "run_id": RUN, "annualization": {},
+                    "strategy_summary": {"time_context": {}},
+                    "rows": [{"backtest_id": "candidate", "result_validation": {}}],
+                    "portfolio": {"runs": [{}], "summary": {"backtest_id": "candidate"}}
+                },
+                "series": [{"series_id": "candidate", "x": [1], "y": [2], "data_ref": {}}],
+                "benchmark_series": null,
+            }),
+        );
+        let mut cache = Overviews::default();
+        assert!(cache.get(&root, RUN).is_none());
+        write_json(
+            &root,
+            &format!("result_packages/{RUN}.json"),
+            &commit(
+                "single_backtest",
+                &[
+                    artifact(
+                        &canonical,
+                        "canonical_result_bundle_json",
+                        "canonical_result_bundle.v1",
+                        &canonical_raw,
+                    ),
+                    artifact(
+                        &index,
+                        "metrics_overview_payload_json",
+                        "metrics_overview_index.v1",
+                        &index_raw,
+                    ),
+                ],
+            ),
+        );
+        let result = decode(&cache.get(&root, RUN).unwrap()).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "schema_version": "1.32", "run_id": RUN, "annualization": {},
+                "strategy_summary": {"time_context": {}},
+                "rows": [{"backtest_id": "candidate"}],
+                "portfolio": {
+                    "summary": {"backtest_id": "candidate"}, "run_count": 1,
+                    "run_detail_endpoint_template": format!("/api/app/metrics/{RUN}/portfolio-runs/{{candidate_id}}"),
+                },
+                "series": [{"series_id": "candidate", "backtest_id": "candidate"}],
+                "benchmark_series": null,
+                "data_delivery": {
+                    "schema_version": "metrics_response_budget.v1", "mode": "summary",
+                    "full_series_included": false, "series_count": 1,
+                    "series_endpoint": format!("/api/app/metrics/{RUN}/series"),
+                    "candidate_details_included": false, "candidate_details_available": true,
+                }
+            })
+        );
+        write_json(&root, &index, &json!({}));
+        assert!(cache.get(&root, RUN).is_none());
+    }
+}

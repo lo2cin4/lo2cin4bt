@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::{catalog, copilot, http_server};
+use crate::{catalog, copilot, http_server, read_side};
 
 const HEALTH: &str = "/api/app/health";
 const FOCUS: &str = "/api/app/ui/focus";
@@ -59,6 +59,7 @@ pub(crate) struct Gateway {
     focus: Mutex<FocusSnapshot>,
     events: broadcast::Sender<Arc<FocusEvent>>,
     copilot: copilot::Copilot,
+    read_side: read_side::ReadSide,
 }
 
 enum Route {
@@ -138,6 +139,7 @@ impl Gateway {
             focus: Mutex::default(),
             events: broadcast::channel(64).0,
             copilot: copilot::Copilot::default(),
+            read_side: read_side::ReadSide::default(),
         }
     }
 
@@ -202,6 +204,9 @@ impl Gateway {
                 response
             }
             Route::Proxy => {
+                if let Some(response) = self.read_side.get(request.method(), request.uri(), &self.root).await {
+                    return response;
+                }
                 request.headers_mut().remove(WORKER_TOOL_HEADER);
                 self.proxy(request).await
             }
@@ -573,7 +578,7 @@ async fn serve_static(root: PathBuf, request_path: String, head: bool) -> Gatewa
     response
 }
 
-fn response<B>(status: StatusCode, content_type: &'static str, body: B) -> GatewayResponse
+pub(crate) fn response<B>(status: StatusCode, content_type: &'static str, body: B) -> GatewayResponse
 where
     B: Body<Data = Bytes, Error = Infallible> + Send + 'static,
 {

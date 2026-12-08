@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 import pandas as pd
 
 from app.runtime.registry import AppRegistry
+from app.runtime.result_package import ResultPackageError
 from app.runtime.artifact_coordination import serialized_projection
 from .shared_chart_series import SharedChartSeriesStore
 from .static_result_projections import build_benchmark_projection
@@ -78,7 +79,9 @@ class MetricsContractPayloadService:
 
     @_serialize_metrics_projection
     @serialized_projection("projection")
-    def ensure(self, run_id: str, *, force: bool = False) -> Path:
+    def ensure(
+        self, run_id: str, *, force: bool = False, publish: bool = False
+    ) -> Path:
         output_path = (
             self.registry.resolve_run_paths(run_id)["chart_payload_dir"]
             / "metrics_overview_payload.json"
@@ -334,6 +337,27 @@ class MetricsContractPayloadService:
         else:
             overview_index = self.shared_series.compact_metrics_overview(run_id, payload)
         self.shared_series.write_json(output_path, overview_index)
+        if publish and canonical.get("artifact_type") in {
+            "multi_asset_portfolio_matrix_bundle", "perpetual_backtest_bundle",
+        }:
+            # Only newly built indexes can enter the package here. A previously
+            # saved projection still has to pass the worker's normal read path.
+            try:
+                self.registry.result_packages.verify_artifact_path(run_id, canonical_path)
+                self.registry.append_result_package_artifacts(
+                    run_id=run_id,
+                    artifacts=[{
+                        "path": output_path,
+                        "artifact_type": "metrics_overview_payload_json",
+                        "schema_version": "metrics_overview_index.v1",
+                        "row_count": 1,
+                    }],
+                    replace_artifact_types={"metrics_overview_payload_json"},
+                )
+            except ResultPackageError:
+                # A package that cannot admit the index keeps serving it through
+                # the worker's existing projection contract.
+                pass
         return output_path
 
     def _indexed_plot_projection(self, run_id, index, strategy_config):
