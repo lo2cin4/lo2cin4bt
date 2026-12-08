@@ -73,7 +73,10 @@ class CompositionBenchmarks:
         self.imports = BenchmarkImportStore(self.root, allow_synthetic_test_vectors=getattr(registry, "_benchmark_test_vectors_enabled", False))
 
     def saved_selection(self, run_id, candidate_id):
-        source = self.sources.describe(run_id, candidate_id, 10000)
+        return self.saved_selection_payload(self.sources.describe(run_id, candidate_id, 10000))
+
+    @staticmethod
+    def saved_selection_payload(source):
         return {"schema_version": "composition_benchmark_selection.v1", "benchmark": {"kind": "saved_strategy_nav", "identity": source["identity"]},
                 "label": "Saved strategy NAV comparator", "valuation_currency": source["valuation_currency"], "calendar_id": source["calendar_id"],
                 "availability_policy": "saved_verified_observation_time_and_valid_until"}

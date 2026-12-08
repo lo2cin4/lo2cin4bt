@@ -61,7 +61,11 @@ def composition_router(service) -> APIRouter:
         return read(benchmarks.imports.catalog)
 
     @router.get("/benchmarks/sources/{run_id}/selection")
-    def benchmark_saved_selection(run_id: str, candidate_id: str = Query(..., max_length=256)):
+    def benchmark_saved_selection(run_id: str, request: Request, candidate_id: str = Query(..., max_length=256)):
+        if request.headers.get("x-lo2cin4bt-read-projection") == "publish":
+            return read(lambda: benchmarks.saved_selection_payload(
+                views.selection(run_id, candidate_id, publish_read_side=True)
+            ))
         return read(lambda: benchmarks.saved_selection(run_id, candidate_id))
 
     @router.get("/benchmarks/{benchmark_id}/selection")
@@ -103,8 +107,11 @@ def composition_router(service) -> APIRouter:
         return read(lambda: views.candidates(run_id, q, page, page_size))
 
     @router.get("/sources/{run_id}/selection")
-    def selection(run_id: str, candidate_id: str = Query(..., max_length=256)):
-        return read(lambda: views.selection(run_id, candidate_id))
+    def selection(run_id: str, request: Request, candidate_id: str = Query(..., max_length=256)):
+        return read(lambda: views.selection(
+            run_id, candidate_id,
+            publish_read_side=request.headers.get("x-lo2cin4bt-read-projection") == "publish",
+        ))
 
     @router.get("/analysis/sources/{run_id}/selection")
     def analysis_selection(run_id: str):

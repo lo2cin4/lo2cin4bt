@@ -568,7 +568,9 @@ def create_app(
         return service.wfa_runs()
 
     @app.get("/api/app/statanalyser/runs")
-    def stat_runs() -> List[Dict[str, Any]]:
+    def stat_runs(request: Request) -> List[Dict[str, Any]]:
+        if request.headers.get("x-lo2cin4bt-read-projection") == "publish":
+            return service.stat_runs(publish_read_side=True)
         return service.stat_runs()
 
     @app.get("/api/app/metrics/{run_id}/overview", response_model=None)

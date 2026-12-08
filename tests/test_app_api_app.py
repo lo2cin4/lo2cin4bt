@@ -1736,9 +1736,17 @@ def test_screenshot_bundle_native_plan_and_actual_manifest(
     ],
 )
 def test_screenshot_bundle_native_fail_closed_preserves_staging(
-    native_screenshot_case, fault
+    native_screenshot_case, fault, monkeypatch
 ):
+    import app.api.service as module
+
     case = native_screenshot_case
+    # Keep this portable recovery fixture independent of pytest's basetemp.
+    # The Company recovery path has its own collision and containment test.
+    monkeypatch.setattr(
+        module, "Path",
+        lambda value: case.root / "unused-company-root" if value == "C:/Company" else Path(value),
+    )
     case.fault = fault
     with pytest.raises(RuntimeError) as error:
         case.capture()

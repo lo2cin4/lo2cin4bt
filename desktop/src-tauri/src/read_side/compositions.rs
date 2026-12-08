@@ -1,15 +1,29 @@
 mod metrics_export;
+mod sources;
+
+pub(super) use sources::SourceQuery;
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use http_body_util::Full;
+use hyper::{header, StatusCode};
 use serde_json::{json, Value};
 
 use super::filesystem::read;
 use super::series::{track, track_optional, unchanged, Evidence};
 use super::{decode, digest, exact_json_numbers, manifest, query_params, valid_run_id, Package};
 use crate::strategy_compiler::Compiler;
+use crate::gateway::{response, GatewayResponse};
+
+pub(super) fn invalid_export() -> Option<GatewayResponse> {
+    sources::composition_error(
+        StatusCode::CONFLICT, "composition_export_integrity",
+        "無法讀取完整且已驗證的組合指標；請檢查保存結果及契約版本。",
+    )
+}
 
 const CANDIDATE: &str = "composition";
 const COMPOSITION: &str = "strategy_composition_bundle.v1";
@@ -42,6 +56,7 @@ pub(super) enum View {
         size: usize,
     },
     AiReadable,
+    Export,
 }
 
 impl View {
@@ -100,6 +115,14 @@ impl Compositions {
         self.cache.remove(&key);
         let mut files = Evidence::new();
         let saved = Saved::load(root, run, &mut files)?;
+        if key.1 == View::Export {
+            let body = Bytes::from(metrics_export::ordered_export(&saved.body, &saved.raw, &saved.hash)?);
+            if !unchanged(root, &files) {
+                return None;
+            }
+            self.remember(key, files, &body);
+            return Some(body);
+        }
         let projector = Projector {
             repo,
             root,
@@ -124,11 +147,17 @@ impl Compositions {
                 fits_ascii_json(&payload, 512 * 1024).then_some(payload)
             }
             View::AiReadable => metrics_export::project(&saved.body, &saved.hash),
+            View::Export => unreachable!(),
         }?;
         if !unchanged(root, &files) {
             return None;
         }
         let body = Bytes::from(serde_json::to_vec(&value).ok()?);
+        self.remember(key, files, &body);
+        Some(body)
+    }
+
+    fn remember(&mut self, key: (String, View), files: Evidence, body: &Bytes) {
         // Large responses can be served without retaining them on the heap.
         if body.len() <= 2 * 1024 * 1024 {
             if self.cache.len() >= 32 {
@@ -136,7 +165,6 @@ impl Compositions {
             }
             self.cache.insert(key, (files, body.clone()));
         }
-        Some(body)
     }
 }
 
@@ -187,6 +215,8 @@ struct Saved {
     candidate: Value,
     body: Value,
     hash: String,
+    raw: Vec<u8>,
+    package_hash: String,
 }
 
 impl Saved {
@@ -196,6 +226,7 @@ impl Saved {
         }
         let path = root.join("result_packages").join(format!("{run}.json"));
         let raw = read(root, &path, track(root, &path, files)?)?;
+        let package_hash = format!("sha256:{}", digest(&raw));
         let package = manifest(&raw, run)?;
         let analysis = match package.workflow.as_str() {
             "strategy_composition" => false,
@@ -252,6 +283,8 @@ impl Saved {
             candidate,
             body,
             hash,
+            raw: bytes,
+            package_hash,
         })
     }
 
@@ -331,6 +364,124 @@ impl Saved {
         output["sources"] = json!(sources);
         output["tables"] = Value::Object(tables);
         Some(output)
+    }
+}
+
+pub(super) fn download(root: &Path, run: &str, role: &str) -> Option<GatewayResponse> {
+    if !valid_run_id(run) {
+        return sources::invalid_run();
+    }
+    if !valid_run_id(role) {
+        return None;
+    }
+    let mut files = Evidence::new();
+    let saved = Saved::load(root, run, &mut files)?;
+    let record = saved.table_ref(root, role, &mut files)?;
+    let path = root.join(record["relative_path"].as_str()?);
+    let stamp = files.last()?.1?;
+    let bytes = read(root, &path, stamp)?;
+    if record["content_hash"].as_str()?.strip_prefix("sha256:")? != digest(&bytes) {
+        return None;
+    }
+    let modified: DateTime<Utc> = path.metadata().ok()?.modified().ok()?.into();
+    let etag = file_etag(modified, stamp.size)?;
+    if !unchanged(root, &files) {
+        return None;
+    }
+    let mut reply = response(StatusCode::OK, "application/octet-stream", Full::new(Bytes::from(bytes)));
+    let headers = reply.headers_mut();
+    headers.insert("x-lo2cin4bt-read-side", header::HeaderValue::from_static("native"));
+    headers.insert(header::CONTENT_DISPOSITION, header::HeaderValue::from_str(&format!(
+        "attachment; filename=\"{role}.parquet\""
+    )).ok()?);
+    headers.insert(header::ACCEPT_RANGES, header::HeaderValue::from_static("bytes"));
+    headers.insert(header::ETAG, header::HeaderValue::from_str(&etag).ok()?);
+    headers.insert(header::CONTENT_LENGTH, header::HeaderValue::from(stamp.size));
+    headers.insert(header::LAST_MODIFIED, header::HeaderValue::from_str(
+        &modified.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+    ).ok()?);
+    Some(reply)
+}
+
+#[cfg(windows)]
+fn file_etag(modified: DateTime<Utc>, size: u64) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_MD5_ALG_HANDLE};
+
+    let mut input = String::new();
+    let epoch = modified.timestamp() as f64 + f64::from(modified.timestamp_subsec_nanos()) * 1e-9;
+    super::catalog::python_float(epoch, &mut input)?;
+    input.push_str(&format!("-{size}"));
+    let mut hash = [0u8; 16];
+    // Starlette uses an MD5 metadata fingerprint for its HTTP validator.
+    // The two buffers outlive the call and match the lengths passed to CNG.
+    let status = unsafe {
+        BCryptHash(BCRYPT_MD5_ALG_HANDLE, std::ptr::null(), 0,
+            input.as_ptr(), input.len() as u32, hash.as_mut_ptr(), hash.len() as u32)
+    };
+    if status < 0 {
+        return None;
+    }
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(format!("\"{hex}\""))
+}
+
+#[cfg(not(windows))]
+fn file_etag(_modified: DateTime<Utc>, _size: u64) -> Option<String> {
+    None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    use std::fs;
+
+    #[tokio::test]
+    async fn download_authenticates_the_bytes_it_serves() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("outputs/app");
+        let run = "committed";
+        let role = "composition_equity";
+        let path = format!("run_snapshots/{run}/{role}.parquet");
+        let manifest_path = format!("run_snapshots/{run}/composition.json");
+        fs::create_dir_all(root.join("result_packages")).unwrap();
+        fs::create_dir_all(root.join("run_snapshots").join(run)).unwrap();
+        let contents = b"fixture parquet";
+        let hash = format!("sha256:{}", digest(contents));
+        fs::write(root.join(&path), contents).unwrap();
+        let mut roles = serde_json::Map::new();
+        for name in ROLES {
+            roles.insert((*name).into(), json!({}));
+        }
+        roles.insert(role.into(), json!({
+            "file": format!("{role}.parquet"), "size_bytes": contents.len(),
+            "row_count":1,"content_hash": hash,
+        }));
+        let manifest = serde_json::to_vec(&json!({
+            "schema_version": COMPOSITION,"run_id":run,"validation":{"status":"valid"},
+            "artifacts":roles,
+        })).unwrap();
+        fs::write(root.join(&manifest_path), &manifest).unwrap();
+        let package = json!({
+            "schema_version":"result_package_manifest.v1","contract_id":"lo2cin4bt.result_package.v1",
+            "run_id":run,"status":"committed","workflow":"strategy_composition",
+            "candidates":[{"candidate_id":"composition","artifact_refs":[path,manifest_path]}],
+            "artifacts":[
+                {"relative_path":manifest_path,"artifact_type":"composition_manifest","candidate_id":"composition",
+                 "schema_version":COMPOSITION,"size_bytes":manifest.len(),"row_count":1,
+                 "content_hash":format!("sha256:{}",digest(&manifest))},
+                {"relative_path":path,"artifact_type":role,"candidate_id":"composition",
+                 "schema_version":"fixture.v1","size_bytes":contents.len(),"row_count":1,"content_hash":hash}
+            ],
+        });
+        let commit = root.join("result_packages").join(format!("{run}.json"));
+        fs::write(commit, serde_json::to_vec(&package).unwrap()).unwrap();
+        let response = download(&root, run, role).unwrap();
+        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"composition_equity.parquet\"");
+        assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
+        assert!(download(&root, run, "../composition_equity").is_none());
+        fs::write(root.join(path), b"fixture corru!t").unwrap();
+        assert!(download(&root, run, role).is_none());
     }
 }
 

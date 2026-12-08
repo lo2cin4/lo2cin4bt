@@ -3,6 +3,7 @@ use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
 
 use super::{fits_ascii_json, ANALYSIS, COMPOSITION};
+use crate::read_side::ordered_json::{compact, fields, object};
 
 const METRICS: &str = "total_return cagr annualized_std annualized_downside_risk max_drawdown
     average_drawdown recovery_factor sharpe sortino calmar periods_per_year elapsed_years
@@ -33,6 +34,77 @@ const V2: &str = "analysis_cash_attribution analysis_trade_statistics analysis_m
     return_interval_count rolling_correlations yearly_returns period_ledger_contract
     benchmark_contract_version benchmark";
 const IDENTITIES: &str = "run_id candidate_id result_hash parameter_hash data_version";
+
+pub(super) fn ordered_export(manifest: &Value, raw: &[u8], hash: &str) -> Option<String> {
+    let mut validated = project(manifest, hash)?;
+    validated["surface"] = json!("export");
+    let source = fields(std::str::from_utf8(raw).ok()?)?;
+    let get = |key| {
+        source.iter().find(|(name, _)| name == key).map(|(_, value)| value.get())
+    };
+    let copy = |key| compact(get(key)?);
+    let legacy = manifest["schema_version"] == COMPOSITION;
+    let analysis = manifest["schema_version"] == ANALYSIS;
+    let cash = if legacy { "cash_attribution" } else { "analysis_cash_attribution" };
+    let trades = if legacy { "trade_statistics" } else { "analysis_trade_statistics" };
+    let mut metrics = Vec::new();
+    for (namespace, keys) in [("metrics", METRICS), (cash, CASH), (trades, TRADES)] {
+        let section = fields(get(namespace)?)?;
+        let by_name: std::collections::HashMap<_, _> = section.into_iter().collect();
+        let mut names: Vec<_> = keys.split_ascii_whitespace().collect();
+        if !legacy && namespace == "metrics" {
+            names.extend(["downside_risk_mar_configured", "annualized_downside_risk_mar_configured", "sortino_mar_configured"]);
+        }
+        if namespace == cash && by_name.contains_key("source_funding_pnl_total") {
+            names.extend(["source_funding_pnl_total", "account_dividend_net_income_total"]);
+        }
+        for name in names {
+            metrics.push((format!("{namespace}.{name}"), compact(by_name.get(name)?.get())?));
+        }
+    }
+    let mut output = Vec::new();
+    for key in ["schema_version", "surface", "run_id", "source_schema_version", "manifest_content_hash", "metric_contract_version"] {
+        output.push((key, validated[key].to_string()));
+    }
+    for key in if analysis {
+        &["parent", "normalization", "return_interval_count"][..]
+    } else {
+        &["identities", "config", "weights_bps", "source_currencies"][..]
+    } {
+        output.push((key, copy(key)?));
+    }
+    let window = if legacy {
+        object(["start_time_ms", "end_time_ms", "observation_count", "aligned_period"]
+            .into_iter().map(|key| Some((key, copy(key)?))).collect::<Option<Vec<_>>>()?)?
+    } else {
+        copy("effective_window")?
+    };
+    output.extend([
+        ("effective_window", window),
+        ("metric_values", object(metrics.iter().map(|(key, value)| (key.as_str(), value.clone())))?),
+        ("metric_definitions", copy("metric_definitions")?),
+        ("interpretation", object(["authority", "nulls", "scope"].into_iter()
+            .map(|key| (key, validated["interpretation"][key].to_string())))?),
+    ]);
+    if !legacy {
+        for key in "execution_mode requested_window calculation boundary_trade_policy initial_allocation_fee_policy interval_boundary analysis_metric_namespaces excluded_first_row_rebalance_fee period_ledger_contract aligned_period observation_count benchmark_contract_version".split_ascii_whitespace() {
+            if validated.get(key).is_some() {
+                output.push((key, copy(key)?));
+            }
+        }
+        if validated.get("benchmark").is_some() {
+            let raw_benchmark = fields(get("benchmark")?)?;
+            let fields = ["selection", "comparison", "legacy_slot_applicability"];
+            output.push(("benchmark", object(fields.into_iter().map(|key| {
+                let (_, raw) = raw_benchmark.iter().find(|(name, _)| name == key)?;
+                Some((key, compact(raw.get())?))
+            }).collect::<Option<Vec<_>>>()?)?));
+        }
+    }
+    let body = object(output)?;
+    // Guard against future divergence between validation and wire projection.
+    (serde_json::from_str::<Value>(&body).ok()? == validated).then_some(body)
+}
 
 pub(super) fn project(manifest: &Value, hash: &str) -> Option<Value> {
     let legacy = manifest["schema_version"] == COMPOSITION;
@@ -380,4 +452,43 @@ fn benchmark(manifest: &Value) -> Option<Value> {
     Some(
         json!({"selection":selection,"comparison":comparison,"legacy_slot_applicability":applicability}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_reorders_projection_and_preserves_saved_metric_order() {
+        let mut manifest = json!({
+            "schema_version":COMPOSITION,
+            "run_id":"run",
+            "metric_contract_version":"composition_metrics.v2",
+            "identities":[{"candidate_id":"candidate","run_id":"source","result_hash":"result",
+                "parameter_hash":"params","data_version":"version"}],
+            "config":{"schema_version":"strategy_composition.v1"},
+            "weights_bps":[10000], "source_currencies":["USD"],
+            "start_time_ms":1, "end_time_ms":2, "observation_count":2, "aligned_period": {},
+            "metric_definitions": {},
+        });
+        for (namespace, names) in [("metrics", METRICS), ("cash_attribution", CASH), ("trade_statistics", TRADES)] {
+            manifest[namespace] = json!({});
+            for metric in names.split_ascii_whitespace() {
+                manifest[namespace][metric] = json!({"value":1e-8,"unavailable_reason":null});
+                let mut definition = Map::new();
+                for key in DEFINITION.split_ascii_whitespace() {
+                    definition.insert(key.into(), json!("verified"));
+                }
+                definition.insert("sample_count".into(), json!(1));
+                definition.insert("source_roles".into(), json!(["role"]));
+                manifest["metric_definitions"][format!("{namespace}.{metric}")] = Value::Object(definition);
+            }
+        }
+        let raw = serde_json::to_vec(&manifest).unwrap();
+        let output = ordered_export(&manifest, &raw, "sha256:fixture").unwrap();
+        assert!(output.starts_with(r#"{"schema_version":"composition_metric_export.v1","surface":"export","run_id":"run","#));
+        assert!(output.contains(r#""metric_values":{"metrics.total_return":{"unavailable_reason":null,"value":1e-08},"metrics.cagr":"#));
+        manifest["metrics"]["total_return"]["unavailable_reason"] = json!("contradiction");
+        assert!(ordered_export(&manifest, &raw, "sha256:fixture").is_none());
+    }
 }

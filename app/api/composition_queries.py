@@ -22,12 +22,14 @@ from app.runtime.composition_sources import (
     validate_composition_run_id,
 )
 from app.runtime.registry import AppRegistry
+from app.runtime.file_generation import FileGenerations
 from app.runtime.strategy_series import load_strategy_series_identity
 from .candidate_parameter_catalog import (
     candidate_parameter_rows,
     matches_candidate_query,
     matches_text_query,
 )
+from .read_side_projection import ReadEvidence
 
 
 def page_result(rows, page: int, page_size: int) -> dict[str, Any]:
@@ -186,9 +188,13 @@ class CompositionQueries:
             page_size,
         )
 
-    def selection(self, run_id: str, candidate_id: str):
+    def selection(self, run_id: str, candidate_id: str, *, publish_read_side: bool = False):
+        evidence = (
+            self._selection_evidence(run_id, candidate_id)
+            if publish_read_side else None
+        )
         source = self.sources.describe(run_id, candidate_id, 10000)
-        return {
+        output = {
             key: source[key]
             for key in (
                 "identity",
@@ -199,6 +205,36 @@ class CompositionQueries:
                 "symbols",
             )
         }
+        if evidence is not None:
+            key = hashlib.sha256(
+                json.dumps([run_id, candidate_id], ensure_ascii=False, separators=(",", ":")).encode()
+            ).hexdigest()
+            evidence.publish(FileGenerations(), "composition_source", key, output)
+        return output
+
+    def _selection_evidence(self, run_id: str, candidate_id: str) -> ReadEvidence | None:
+        # Capture candidate checks, optional index lookups and all committed
+        # paths before admission. Only a stable, successful read is published.
+        if not candidate_id.isascii():
+            return None
+        try:
+            validate_composition_run_id(run_id)
+            before = FileGenerations()
+            repo = self.registry.repo_root
+            commit = self.packages.commit_path(run_id)
+            if ReadEvidence.capture(repo, {commit}, before) is None or before.file(commit) is None:
+                return None
+            package = self.packages.load_committed(run_id)
+            if len(package["artifacts"]) > 2048:
+                return None
+            managed = self.packages.app_root
+            paths = {managed / record["relative_path"] for record in package["artifacts"]}
+            evidence = ReadEvidence.capture(repo, paths | {commit}, before)
+            if evidence is None or any(entry is None for entry in evidence.generation[1]):
+                return None
+            return evidence
+        except (ValueError, OSError):
+            return None
 
     def analysis_selection(self, run_id: str):
         return SavedCompositionResults(self.registry).selection(run_id)

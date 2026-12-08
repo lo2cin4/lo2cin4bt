@@ -11,11 +11,13 @@ use super::filesystem::{
     Generation,
 };
 use super::{decode, exact_json_numbers, relative_path, valid_run_id};
+use crate::gateway::GatewayResponse;
 
 #[derive(Clone, Copy)]
 pub(super) enum View {
     Metrics,
     Wfa,
+    Stat,
     Command,
 }
 
@@ -24,6 +26,7 @@ pub(super) enum View {
 pub(super) enum Snapshot {
     Metrics(Arc<RawValue>),
     Wfa(Vec<Arc<RawValue>>),
+    Stat(Vec<Arc<RawValue>>),
     Command(CommandProjection),
 }
 
@@ -99,6 +102,16 @@ impl MetricsCache {
 }
 
 impl Registry {
+    pub(super) fn stat_runs(&mut self, repo: &Path) -> Option<GatewayResponse> {
+        let Snapshot::Stat(rows) = self.get(repo, View::Stat)? else {
+            return None;
+        };
+        let rows = rows.iter().map(|row| super::ordered_json::compact_pydantic(row.get()))
+            .collect::<Option<Vec<_>>>()?;
+        let body = Bytes::from(format!("[{}]", rows.join(",")));
+        Some(super::native_response(hyper::StatusCode::OK, body))
+    }
+
     pub(super) fn warm_metrics_bytes(&self, repo: &Path) -> Option<Bytes> {
         let cached = self.metrics.as_ref()?;
         (cached.repo == repo && cached.changes.as_ref().is_some_and(DirectoryChanges::clean))
@@ -114,13 +127,21 @@ impl Registry {
         let root = repo.join("outputs/app");
         let registry = root.join("run_registry");
         let packages = root.join("result_packages");
+        if matches!(kind, View::Stat) {
+            for path in [repo, root.parent()?, &root, &registry] {
+                if path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+                    return Some(Snapshot::Stat(Vec::new()));
+                }
+                safe_directory(path)?;
+            }
+        }
         for path in [repo, root.parent()?, &root, &registry, &packages] {
             if matches!(kind, View::Command) && path != packages
                 && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
                 return command(&[], Vec::new()).map(Snapshot::Command);
             }
-            if matches!(kind, View::Command) && path == packages
+            if matches!(kind, View::Command | View::Stat) && path == packages
                 && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
                 continue;
@@ -189,11 +210,16 @@ impl Registry {
             match kind {
                 View::Metrics if module != "autorunner" => continue,
                 View::Wfa if module != "validation_workflow" => continue,
+                View::Stat if module != "statanalyser" => continue,
                 _ => {}
             }
             rows.push((py_string(row.get("created_at"), "")?, row, module));
         }
         rows.sort_by(|a, b| b.0.cmp(a.0));
+        if matches!(kind, View::Stat) && rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            // Python preserves the native glob order for equal timestamps.
+            return None;
+        }
         rows.truncate(100);
 
         let jobs = projection_jobs(&rows, kind)?;
@@ -305,6 +331,7 @@ impl Registry {
                 return Some(Snapshot::Metrics(value));
             }
             View::Wfa => Snapshot::Wfa(selected),
+            View::Stat => Snapshot::Stat(selected),
             View::Command => Snapshot::Command(command(&rows, selected)?),
         };
         if registry_entries(&registry)? != entries {
@@ -362,6 +389,7 @@ fn projection_jobs<'a>(rows: &[RegistryRow<'a>], kind: View) -> Option<Vec<Proje
                     && !hidden_sample(row)?
             }
             View::Wfa => matches!(status, "completed" | "partial" | "failed"),
+            View::Stat => matches!(status, "completed" | "partial"),
             View::Command => status == "completed",
         };
         if eligible {
@@ -399,6 +427,10 @@ impl ProjectedRows<'_> {
                     return Some(None);
                 }
                 let body = self.get("wfa", run)?;
+                Some((body.get() != "null").then_some(body))
+            }
+            View::Stat => {
+                let body = self.get("stat", run)?;
                 Some((body.get() != "null").then_some(body))
             }
             View::Command => {
@@ -465,7 +497,7 @@ impl Projection {
         {
             return None;
         }
-        if kind != "wfa" || value.value.get() != "null" {
+        if !matches!(kind, "wfa" | "stat") || value.value.get() != "null" {
             let identity: Identity<'_> = serde_json::from_str(value.value.get()).ok()?;
             if identity.run_id != run {
                 return None;
@@ -728,9 +760,32 @@ mod tests {
     }
 
     #[test]
-    fn registry_views_group_runs_count_statuses_and_invalidate_projections() {
+    fn stat_runs_refresh_when_registry_or_package_generation_changes() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().canonicalize().unwrap();
+        let root = repo.join("outputs/app");
+        let path = "run_registry/factor.json";
+        let mut reader = Registry::default();
+        assert!(matches!(reader.get(&repo, View::Stat), Some(Snapshot::Stat(rows)) if rows.is_empty()));
+        write(&root, path, json!({"run_id":"factor","module":"statanalyser","status":"partial","created_at":"2026-12-08"}));
+        write(&root, "result_packages/factor.json", json!({}));
+        assert!(reader.get(&repo, View::Stat).is_none());
+        project(&repo, "factor", "stat", json!({"run_id":"factor", "status":"partial"}));
+        assert!(matches!(reader.get(&repo, View::Stat), Some(Snapshot::Stat(rows)) if rows.len() == 1));
+        write(&root, "result_packages/factor.json", json!({"changed":true}));
+        assert!(reader.get(&repo, View::Stat).is_none());
+        write(&root, path, json!({"run_id":"factor","module":"statanalyser","status":"failed","created_at":"2026-12-08"}));
+        assert!(matches!(reader.get(&repo, View::Stat), Some(Snapshot::Stat(rows)) if rows.is_empty()));
+    }
+
+    #[test]
+    fn registry_views_group_runs_count_statuses_and_invalidate_projections() {
+        let temp = tempfile::tempdir().unwrap();
+        // The watcher also observes the repository's parent for replacement.
+        // Isolate that parent from other parallel tests' temporary directories.
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
         let root = repo.join("outputs/app");
         for (run, module, status, date) in [
             ("old", "autorunner", "completed", "2026-11-01"),

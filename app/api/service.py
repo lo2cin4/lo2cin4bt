@@ -291,6 +291,8 @@ class AppAPIService:
                         evidence.publish(after, "wfa", run_id, None)
                 if status == "completed" and module != VALIDATION_WORKFLOW_CANONICAL:
                     evidence.publish(after, "decorated", run_id, self._decorate_run(row))
+            if module == "statanalyser" and status in {"completed", "partial"}:
+                self._stat_run_entry(row, publish_read_side=True)
             if module == "autorunner" and status in {"completed", "partial"} and not self._is_hidden_sample_run(row):
                 with self.registry.result_packages.read_scope():
                     selector = SelectorEvidence.inspect(self, row, before)
@@ -995,22 +997,44 @@ class AppAPIService:
         )
 
 
-    def stat_runs(self) -> List[Dict[str, Any]]:
-        return [
+    def _stat_run_entry(self, row: Dict[str, Any], *, publish_read_side: bool) -> Dict[str, Any] | None:
+        run_id = str(row.get("run_id", ""))
+        paths = self.registry.resolve_run_paths(run_id)
+        summary = paths["snapshot_dir"] / "statanalyser_summary.json"
+        evidence = None
+        if publish_read_side:
+            before = FileGenerations()
+            decorations = decoration_evidence(self, run_id, before)
+            if decorations is not None:
+                try:
+                    package = self.registry.result_packages.load_committed(run_id)
+                    sources = {
+                        paths["app_root"] / record["relative_path"]
+                        for record in package["artifacts"]
+                        if record["artifact_type"] == "statanalyser_summary_json"
+                    }
+                    evidence = ReadEvidence.capture(
+                        self.repo_root, {*decorations.paths, summary, *sources}, before,
+                    )
+                except (OSError, ValueError):
+                    pass
+        entry = (
             self._decorate_run(row)
-            for row in self.registry.list_runs(module="statanalyser")
-            if row.get("status") in {"completed", "partial"}
-            and (
-                self._has_artifact_type(
-                    str(row.get("run_id", "")), "statanalyser_summary_json"
-                )
-                or self.registry.resolve_run_paths(str(row.get("run_id", "")))[
-                    "snapshot_dir"
-                ]
-                .joinpath("statanalyser_summary.json")
-                .exists()
-            )
-        ]
+            if self._has_artifact_type(run_id, "statanalyser_summary_json") or summary.exists()
+            else None
+        )
+        if evidence is not None and current_registry_row(self, row):
+            evidence.publish(FileGenerations(), "stat", run_id, entry)
+        return entry
+
+    def stat_runs(self, *, publish_read_side: bool = False) -> List[Dict[str, Any]]:
+        output = []
+        for row in self.registry.list_runs(module="statanalyser"):
+            if row.get("status") in {"completed", "partial"}:
+                entry = self._stat_run_entry(row, publish_read_side=publish_read_side)
+                if entry is not None:
+                    output.append(entry)
+        return output
 
     def metrics_overview(self, run_id: str, *, projection: str = "full") -> Dict[str, Any]:
         if projection == "header":

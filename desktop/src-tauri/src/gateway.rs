@@ -56,6 +56,7 @@ pub(crate) struct Gateway {
     root: PathBuf,
     worker: SocketAddr,
     worker_ready: watch::Receiver<bool>,
+    public_port: Option<u16>,
     session_id: String,
     started_at: String,
     focus: Mutex<FocusSnapshot>,
@@ -150,6 +151,7 @@ impl Gateway {
             root,
             worker,
             worker_ready,
+            public_port: None,
             session_id,
             started_at,
             focus: Mutex::default(),
@@ -161,7 +163,8 @@ impl Gateway {
         }
     }
 
-    pub(crate) async fn serve(self, listener: TcpListener) {
+    pub(crate) async fn serve(mut self, listener: TcpListener) {
+        self.public_port = listener.local_addr().ok().map(|address| address.port());
         self.scheduler.prewarm_compiler(&self.root);
         let gateway = Arc::new(self);
         loop {
@@ -244,22 +247,29 @@ impl Gateway {
                         return response;
                     }
                 }
-                if let Some(response) = self.read_side.get(request.method(), request.uri(), &self.root).await {
+                if let Some(response) = self.read_side.get(request.method(), request.uri(), request.headers(), &self.root).await {
                     return response;
                 }
-                if request.method() == Method::POST && read_side::accepts_review_preview(request.uri())
+                let screenshots = request.uri().path() == crate::screenshots::PATH;
+                let limit = if screenshots { crate::screenshots::VALIDATION_LIMIT } else { REVIEW_PREVIEW_BODY_LIMIT };
+                if request.method() == Method::POST && (screenshots || read_side::accepts_review_preview(request.uri()))
                     && request.headers().get(header::CONTENT_TYPE).is_some_and(|value| value == "application/json")
                     && !request.headers().contains_key(header::CONTENT_ENCODING)
                     && request.headers().get(header::CONTENT_LENGTH)
                         .and_then(|value| value.to_str().ok()?.parse::<usize>().ok())
-                        .is_some_and(|length| length <= REVIEW_PREVIEW_BODY_LIMIT)
+                        .is_some_and(|length| length <= limit)
                 {
                     let (parts, body) = request.into_parts();
-                    let Ok(body) = Limited::new(body, REVIEW_PREVIEW_BODY_LIMIT).collect().await else {
+                    let Ok(body) = Limited::new(body, limit).collect().await else {
                         return error(StatusCode::BAD_REQUEST, "Invalid request body.");
                     };
                     let body = body.to_bytes();
-                    if let Some(response) = self.read_side.review_preview(&parts.uri, &self.root, &body).await {
+                    let projected = if screenshots {
+                        crate::screenshots::validate(&parts.headers, self.public_port, &body)
+                    } else {
+                        self.read_side.review_preview(&parts.uri, &self.root, &body).await
+                    };
+                    if let Some(response) = projected {
                         return response;
                     }
                     request = Request::from_parts(parts, Full::new(body)
@@ -499,7 +509,7 @@ pub(crate) async fn proxy_worker(
         upstream.map(|body: Incoming| body.map_err(io::Error::other).boxed_unsync())
 }
 
-fn python_trim(text: &str) -> &str {
+pub(crate) fn python_trim(text: &str) -> &str {
     text.trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
 }
 

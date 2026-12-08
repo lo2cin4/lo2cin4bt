@@ -629,6 +629,157 @@ def test_certified_benchmark_catalog_matches_fastapi(tmp_path: Path) -> None:
         assert json.loads(_request(gateway.port, BENCHMARK_CATALOG)[2])["items"] == []
 
 
+def test_wave7_live_exact_bytes_and_cold_native_reads(tmp_path: Path) -> None:
+    from app.runtime.composition_benchmark_import import BenchmarkImportStore
+    from app.runtime.composition_service import CompositionService
+    from app.runtime.registry import AppRegistry
+    from tests.test_composition_benchmark_import import retained_certificate
+    from tests.test_composition_saved_pipeline import CANDIDATE, job_for, save_source
+
+    root = tmp_path / "repo"
+    registry = AppRegistry(root)
+    app_root = registry.app_paths["root"]
+    source = "source-a"
+    stat = "20261208_abc123456789"
+    save_source(registry, source, [0.0, 0.1, -0.02, 0.04] * 6)
+    save_source(registry, "source-b", [0.0, -0.05, 0.1, -0.01] * 6)
+    registry.write_registry_entry({
+        "run_id": source, "status": "completed", "module": "autorunner",
+        "display_label": "A | Fixed source | fixture",
+    })
+    run = CompositionService(registry).run(
+        job_for(registry, [source, "source-b"]), lambda *_: None,
+    )["run_id"]
+    package, certificate = retained_certificate(app_root)
+    imported = BenchmarkImportStore(app_root).import_package(package)["benchmark"]["benchmark_id"]
+    registry.write_registry_entry({
+        "run_id": stat, "status": "completed", "module": "statanalyser",
+        "created_at": "2026-12-08T12:00:00+00:00", "config_filename": "VIX.json",
+    })
+    snapshot = registry.write_snapshot_file(
+        stat, "statanalyser_summary.json", {"schema_version": "1.0", "fixture": [1e-8, -0.0, None]},
+    )
+    registry.publish_result_package(
+        run_id=stat, workflow="statanalyser", candidates=[],
+        artifacts=[{"path": snapshot, "artifact_type": "statanalyser_summary_json",
+                    "schema_version": "1.0", "row_count": 1}],
+    )
+    replay_dir = app_root / "selected_replay_attempts"
+    replay_dir.mkdir()
+    replay_id = hashlib.sha256(json.dumps(
+        {"source_candidate_id": CANDIDATE, "source_run_id": source},
+        separators=(",", ":"),
+    ).encode()).hexdigest()
+    replay = replay_dir / f"{replay_id}.json"
+    replay.write_text('{"status":"completed","batch_id":"batch-1","attempt_id":"attempt-1"}', encoding="utf-8")
+    _write_isolated_worker(root)
+    for name in ("live", "cold"):
+        (tmp_path / name).mkdir()
+    c = "/api/app/compositions"
+    selection = urlencode({"candidate_id": CANDIDATE})
+    source_selection = f"{c}/sources/{source}/selection?{selection}"
+    benchmark_selection = f"{c}/benchmarks/sources/{source}/selection?{selection}"
+    imported_selection = f"{c}/benchmarks/{imported}/selection"
+    replay_path = f"/api/app/runs/{source}/candidates/{quote(CANDIDATE, safe='')}/selected-replay"
+    stat_runs = "/api/app/statanalyser/runs"
+    cases = [
+        ("saved benchmark", benchmark_selection, "GET", None, 200),
+        ("imported benchmark", imported_selection, "GET", None, 200),
+        ("source candidates", f"{c}/sources/{source}/candidates?q=window+10", "GET", None, 200),
+        ("saved source", source_selection, "GET", None, 200),
+        ("analysis source", f"{c}/analysis/sources/{run}/selection", "GET", None, 200),
+        ("table download", f"{c}/{run}/tables/composition_equity/download", "GET", None, 200),
+        ("metric export", f"{c}/{run}/export", "GET", None, 200),
+        ("statanalyser runs", stat_runs, "GET", None, 200),
+        ("statanalyser summary", f"/api/app/statanalyser/{stat}", "GET", None, 200),
+        ("selected replay", replay_path, "GET", None, 200),
+        ("screenshot validation", "/api/app/screenshots", "POST",
+         {"run_id": "../outside", "backtest_id": CANDIDATE}, 400),
+    ]
+    expected = {}
+    header_keys = ("content-disposition", "content-length", "last-modified", "etag", "accept-ranges")
+    with _start_gateway(_ephemeral_ports(), tmp_path / "live", repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        for label, path, method, payload, status in cases:
+            python_headers: dict[str, str] = {}
+            expected[label] = _request(gateway.worker_port, path, method=method, payload=payload,
+                                       response_headers=python_headers)
+            assert expected[label][0] == status, (label, expected[label])
+            _request(gateway.port, path, method=method, payload=payload)
+            times = {gateway.worker_port: [], gateway.port: []}
+            for _ in range(7):
+                for port, samples in times.items():
+                    headers: dict[str, str] = {}
+                    start = time.perf_counter()
+                    result = _request(port, path, method=method, payload=payload, response_headers=headers)
+                    samples.append((time.perf_counter() - start) * 1000)
+                    assert result == expected[label], (label, result[0:2], result[2][:200])
+                    assert {key: headers.get(key) for key in header_keys} == {
+                        key: python_headers.get(key) for key in header_keys
+                    }, (label, headers, python_headers)
+                    if port == gateway.port:
+                        assert headers.get(READ_SIDE_HEADER) == "native", label
+            python, rust = (median(samples) for samples in times.values())
+            print(f"wave7 {label}: python_ms={python:.3f} rust_ms={rust:.3f} speedup={python / rust:.2f}")
+
+        # Current evidence changes must invalidate warm reads and restore the worker's errors.
+        eq = cases[5][1]
+        table = registry.result_packages.require_candidate_artifact(
+            run, "composition", {"composition_equity"},
+        )[1]
+        table.write_bytes(table.read_bytes() + b"changed")
+        _assert_live_read_parity(gateway, eq, native=False, expected_status=409)
+        table.write_bytes(table.read_bytes()[:-7])
+        lineage = certificate / "lineage.json"
+        raw = lineage.read_bytes()
+        lineage.write_bytes(b"changed after import")
+        _assert_live_read_parity(gateway, imported_selection, native=False, expected_status=409)
+        lineage.write_bytes(raw)
+        registry.write_registry_entry({
+            "run_id": stat, "status": "failed", "module": "statanalyser",
+            "created_at": "2026-12-08T12:00:00+00:00",
+        })
+        _assert_live_read_parity(gateway, stat_runs, native=True)
+        assert _request(gateway.port, stat_runs)[2] == b"[]"
+        registry.write_registry_entry({
+            "run_id": stat, "status": "completed", "module": "statanalyser",
+            "created_at": "2026-12-08T12:00:00+00:00", "config_filename": "VIX.json",
+        })
+        _assert_live_read_parity(gateway, stat_runs, native=False)
+        _assert_live_read_parity(gateway, stat_runs, native=True)
+        expected["statanalyser runs"] = _request(gateway.worker_port, stat_runs)
+
+        # The path converter permits slashes in this parameter. They are
+        # rejected by the package identity contract after URL decoding.
+        escaped = f"/api/app/runs/{source}/candidates/..%2Fx/selected-replay"
+        _assert_live_read_parity(gateway, escaped, native=True, expected_status=409)
+        invalid = f"{c}/sources/CON/candidates"
+        _assert_live_read_parity(gateway, invalid, native=True, expected_status=409)
+        canonical = next(
+            artifact for artifact in registry.result_packages.load_committed(source)["artifacts"]
+            if artifact["schema_version"] == "canonical_result_bundle.v1"
+        )
+        source_file = app_root / canonical["relative_path"]
+        original = source_file.read_bytes()
+        source_file.write_bytes(original + b" ")
+        _assert_live_read_parity(gateway, source_selection, native=False, expected_status=409)
+        source_file.write_bytes(original)
+        _assert_live_read_parity(gateway, source_selection, native=False)
+        _assert_live_read_parity(gateway, source_selection, native=True)
+
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path / "cold", repo_root=root, worker_blocked=True) as gateway:
+            assert not json.loads(gateway.health_body)["python_worker_ready"]
+            for label, path, method, payload, _ in cases:
+                headers = {}
+                assert _request(gateway.port, path, method=method, payload=payload,
+                                timeout=3, response_headers=headers) == expected[label], label
+                assert headers.get(READ_SIDE_HEADER) == "native", label
+
+
 def test_metrics_runs_warm_latency_and_fastapi_parity(gateway: Gateway) -> None:
     _wait_for_worker(gateway)
     _assert_live_read_parity(gateway, METRICS_RUNS, native=True)

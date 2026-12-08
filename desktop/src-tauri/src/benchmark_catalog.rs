@@ -357,6 +357,14 @@ fn selection(root: &Path, directory: &Path, id: &str) -> Checked<Value> {
     )
 }
 
+pub(crate) fn retained_selection(root: &Path, id: &str) -> Option<Value> {
+    if redirected(root.parent()?) || redirected(root) || root.canonicalize().ok()? != root {
+        return None;
+    }
+    let root = crate::catalog::display_path(root).ok()?;
+    selection(&root, &root.join("benchmark_imports").join(id), id).ok()
+}
+
 fn verify_certificate(
     root: &Path,
     id: &str,

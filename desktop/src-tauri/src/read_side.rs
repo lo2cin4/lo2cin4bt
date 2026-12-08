@@ -4,10 +4,13 @@ mod catalog;
 mod compositions;
 mod filesystem;
 mod metrics;
+mod ordered_json;
 mod parameter_matrix;
 mod result_reads;
 mod registry;
+mod selected_replay;
 mod series;
+mod statanalyser;
 mod wfa;
 
 use std::collections::{HashMap, HashSet};
@@ -50,12 +53,16 @@ impl ReadSide {
         &self,
         method: &Method,
         uri: &Uri,
+        headers: &hyper::HeaderMap,
         root: &Path,
     ) -> Option<GatewayResponse> {
         if method != Method::GET {
             return None;
         }
         let route = Route::parse(uri)?;
+        if matches!(route, Route::Download(..)) && headers.contains_key(hyper::header::RANGE) {
+            return None;
+        }
         if matches!(route, Route::RunList(View::Metrics)) {
             if let Ok(registry) = self.registry.try_lock() {
                 if let Ok(repo) = root.canonicalize() {
@@ -74,18 +81,34 @@ impl ReadSide {
         let registry = Arc::clone(&self.registry);
         let result_reads = Arc::clone(&self.result_reads);
         let root = root.to_owned();
-        let (body, no_store) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let repo = root.canonicalize().ok()?;
             let root = repo.join("outputs/app");
             let no_store = matches!(&route, Route::Composition(_, compositions::View::AiReadable));
             let body = match route {
                 Route::Composition(run, view) => compositions.lock().ok()?.get(&repo, &root, &run, view),
+                Route::CompositionSource(query) => return query.get(&root),
+                Route::Download(run, role) => return compositions::download(&root, &run, &role),
+                Route::Export(run) => {
+                    if !valid_run_id(&run) {
+                        return compositions::invalid_export();
+                    }
+                    let bytes = compositions.lock().ok()?.get(&repo, &root, &run, compositions::View::Export)?;
+                    let mut reply = native_response(StatusCode::OK, bytes);
+                    reply.headers_mut().insert(hyper::header::CONTENT_DISPOSITION, hyper::header::HeaderValue::from_static(
+                        "attachment; filename=\"composition-metrics.json\""
+                    ));
+                    return Some(reply);
+                }
+                Route::Replay(run, candidate) => return selected_replay::status(&root, &run, &candidate),
+                Route::StatSummary(run) => return statanalyser::summary(&root, &run),
+                Route::StatRuns => return registry.lock().ok()?.stat_runs(&repo),
                 Route::Catalog(query) => catalog.lock().ok()?.get(&root, &query),
                 Route::AiReadable(run) => reviews.lock().ok()?.get(&root, &run),
                 Route::MetricsOverview(run) => overviews.lock().ok()?.get(&root, &run),
                 Route::MetricsSeries(run, query) => {
                     let (status, body) = series.lock().ok()?.get(&root, &run, query)?;
-                    return Some(((status, body), false));
+                    return Some(native_response(status, body));
                 }
                 Route::WfaDashboard(run) => dashboards.lock().ok()?.get(&root, &run),
                 Route::Result(query) => result_reads.lock().ok()?.get(&repo, query),
@@ -95,16 +118,14 @@ impl ReadSide {
                     Some(Bytes::from(serde_json::to_vec(&value).ok()?))
                 }
             }?;
-            Some(((StatusCode::OK, body), no_store))
+            let mut reply = native_response(StatusCode::OK, body);
+            if no_store {
+                reply.headers_mut().insert(hyper::header::CACHE_CONTROL, hyper::header::HeaderValue::from_static("no-store"));
+            }
+            Some(reply)
         })
         .await
-        .ok()??;
-        let (status, body) = body;
-        let mut reply = native_response(status, body);
-        if no_store {
-            reply.headers_mut().insert(hyper::header::CACHE_CONTROL, hyper::header::HeaderValue::from_static("no-store"));
-        }
-        Some(reply)
+        .ok()?
     }
 
     pub(crate) async fn review_preview(
@@ -151,7 +172,7 @@ pub(crate) fn publish_on_fallback(uri: &Uri) -> bool {
     uri.path() == "/api/app/command-center"
         || matches!(
             Route::parse(uri),
-            Some(Route::RunList(_) | Route::WfaDashboard(_))
+            Some(Route::RunList(_) | Route::WfaDashboard(_) | Route::StatRuns | Route::CompositionSource(_))
         )
 }
 
@@ -164,9 +185,30 @@ pub(crate) fn native_response(status: StatusCode, body: Bytes) -> GatewayRespons
     reply
 }
 
+pub(crate) fn typed_error(status: StatusCode, code: &str, message: &str) -> Option<GatewayResponse> {
+    #[derive(serde::Serialize)]
+    struct Error<'a> {
+        code: &'a str,
+        message: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct Body<'a> {
+        error: Error<'a>,
+        detail: &'a str,
+    }
+    let body = Body { error: Error { code, message }, detail: message };
+    Some(native_response(status, Bytes::from(serde_json::to_vec(&body).ok()?)))
+}
+
 enum Route {
     Catalog(CatalogQuery),
     Composition(String, compositions::View),
+    CompositionSource(compositions::SourceQuery),
+    Download(String, String),
+    Export(String),
+    Replay(String, String),
+    StatSummary(String),
+    StatRuns,
     AiReadable(String),
     MetricsOverview(String),
     MetricsSeries(String, SeriesQuery),
@@ -183,8 +225,34 @@ impl Route {
             )?));
         }
         let path = uri.path().strip_prefix(APP)?;
+        let decoded = percent_decode_str(path).decode_utf8().ok()?;
+        if let Some(replay) = decoded.strip_prefix("runs/").and_then(|tail| tail.strip_suffix("/selected-replay")) {
+            let (run, candidate) = replay.split_once("/candidates/")?;
+            return (!run.is_empty() && !run.contains('/')).then(|| Self::Replay(run.into(), candidate.into()));
+        }
+        if decoded == "statanalyser/runs" {
+            return Some(Self::StatRuns);
+        }
+        if let Some(run) = decoded.strip_prefix("statanalyser/") {
+            return valid_run_id(run).then(|| Self::StatSummary(run.into()));
+        }
         if let Some(query) = result_reads::Query::parse(path, uri.query().unwrap_or("")) {
             return Some(Self::Result(query));
+        }
+        if let Some(rest) = decoded.strip_prefix("compositions/") {
+            let parts: Vec<_> = rest.split('/').collect();
+            if parts.iter().any(|part| part.is_empty()) {
+                return None;
+            }
+            if let [run, "tables", role, "download"] = parts.as_slice() {
+                return Some(Self::Download((*run).into(), (*role).into()));
+            }
+            if let [run, "export"] = parts.as_slice() {
+                return Some(Self::Export((*run).into()));
+            }
+            if let Some(source) = compositions::SourceQuery::parse(&parts, uri.query().unwrap_or("")) {
+                return Some(Self::CompositionSource(source));
+            }
         }
         if let Some(path) = path.strip_prefix("compositions/") {
             let (run, view) = compositions::View::parse(path, uri.query().unwrap_or(""))?;
@@ -529,6 +597,75 @@ mod tests {
             assert!(!relative_path(path), "{path}");
         }
         assert!(valid_run_id(RUN));
+    }
+
+    #[tokio::test]
+    async fn wave7_source_and_replay_respect_committed_identities() {
+        use http_body_util::BodyExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let repo = root.parent().unwrap().parent().unwrap();
+        let read = &ReadSide::default();
+        let get = |path: String| async move {
+            let uri: Uri = path.parse().unwrap();
+            read.get(&Method::GET, &uri, &hyper::HeaderMap::new(), repo).await
+        };
+        let source = format!("/api/app/compositions/sources/{RUN}/candidates");
+        let replay = format!("/api/app/runs/{RUN}/candidates/strategy%3Afixed/selected-replay");
+        assert!(get(source.clone()).await.is_none());
+        write_json(&root, &format!("result_packages/{RUN}.json"), &commit("single_backtest", &[]));
+        let candidates = get(source).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&candidates[..], br#"{"rows":[{"candidate_id":"strategy:fixed","label":"strategy:fixed","parameters":{},"parameter_status":"unavailable"}],"page":1,"page_size":10,"total_rows":1}"#);
+        let body = get(replay.clone()).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"status":"not_started","batch_id":null}"#);
+        let key = digest(format!(r#"{{"source_candidate_id":"strategy:fixed","source_run_id":"{RUN}"}}"#).as_bytes());
+        write_json(
+            &root,
+            &format!("selected_replay_attempts/{key}.json"),
+            &json!({"status":"running","batch_id":"batch","attempt_id":"attempt"}),
+        );
+        let body = get(replay).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"status":"running","batch_id":"batch","attempt_id":"attempt"}"#);
+        for path in [
+            format!("/api/app/runs/{RUN}/candidates/x%2Fy/selected-replay"),
+            "/api/app/compositions/sources/CON/candidates".to_owned(),
+            "/api/app/compositions/sources/%2e%2e/selection?candidate_id=id".to_owned(),
+            "/api/app/compositions/benchmarks/sources/CON/selection?candidate_id=id".to_owned(),
+            "/api/app/compositions/analysis/sources/CON/selection".to_owned(),
+            "/api/app/compositions/CON/tables/composition_equity/download".to_owned(),
+            "/api/app/compositions/CON/export".to_owned(),
+        ] {
+            assert_eq!(get(path).await.unwrap().status(), StatusCode::CONFLICT);
+        }
+        assert_eq!(get("/api/app/compositions/benchmarks/CON/selection".into()).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert!(get("/api/app/statanalyser/CON".into()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn statanalyser_summary_requires_matching_committed_bytes() {
+        use http_body_util::BodyExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let body = json!({"name": "fixture", "float": 1e-8});
+        let path = format!("run_snapshots/{RUN}/statanalyser_summary.json");
+        let data = write_json(&root, &path, &body);
+        write_json(
+            &root, &format!("result_packages/{RUN}.json"),
+            &commit("statanalyser", &[artifact(&path, "statanalyser_summary_json", "1.0", &data)]),
+        );
+        let chart = format!("chart_payloads/{RUN}/statanalyser_summary_payload.json");
+        assert!(statanalyser::summary(&root, RUN).is_none());
+        write_json(&root, &chart, &json!({
+            "schema_version":"1.0", "contract_id":"lo2cin4bt-app-statanalyser-summary-payload-v1",
+            "run_id":RUN, "summary":body, "generated_at":"2026-12-08T00:00:00+00:00",
+        }));
+        let response = statanalyser::summary(&root, RUN).unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(std::str::from_utf8(&bytes).unwrap().contains("\"float\":1e-8"));
+        fs::write(root.join(path), b"{\"changed\":true}").unwrap();
+        assert!(statanalyser::summary(&root, RUN).is_none());
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod copilot;
 mod gateway;
 mod http_server;
 mod read_side;
+mod screenshots;
 mod worker;
 
 use std::fs;

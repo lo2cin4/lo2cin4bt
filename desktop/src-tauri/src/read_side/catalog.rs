@@ -350,7 +350,7 @@ pub(super) fn python_json(value: &Value, out: &mut String) -> Option<()> {
     Some(())
 }
 
-fn python_float(value: f64, out: &mut String) -> Option<()> {
+pub(super) fn python_float(value: f64, out: &mut String) -> Option<()> {
     let text = format!("{value:?}");
     let (mantissa, exponent) = match text.split_once('e') {
         Some((mantissa, exponent)) => (mantissa, Some(exponent.parse::<i32>().ok()?)),
