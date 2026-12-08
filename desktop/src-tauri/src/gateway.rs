@@ -35,6 +35,7 @@ pub(crate) const WORKER_TOOL_HEADER: &str = "x-lo2cin4bt-worker-tool";
 const READ_PROJECTION_HEADER: &str = "x-lo2cin4bt-read-projection";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_TIMEOUT: Duration = Duration::from_secs(25);
+const REVIEW_PREVIEW_BODY_LIMIT: usize = 64 * 1024;
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss:";
 const ALLOWED_UI_ROUTES: &[&str] = &[
     "/",
@@ -245,6 +246,24 @@ impl Gateway {
                 }
                 if let Some(response) = self.read_side.get(request.method(), request.uri(), &self.root).await {
                     return response;
+                }
+                if request.method() == Method::POST && read_side::accepts_review_preview(request.uri())
+                    && request.headers().get(header::CONTENT_TYPE).is_some_and(|value| value == "application/json")
+                    && !request.headers().contains_key(header::CONTENT_ENCODING)
+                    && request.headers().get(header::CONTENT_LENGTH)
+                        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok())
+                        .is_some_and(|length| length <= REVIEW_PREVIEW_BODY_LIMIT)
+                {
+                    let (parts, body) = request.into_parts();
+                    let Ok(body) = Limited::new(body, REVIEW_PREVIEW_BODY_LIMIT).collect().await else {
+                        return error(StatusCode::BAD_REQUEST, "Invalid request body.");
+                    };
+                    let body = body.to_bytes();
+                    if let Some(response) = self.read_side.review_preview(&parts.uri, &self.root, &body).await {
+                        return response;
+                    }
+                    request = Request::from_parts(parts, Full::new(body)
+                        .map_err(|never| match never {}).boxed_unsync());
                 }
                 request.headers_mut().remove(WORKER_TOOL_HEADER);
                 request.headers_mut().remove(READ_PROJECTION_HEADER);

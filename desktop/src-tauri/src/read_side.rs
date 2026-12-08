@@ -1,8 +1,11 @@
+mod backtests;
 mod cash_series;
 mod catalog;
 mod compositions;
 mod filesystem;
 mod metrics;
+mod parameter_matrix;
+mod result_reads;
 mod registry;
 mod series;
 mod wfa;
@@ -39,6 +42,7 @@ pub(crate) struct ReadSide {
     dashboards: Arc<Mutex<Dashboards>>,
     compositions: Arc<Mutex<compositions::Compositions>>,
     registry: Arc<Mutex<Registry>>,
+    result_reads: Arc<Mutex<result_reads::ResultReads>>,
 }
 
 impl ReadSide {
@@ -68,6 +72,7 @@ impl ReadSide {
         let dashboards = Arc::clone(&self.dashboards);
         let compositions = Arc::clone(&self.compositions);
         let registry = Arc::clone(&self.registry);
+        let result_reads = Arc::clone(&self.result_reads);
         let root = root.to_owned();
         let (body, no_store) = tokio::task::spawn_blocking(move || {
             let repo = root.canonicalize().ok()?;
@@ -83,6 +88,7 @@ impl ReadSide {
                     return Some(((status, body), false));
                 }
                 Route::WfaDashboard(run) => dashboards.lock().ok()?.get(&root, &run),
+                Route::Result(query) => result_reads.lock().ok()?.get(&repo, query),
                 Route::RunList(View::Metrics) => registry.lock().ok()?.metrics_bytes(&repo),
                 Route::RunList(kind) => {
                     let value = registry.lock().ok()?.get(&repo, kind)?;
@@ -101,6 +107,24 @@ impl ReadSide {
         Some(reply)
     }
 
+    pub(crate) async fn review_preview(
+        &self,
+        uri: &Uri,
+        root: &Path,
+        body: &[u8],
+    ) -> Option<GatewayResponse> {
+        let query = result_reads::Query::preview(uri.path())?;
+        if !parameter_matrix::valid_preview(body) {
+            return None;
+        }
+        let cache = Arc::clone(&self.result_reads);
+        let root = root.to_owned();
+        let reply = tokio::task::spawn_blocking(move || {
+            cache.lock().ok()?.get(&root.canonicalize().ok()?, query)
+        }).await.ok()??;
+        Some(native_response(StatusCode::OK, reply))
+    }
+
     pub(crate) async fn command(&self, root: &Path) -> Option<CommandProjection> {
         let registry = Arc::clone(&self.registry);
         let root = root.to_owned();
@@ -117,6 +141,10 @@ impl ReadSide {
         .await
         .ok()?
     }
+}
+
+pub(crate) fn accepts_review_preview(uri: &Uri) -> bool {
+    result_reads::Query::preview(uri.path()).is_some()
 }
 
 pub(crate) fn publish_on_fallback(uri: &Uri) -> bool {
@@ -144,6 +172,7 @@ enum Route {
     MetricsSeries(String, SeriesQuery),
     WfaDashboard(String),
     RunList(View),
+    Result(result_reads::Query),
 }
 
 impl Route {
@@ -154,6 +183,9 @@ impl Route {
             )?));
         }
         let path = uri.path().strip_prefix(APP)?;
+        if let Some(query) = result_reads::Query::parse(path, uri.query().unwrap_or("")) {
+            return Some(Self::Result(query));
+        }
         if let Some(path) = path.strip_prefix("compositions/") {
             let (run, view) = compositions::View::parse(path, uri.query().unwrap_or(""))?;
             return Some(Self::Composition(run.to_owned(), view));
@@ -274,6 +306,7 @@ struct Package {
     candidate_count: usize,
     // Keep only the artifact records used by these routes.
     records: Vec<Value>,
+    candidate_refs: HashMap<String, HashSet<String>>,
 }
 
 fn manifest(raw: &[u8], run: &str) -> Option<Package> {
@@ -287,7 +320,7 @@ fn manifest(raw: &[u8], run: &str) -> Option<Package> {
     }
     let candidates = value["candidates"].as_array()?;
     let mut ids = HashSet::with_capacity(candidates.len());
-    let mut references = Vec::new();
+    let mut candidate_refs = HashMap::with_capacity(candidates.len());
     for candidate in candidates {
         let id = candidate["candidate_id"].as_str()?;
         if id.len() > 256
@@ -302,11 +335,11 @@ fn manifest(raw: &[u8], run: &str) -> Option<Package> {
         let mut refs = HashSet::new();
         for reference in candidate["artifact_refs"].as_array()? {
             let path = reference.as_str()?;
-            if !refs.insert(path) {
+            if !refs.insert(path.to_owned()) {
                 return None;
             }
-            references.push(path);
         }
+        candidate_refs.insert(id.to_owned(), refs);
     }
     let mut paths = HashSet::new();
     let mut records = Vec::new();
@@ -326,13 +359,14 @@ fn manifest(raw: &[u8], run: &str) -> Option<Package> {
         }
         records.push(record.clone());
     }
-    if !references.into_iter().all(|path| paths.contains(path)) {
+    if !candidate_refs.values().flatten().all(|path| paths.contains(path.as_str())) {
         return None;
     }
     Some(Package {
         workflow: value["workflow"].as_str()?.to_owned(),
         candidate_count: candidates.len(),
         records,
+        candidate_refs,
     })
 }
 
@@ -520,6 +554,54 @@ mod tests {
             &commit("single_backtest", &[]),
         );
         assert!(cache.get(&root, RUN).is_none());
+    }
+
+    #[test]
+    fn detail_section_checks_commit_and_invalidates_warm_page_after_tampering() {
+        use self::result_reads::{Query, ResultReads};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let repo = root.parent().unwrap().parent().unwrap();
+        let candidate = "example:single_backtest:fixed";
+        let detail_path = format!("chart_payloads/{RUN}/detail.json");
+        let kind = "backtest_detail.section.trade_rows.page.1";
+        let id = digest(b"[{\"fill\":1},{\"fill\":2}]");
+        let page_path = format!("chart_payloads/{RUN}/shared_series/{id}.json");
+        let page = write_json(&root, &page_path, &json!({
+            "schema_version": "chart_shared_series.v1", "contract_id": "lo2cin4bt.chart_shared_series.v1",
+            "run_id": RUN, "series_id": id, "kind": kind, "value": [{"fill": 1}, {"fill": 2}],
+        }));
+        let detail = write_json(&root, &detail_path, &json!({
+            "schema_version": "backtest_detail_index.v2", "contract_id": "lo2cin4bt.backtest_detail_index.v2",
+            "run_id": RUN, "backtest_id": candidate, "payload": {"result_type": "single_asset"},
+            "section_refs": {"trade_rows": {
+                "schema_version": "backtest_detail_section_ref.v2", "row_count": 2, "page_size": 500,
+                "page_refs": {"1": {"schema_version": "chart_shared_series_ref.v1", "series_id": id, "kind": kind}},
+            }},
+        }));
+        let query = || Query::parse(&format!("backtests/{RUN}/{candidate}/sections/trade_rows"), "page=2&page_size=1").unwrap();
+        let mut reader = ResultReads::default();
+        assert!(reader.get(repo, query()).is_none());
+        let mut index_record = artifact(&detail_path, "backtest_detail_bundle_json", "backtest_detail_index.v2", &detail);
+        index_record["candidate_id"] = json!(candidate);
+        let mut package = commit("single_backtest", &[index_record, artifact(&page_path, "chart_shared_series_json", "chart_shared_series.v1", &page)]);
+        package["candidates"] = json!([{"candidate_id": candidate, "artifact_refs": [detail_path]}]);
+        write_json(&root, &format!("result_packages/{RUN}.json"), &package);
+        let body = reader.get(repo, query()).unwrap();
+        assert_eq!(decode(&body).unwrap()["rows"], json!([{"fill": 2}]));
+        assert_eq!(reader.get(repo, query()).unwrap(), body);
+        fs::write(root.join(&page_path), b"tampered").unwrap();
+        assert!(reader.get(repo, query()).is_none());
+    }
+
+    #[test]
+    fn review_preview_validates_overrides_before_considering_native_projection() {
+        assert!(parameter_matrix::valid_preview(br#"{"ranking":{"weights":{"sharpe":1}},"acceptance":{"min_sharpe":3}}"#));
+        assert!(parameter_matrix::valid_preview(br#"{"ranking":null}"#));
+        for invalid in [br#"{"acceptance":[]}"#.as_slice(), br#"{"ranking":true}"#, br#"null"#, br#"{"ranking":{"value":NaN}}"#] {
+            assert!(!parameter_matrix::valid_preview(invalid));
+        }
     }
 
     #[test]
