@@ -14,6 +14,8 @@ from dataloader.market_data_bundle import (
     ExecutionIngressArtifact,
     ReferenceIngressArtifact,
     SessionWindow,
+    V3_HANDOFF_METADATA_MAX_BYTES,
+    V3_HANDOFF_METADATA_MAX_ROWS,
 )
 from runtime_contracts.provider_authority import MarketDataContractError
 
@@ -163,8 +165,8 @@ def build_v3_atomic_ingress_seal_request(
     execution_artifact: Any,
     reference_artifacts: Sequence[Any] = (),
     *,
-    max_rows: int = 32_768,
-    max_encoded_bytes: int = 64 * 1024 * 1024,
+    max_rows: int = V3_HANDOFF_METADATA_MAX_ROWS,
+    max_encoded_bytes: int = V3_HANDOFF_METADATA_MAX_BYTES,
 ) -> Dict[str, Any]:
     """Build the closed descriptor-only request for the Rust seal route."""
 
@@ -404,8 +406,8 @@ def build_v3_atomic_ingress_seal_request_after_all_reservations(
     execution_artifact: Any,
     reference_artifacts: Sequence[Any] = (),
     *,
-    max_rows: int = 32_768,
-    max_encoded_bytes: int = 64 * 1024 * 1024,
+    max_rows: int = V3_HANDOFF_METADATA_MAX_ROWS,
+    max_encoded_bytes: int = V3_HANDOFF_METADATA_MAX_BYTES,
 ) -> Dict[str, Any]:
     """Named boundary used after every connector reservation is issued."""
 

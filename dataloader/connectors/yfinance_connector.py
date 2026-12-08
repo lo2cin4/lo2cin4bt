@@ -35,7 +35,14 @@ from dataloader.cash_execution_evidence import (
     materialize_cash_execution_evidence_v3,
 )
 from runtime_contracts.provider_authority import MarketDataContractError
-from runtime_contracts.windows_path_io import assert_no_symlink_ancestry, is_symlink
+from runtime_contracts.windows_path_io import (
+    assert_no_symlink_ancestry,
+    io_path,
+    is_file,
+    is_symlink,
+    read_bytes,
+    read_text,
+)
 
 
 PROVIDER_ID = "yfinance"
@@ -414,7 +421,7 @@ def _download(
                     root=cache_root,
                     error_message="stock accepted source cache identity differs",
                 )
-                source = path.read_bytes()
+                source = read_bytes(path)
                 if hashlib.sha256(source).hexdigest() != cached["sha256"]:
                     raise ValueError("stock accepted source cache identity differs")
                 frame = pd.read_parquet(BytesIO(source))
@@ -463,15 +470,15 @@ def _download(
         json.dumps(parameters, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     if root is not None:
-        root.mkdir(parents=True, exist_ok=True)
+        Path(io_path(root)).mkdir(parents=True, exist_ok=True)
         resolved_root = assert_no_symlink_ancestry(
             root, error_message="yfinance source cache root contains a symlink"
         )
         receipts: list[tuple[dict[str, Any], Path]] = []
-        for receipt_path in root.glob(cache_key + "-*.json"):
+        for receipt_path in Path(io_path(root)).glob(cache_key + "-*.json"):
             if is_symlink(receipt_path):
                 raise ValueError("yfinance source cache receipt is a symlink")
-            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            receipt = json.loads(read_text(receipt_path, encoding="utf-8"))
             rel_raw = receipt.get("relative_path")
             if (
                 not isinstance(rel_raw, str)
@@ -481,7 +488,7 @@ def _download(
             ):
                 raise ValueError("yfinance source cache receipt escapes cache root")
             raw_source = root / rel_raw
-            if not raw_source.exists():
+            if not os.path.exists(io_path(raw_source)):
                 if is_symlink(raw_source):
                     raise ValueError("yfinance source cache entry is a symlink")
                 continue
@@ -499,7 +506,7 @@ def _download(
             if (
                 receipt.get("schema_version") == "yfinance_source_cache.v1"
                 and receipt.get("parameters") == parameters
-                and source_path.is_file()
+                and is_file(source_path)
             ):
                 receipts.append((receipt, source_path))
         # Decode the exact bytes that were hashed and stop at the first verified
@@ -509,7 +516,7 @@ def _download(
             key=lambda item: (item[0]["retrieved_at_utc"], item[1].name),
             reverse=True,
         ):
-            source = verified_source_path.read_bytes()
+            source = read_bytes(verified_source_path)
             if hashlib.sha256(source).hexdigest() != receipt.get("sha256"):
                 continue
             frame = pd.read_parquet(BytesIO(source))
@@ -543,8 +550,8 @@ def _download(
     if root is not None and set(symbols).issubset(_native_symbols(frame)):
         unique_id = __import__("uuid").uuid4().hex
         stage = root / (cache_key + "-" + unique_id + ".parquet")
-        frame.to_parquet(stage)
-        sha = hashlib.sha256(stage.read_bytes()).hexdigest()
+        frame.to_parquet(io_path(stage))
+        sha = hashlib.sha256(read_bytes(stage)).hexdigest()
         receipt = {
             "schema_version": "yfinance_source_cache.v1",
             "parameters": parameters,
@@ -555,13 +562,13 @@ def _download(
         receipt_path = root / (cache_key + "-" + unique_id + ".json")
         tmp_receipt = root / (f".{receipt_path.name}.{unique_id}.tmp")
         try:
-            with tmp_receipt.open("w", encoding="utf-8") as stream:
+            with open(io_path(tmp_receipt), "w", encoding="utf-8") as stream:
                 json.dump(receipt, stream, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(tmp_receipt, receipt_path)
+            os.replace(io_path(tmp_receipt), io_path(receipt_path))
         except Exception:
-            tmp_receipt.unlink(missing_ok=True)
+            Path(io_path(tmp_receipt)).unlink(missing_ok=True)
             raise
         frame.attrs["stock_source_sha256"] = sha
         if stock_authoring:

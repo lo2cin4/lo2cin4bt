@@ -59,7 +59,7 @@ pub(super) fn execute_runtime_engine_request_batch_with_control(
         ));
     }
     if routes.iter().all(|route| *route == RuntimeRoute::DailyRank) {
-        return execute_daily_rank_request_batch(input);
+        return execute_daily_rank_request_batch(input, control);
     }
     if routes
         .iter()

@@ -2,13 +2,19 @@ use super::*;
 
 pub(super) fn execute_daily_rank_request_batch(
     input: RuntimeEngineRequestBatchExecutionInput,
+    control: &BatchExecutionControl<'_>,
 ) -> Result<Value, EngineRuntimeError> {
+    use crate::daily_rank::{
+        run_daily_rank_accounting_batch_with_control, DailyRankAccountingError,
+    };
+
     let first_request = input.engine_requests.first().ok_or_else(|| {
         EngineRuntimeError::InvalidRequest("engine_requests must not be empty".to_string())
     })?;
     let expected_config = serde_json::to_value(accounting_config(first_request)?)
         .map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?;
     for request in &input.engine_requests {
+        control.check_canceled()?;
         validate_runtime_request_for_bundle(request, &input.market_data_bundle)?;
         if request.data_requirements.symbols != input.market_data_bundle.symbols {
             return Err(EngineRuntimeError::InvalidBundle(
@@ -35,19 +41,39 @@ pub(super) fn execute_daily_rank_request_batch(
     let mut config = accounting_config(first_request)?;
     let evaluation_close_frame = read_bundle_table(&evaluation.bundle, "close")?;
     attach_accounting_session_labels(&mut config, &evaluation.bundle, &evaluation_close_frame)?;
-    let summary = run_daily_rank_accounting_batch(DailyRankBatchInput {
-        config,
-        dates: evaluation.dates,
-        symbols: evaluation.bundle.symbols,
-        close: evaluation.close,
-        open: evaluation.open,
-        market_fields: evaluation.market_fields,
-        include_full_results: include_full_batch_results(&input),
-        artifact_output_dir: input.artifact_output_dir,
-        artifact_run_id: input.artifact_run_id,
-        candidates: evaluation.candidates,
-    })
-    .map_err(|error| EngineRuntimeError::Accounting(error.to_string()))?;
+    let summary = run_daily_rank_accounting_batch_with_control(
+        DailyRankBatchInput {
+            config,
+            dates: evaluation.dates,
+            symbols: evaluation.bundle.symbols,
+            close: evaluation.close,
+            open: evaluation.open,
+            market_fields: evaluation.market_fields,
+            include_full_results: include_full_batch_results(&input),
+            artifact_output_dir: input.artifact_output_dir,
+            artifact_run_id: input.artifact_run_id,
+            candidates: evaluation.candidates,
+        },
+        control.canceled,
+        &|table, rows| {
+            (control.progress)(serde_json::json!({
+                "request_id": control.request_id,
+                "stage": "backtester",
+                "phase": "daily_rank_artifact_write",
+                "table_id": table,
+                "rows_processed": rows,
+                "candidate_completed": control.candidate_total,
+                "candidate_total": control.candidate_total,
+                "elapsed_ms": control.started.elapsed().as_millis() as u64,
+                "last_heartbeat_at": chrono::Utc::now().to_rfc3339(),
+            }))
+        },
+        &|count| control.emit_candidate_progress(count),
+    )
+    .map_err(|error| match error {
+        DailyRankAccountingError::Canceled => EngineRuntimeError::Canceled,
+        other => EngineRuntimeError::Accounting(other.to_string()),
+    })?;
     Ok(serde_json::json!({
         "request_count": request_ids.len(),
         "execution_mode": "grouped",

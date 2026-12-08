@@ -167,6 +167,14 @@ def test_resume_a_phase1a_actual_full_workload_single_batch(tmp_path: Path) -> N
     elapsed_seconds = time.perf_counter() - started
 
     assert len(results) == len(rows) == 112
+    artifact_progress = [
+        event for event in progress_events
+        if event.get('phase') == 'daily_rank_artifact_write'
+    ]
+    assert any(
+        event.get('table_id') == 'equity_curve' and event.get('rows_processed', 0) > 0
+        for event in artifact_progress
+    )
     assert len(exported) > 0
     assert all(Path(path).is_file() for path in exported)
     assert all(

@@ -14,6 +14,10 @@ from typing import Any, Dict, List, NoReturn, Optional
 
 import pandas as pd
 from dataloader import atomic_ingress_handoff as _atomic_handoff
+from dataloader.market_data_bundle import (
+    V3_HANDOFF_METADATA_MAX_BYTES,
+    V3_HANDOFF_METADATA_MAX_ROWS,
+)
 from runtime_contracts.calendar_windows import CalendarWindowError, resolve_calendar_window
 
 from runtime_contracts.provider_authority import (
@@ -47,14 +51,8 @@ materialize_v3_atomic_ingress_seal_request_after_budget_snapshot = (
 _YFINANCE_DOWNLOAD_LOCK = threading.Lock()
 _CSV_BATCH_ROWS = 8_192
 _CSV_MAX_DECODED_BATCH_BYTES = 64 * 1024 * 1024
-# This is the aggregate descriptor/session-window budget for one sealed
-# bundle.  It is deliberately separate from the 8,192-row connector decode
-# batch limit: a long execution stream plus one or more reference streams may
-# legitimately contain more metadata rows while each connector batch remains
-# bounded.
-# Aggregate raw/cash parent + stock parent metadata; each parent retains its 32768 bound.
-_V3_HANDOFF_METADATA_MAX_ROWS = 65_536
-_V3_HANDOFF_METADATA_MAX_BYTES = 64 * 1024 * 1024
+_V3_HANDOFF_METADATA_MAX_ROWS = V3_HANDOFF_METADATA_MAX_ROWS
+_V3_HANDOFF_METADATA_MAX_BYTES = V3_HANDOFF_METADATA_MAX_BYTES
 _CSV_OHLCV_FIELDS = ("open", "high", "low", "close", "volume")
 _CSV_INGRESS_COLUMNS = (
     "source_row_id",

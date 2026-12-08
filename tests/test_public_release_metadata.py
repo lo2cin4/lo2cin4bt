@@ -82,12 +82,12 @@ def test_python_installation_route_uses_locked_uv_project() -> None:
         issues.append("missing uv.lock")
 
     runtime_dependencies = project.get("dependencies")
-    if not isinstance(runtime_dependencies, list) or len(runtime_dependencies) != 42:
-        issues.append("[project].dependencies must contain 42 runtime specs")
+    if not isinstance(runtime_dependencies, list) or len(runtime_dependencies) != 37:
+        issues.append("[project].dependencies must contain 37 runtime specs")
 
     dev_dependencies = groups.get("dev")
-    if not isinstance(dev_dependencies, list) or len(dev_dependencies) != 11:
-        issues.append("[dependency-groups].dev must contain 11 direct specs")
+    if not isinstance(dev_dependencies, list) or len(dev_dependencies) != 13:
+        issues.append("[dependency-groups].dev must contain 13 direct specs")
 
     broker_dependencies = groups.get("brokers")
     if not isinstance(broker_dependencies, list) or len(broker_dependencies) != 2:

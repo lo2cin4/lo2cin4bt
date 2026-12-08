@@ -11,8 +11,8 @@
     "serde_jcs@0.2.0[path] -> serde_json/std"
   ],
   "locked_files": {
-    "Cargo.toml": "43245f92653b730b1da3c9f4d7a8cf8cb24f95070fbe7392f6ad37a383bf62c8",
-    "Cargo.lock": "de4b818f4071f69f0017fab3f3cc8473bd4325688a3b06a817afb1fc0904f781",
+    "Cargo.toml": "010fd82321383a56eac5cc0c76f56646515ddde7fad9e25e1ce8ea5613eac4f8",
+    "Cargo.lock": "b8b75a66479f862a8ee541bcbd76074e475c3b98320a906616669e457ea5f707",
     "vendor/serde_jcs-0.2.0/Cargo.toml": "5cef92994f7e2beff34e785e76a573a246480e06f2c0e9846f68cb0b31bc8689",
     "vendor/serde_jcs-0.2.0/Cargo.toml.orig": "ab3e8954fb2e640dbc6b0c8fa03ae1c1c0bda6a44961e2dea106ce2d4af15cf5"
   },

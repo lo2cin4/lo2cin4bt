@@ -29,6 +29,10 @@ TIMELINE_TABLE = "execution_timeline"
 _BARS = ("open", "high", "low", "close", "volume")
 _TABLE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 V3_SCHEMA_VERSION = "market_data_bundle.v3"
+# Aggregate descriptor/session-window budget across parents. Each raw or stock
+# parent retains its own 32,768-row limit.
+V3_HANDOFF_METADATA_MAX_ROWS = 65_536
+V3_HANDOFF_METADATA_MAX_BYTES = 64 * 1024 * 1024
 _V3_MANIFEST_SCHEMA_PATH = (
     Path(__file__).resolve().parents[1]
     / "backtester" / "contracts" / "runtime" / "market-data-bundle-v3.schema.json"
@@ -1654,8 +1658,8 @@ def _atomic_seal_request_from_artifacts(
                 int(item["metadata_accounting"]["reserved_encoded_bytes"])
                 for item in values
             ),
-            "max_rows": 32_768,
-            "max_encoded_bytes": 64 * 1024 * 1024,
+            "max_rows": V3_HANDOFF_METADATA_MAX_ROWS,
+            "max_encoded_bytes": V3_HANDOFF_METADATA_MAX_BYTES,
             "reservation_mode": "streaming_before_materialize",
         },
     }

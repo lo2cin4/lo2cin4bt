@@ -18,7 +18,11 @@ from dataloader.atomic_ingress_handoff import (
     materialize_v3_atomic_ingress_seal_request,
 )
 from dataloader.connectors.arrow_ingress import run_python_arrow_ingress
-from dataloader.market_data_bundle import build_v3_atomic_draft_manifest
+from dataloader.market_data_bundle import (
+    V3_HANDOFF_METADATA_MAX_BYTES,
+    V3_HANDOFF_METADATA_MAX_ROWS,
+    build_v3_atomic_draft_manifest,
+)
 from dataloader.market_data_loader import MultiAssetMarketDataLoader
 from runtime_transport import EngineServiceClient
 from runtime_transport import rust_core_bridge
@@ -108,6 +112,27 @@ def _native_frame(symbols: list[str], start: Any) -> pd.DataFrame:
         )
     # yfinance commonly uses either (field, symbol) or (symbol, field).
     return pd.DataFrame(rows, index=index, columns=pd.MultiIndex.from_product([fields, symbols]))
+
+
+def test_yfinance_reuses_source_cache_under_a_long_path(tmp_path: Path) -> None:
+    from dataloader.connectors.yfinance_connector import _download
+
+    root = tmp_path / ("provider-" + "a" * 110) / ("cache-" + "b" * 110)
+    request = _request(tmp_path)
+    request["provider_source_cache_root"] = str(root)
+    unit = {"window": request["window"]}
+    symbols = request["symbols"]
+
+    class FakeClient:
+        @staticmethod
+        def download(**kwargs: Any) -> pd.DataFrame:
+            return _native_frame(list(kwargs["tickers"]), kwargs["start"])
+
+    downloaded = _download(FakeClient(), request, unit, symbols)
+    cached = _download(None, request, unit, symbols)
+
+    pd.testing.assert_frame_equal(cached, downloaded)
+    assert cached.attrs["stock_source_sha256"] == downloaded.attrs["stock_source_sha256"]
 
 
 def test_yfinance_tees_daily_ohlc_into_owned_v2_sidecar_without_network(
@@ -372,8 +397,8 @@ def test_fake_yfinance_to_actual_rust_atomic_seal_preserves_v2_provenance(
             "reserved_rows": accounting["reserved_rows"],
             "reserved_encoded_bytes": accounting["reserved_encoded_bytes"]
             + cash_descriptor["metadata_accounting"]["reserved_encoded_bytes"],
-            "max_rows": 32_768,
-            "max_encoded_bytes": 64 * 1024 * 1024,
+            "max_rows": V3_HANDOFF_METADATA_MAX_ROWS,
+            "max_encoded_bytes": V3_HANDOFF_METADATA_MAX_BYTES,
             "reservation_mode": "streaming_before_materialize",
         },
     }

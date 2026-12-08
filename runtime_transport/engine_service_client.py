@@ -702,12 +702,33 @@ def terminate_process_tree(process: Optional[subprocess.Popen[str]]) -> None:
             # The service may be started through `cargo run`; terminating only
             # that wrapper leaves engine_service_cli alive.  Kill the owned
             # process tree so Golden/test timeouts cannot leak a Rust child.
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            try:
+                result = subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                result = None
+            if (result is None or result.returncode != 0) and process.poll() is None:
+                import psutil
+
+                # Restricted hosts can deny taskkill even when the original
+                # subprocess handle still permits terminating the owned child.
+                try:
+                    descendants = psutil.Process(pid).children(recursive=True)
+                except psutil.Error:
+                    descendants = []
+                for descendant in reversed(descendants):
+                    try:
+                        descendant.kill()
+                    except psutil.Error:
+                        pass
+                try:
+                    process.kill()
+                except OSError:
+                    pass
             try:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:

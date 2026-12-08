@@ -1,7 +1,7 @@
 use crate::accounting::{
     apply_risk_gates, AccountingConfig, AccountingError, AccountingRiskGateEvent,
 };
-use crate::artifact_tables::{shared_locator_manifest, write_result_rows_parquet};
+use crate::artifact_tables::{shared_locator_manifest, write_result_source_parquet};
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::simple_return;
 use crate::computed_fields::StoredField;
@@ -12,6 +12,7 @@ use crate::exchange_calendar::ExchangeCalendar;
 use crate::metrics::{run_metrics_batch, EquityMetricRow, MetricsBatchInput, MetricsError};
 use crate::result_validator::{
     validate_result_tables, ResultTableView, ResultValidationError, ResultValidationReport,
+    SliceResultRows,
 };
 use crate::risk::{
     RiskControlError, RiskControlState, PERMANENT_STOP_ACTION, SHADOW_ACTION,
@@ -250,6 +251,8 @@ pub struct DailyRankResultTables {
 
 #[derive(Debug, Error)]
 pub enum DailyRankAccountingError {
+    #[error("daily rank accounting batch canceled")]
+    Canceled,
     #[error(transparent)]
     TradeLedger(#[from] crate::trade_ledger::LedgerError),
     #[error("daily rank input requires non-empty dates and symbols")]
@@ -823,6 +826,15 @@ fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crat
 pub fn run_daily_rank_accounting_batch(
     input: DailyRankBatchInput,
 ) -> Result<DailyRankBatchSummary, DailyRankAccountingError> {
+    run_daily_rank_accounting_batch_with_control(input, &|| false, &|_, _| {}, &|_| {})
+}
+
+pub(crate) fn run_daily_rank_accounting_batch_with_control(
+    input: DailyRankBatchInput,
+    canceled: &dyn Fn() -> bool,
+    artifact_progress: &dyn Fn(&str, usize),
+    candidate_progress: &dyn Fn(usize),
+) -> Result<DailyRankBatchSummary, DailyRankAccountingError> {
     let export_artifacts = input
         .artifact_output_dir
         .as_ref()
@@ -833,6 +845,9 @@ pub fn run_daily_rank_accounting_batch(
     let mut seen_ids = BTreeSet::new();
 
     for candidate in input.candidates {
+        if canceled() {
+            return Err(DailyRankAccountingError::Canceled);
+        }
         parse_candidate_id(&candidate.candidate_id)
             .map_err(DailyRankAccountingError::InvalidCandidateId)?;
         if !seen_ids.insert(candidate.candidate_id.clone()) {
@@ -889,6 +904,10 @@ pub fn run_daily_rank_accounting_batch(
                 None
             },
         });
+        candidate_progress(results.len());
+    }
+    if canceled() {
+        return Err(DailyRankAccountingError::Canceled);
     }
     let artifact_bundle = if export_artifacts {
         Some(export_daily_rank_bundle(
@@ -898,6 +917,8 @@ pub fn run_daily_rank_accounting_batch(
                 .as_deref()
                 .unwrap_or("daily_rank_matrix"),
             &full_summaries,
+            canceled,
+            artifact_progress,
         )?)
     } else {
         None
@@ -978,6 +999,8 @@ fn export_daily_rank_bundle(
     output_dir: &str,
     run_id: &str,
     summaries: &[(String, DailyRankAccountingSummary)],
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
 ) -> Result<DailyRankRustArtifactBundle, DailyRankAccountingError> {
     let output_path = PathBuf::from(output_dir);
     fs::create_dir_all(&output_path)
@@ -998,11 +1021,30 @@ fn export_daily_rank_bundle(
         ("asset_pnl_ledger", "asset_pnl_ledger"),
     ];
     for (table_key, file_key) in table_specs {
+        if canceled() {
+            return Err(DailyRankAccountingError::Canceled);
+        }
+        progress(table_key, 0);
         let rows = combined_daily_rank_rows(summaries, table_key);
         let path = output_path.join(format!("{safe_run_id}_{file_key}.parquet"));
-        write_result_rows_parquet(&path, &rows, table_key)
-            .map_err(DailyRankAccountingError::ArtifactExport)?;
+        write_result_source_parquet(
+            &path,
+            &SliceResultRows(&rows),
+            table_key,
+            canceled,
+            &|count| progress(table_key, count),
+        )
+        .map_err(|error| {
+            if canceled() {
+                DailyRankAccountingError::Canceled
+            } else {
+                DailyRankAccountingError::ArtifactExport(error)
+            }
+        })?;
         bundle_paths.insert(file_key.to_string(), path.to_string_lossy().to_string());
+    }
+    if canceled() {
+        return Err(DailyRankAccountingError::Canceled);
     }
     let table_parts = bundle_paths
         .iter()
