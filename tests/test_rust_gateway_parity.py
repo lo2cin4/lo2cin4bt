@@ -458,6 +458,10 @@ def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
 REAL_RUN_ID = "20261208_10c18341654a"
 READ_SIDE_HEADER = "x-lo2cin4bt-read-side"
 COMPOSITION_CATALOG = "/api/app/compositions/catalog"
+REAL_COMPOSITIONS = [
+    ("20261207_5f8cb480c998", "composition_equity"),
+    ("20261111_2c45c78d241e", "composition_analysis_equity"),
+]
 
 
 def _assert_live_read_parity(
@@ -481,6 +485,99 @@ STRATEGY_CONFIG = "/api/app/run-center/strategy-config"
 TEMPLATES = "/api/app/parameter-review/templates"
 BENCHMARK_CATALOG = "/api/app/compositions/benchmarks/catalog"
 METRICS_RUNS = "/api/app/metrics/runs"
+
+
+@pytest.mark.parametrize(("run_id", "role"), REAL_COMPOSITIONS)
+@pytest.mark.parametrize("suffix", ["", "/saved-projection", "/charts", "/tables/{role}", "/ai-readable"])
+def test_saved_composition_reads_match_live_worker(
+    gateway: Gateway, run_id: str, role: str, suffix: str,
+) -> None:
+    if not (REPO_ROOT / "outputs/app/result_packages" / f"{run_id}.json").is_file():
+        pytest.skip("Real saved composition is unavailable")
+    _wait_for_worker(gateway)
+    path = f"/api/app/compositions/{run_id}" + suffix.format(role=role)
+    if suffix.startswith("/tables"):
+        path += "?page=2&page_size=20"
+    _assert_live_read_parity(gateway, path, native=True)
+    if suffix == "/ai-readable":
+        rust_headers: dict[str, str] = {}
+        python_headers: dict[str, str] = {}
+        _request(gateway.port, path, response_headers=rust_headers)
+        _request(gateway.worker_port, path, response_headers=python_headers)
+        assert rust_headers["cache-control"] == python_headers["cache-control"]
+        assert "no-store" in rust_headers["cache-control"].split(", ")
+
+
+def test_saved_composition_read_latency(gateway: Gateway) -> None:
+    run_id, role = REAL_COMPOSITIONS[0]
+    if not (REPO_ROOT / "outputs/app/result_packages" / f"{run_id}.json").is_file():
+        pytest.skip("Real saved composition is unavailable")
+    _wait_for_worker(gateway)
+    for endpoint in ("", "/saved-projection", "/charts", f"/tables/{role}", "/ai-readable"):
+        path = f"/api/app/compositions/{run_id}{endpoint}"
+        _assert_live_read_parity(gateway, path, native=True)
+        times: dict[int, list[float]] = {gateway.worker_port: [], gateway.port: []}
+        for _ in range(7):
+            for port, samples in times.items():
+                start = time.perf_counter()
+                status, _, body = _request(port, path)
+                samples.append((time.perf_counter() - start) * 1000)
+                assert status == 200, body[:500]
+        before, after = (median(samples) for samples in times.values())
+        print(f"composition {endpoint or '/'}: python_ms={before:.3f} rust_ms={after:.3f} speedup={before / after:.2f}")
+
+
+def test_saved_composition_changed_manifest_uses_live_worker(tmp_path: Path) -> None:
+    run_id, _ = REAL_COMPOSITIONS[0]
+    source = REPO_ROOT / "outputs/app"
+    commit = Path("result_packages") / f"{run_id}.json"
+    if not (source / commit).is_file():
+        pytest.skip("Real saved composition is unavailable")
+    root = tmp_path / "repo"
+    app_root = root / "outputs/app"
+    package = json.loads((source / commit).read_bytes())
+    artifact = next(row for row in package["artifacts"] if row["artifact_type"] == "composition_manifest")
+    manifest_path = Path(artifact["relative_path"])
+    registry = Path("run_registry")
+    identities = json.loads((source / manifest_path).read_bytes())["identities"]
+    entries = [registry / f"{owner}.json" for owner in {run_id, *(row["run_id"] for row in identities)}]
+    for relative in [commit, manifest_path, *entries]:
+        if (source / relative).is_file():
+            target = app_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / relative, target)
+    _write_isolated_worker(root)
+    with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        path = f"/api/app/compositions/{run_id}"
+        _assert_live_read_parity(gateway, path, native=True)
+        saved_manifest = app_root / manifest_path
+        saved_manifest.write_bytes(saved_manifest.read_bytes() + b" ")
+        _assert_live_read_parity(gateway, path, native=False, expected_status=409)
+
+
+def test_wfa_submission_rejects_invalid_windowing_without_python(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    config = root / "workspace/wfa/invalid.json"
+    config.parent.mkdir(parents=True)
+    (root / "main.py").touch()
+    config.write_text(json.dumps({
+        "schema_version": "wfa_run",
+        "strategy_run_path": "missing.json",
+        "platform": {"workflow_id": "walk_forward_analysis"},
+        "windowing": {"mode": "anchored"},
+    }), encoding="utf-8")
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path, worker_blocked=True, repo_root=root) as gateway:
+            status, _, body = _request(
+                gateway.port, "/api/app/batches", method="POST",
+                payload={"module": "wfa", "config_paths": ["workspace/wfa/invalid.json"]},
+                timeout=3,
+            )
+            assert status == 400 and b"windowing mode must be rolling" in body, body
 
 
 @pytest.mark.parametrize(

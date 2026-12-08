@@ -1,5 +1,6 @@
 mod cash_series;
 mod catalog;
+mod compositions;
 mod filesystem;
 mod metrics;
 mod registry;
@@ -36,6 +37,7 @@ pub(crate) struct ReadSide {
     overviews: Arc<Mutex<Overviews>>,
     series: Arc<Mutex<Series>>,
     dashboards: Arc<Mutex<Dashboards>>,
+    compositions: Arc<Mutex<compositions::Compositions>>,
     registry: Arc<Mutex<Registry>>,
 }
 
@@ -64,17 +66,21 @@ impl ReadSide {
         let overviews = Arc::clone(&self.overviews);
         let series = Arc::clone(&self.series);
         let dashboards = Arc::clone(&self.dashboards);
+        let compositions = Arc::clone(&self.compositions);
         let registry = Arc::clone(&self.registry);
         let root = root.to_owned();
-        let (status, body) = tokio::task::spawn_blocking(move || {
+        let (body, no_store) = tokio::task::spawn_blocking(move || {
             let repo = root.canonicalize().ok()?;
             let root = repo.join("outputs/app");
+            let no_store = matches!(&route, Route::Composition(_, compositions::View::AiReadable));
             let body = match route {
+                Route::Composition(run, view) => compositions.lock().ok()?.get(&repo, &root, &run, view),
                 Route::Catalog(query) => catalog.lock().ok()?.get(&root, &query),
                 Route::AiReadable(run) => reviews.lock().ok()?.get(&root, &run),
                 Route::MetricsOverview(run) => overviews.lock().ok()?.get(&root, &run),
                 Route::MetricsSeries(run, query) => {
-                    return series.lock().ok()?.get(&root, &run, query)
+                    let (status, body) = series.lock().ok()?.get(&root, &run, query)?;
+                    return Some(((status, body), false));
                 }
                 Route::WfaDashboard(run) => dashboards.lock().ok()?.get(&root, &run),
                 Route::RunList(View::Metrics) => registry.lock().ok()?.metrics_bytes(&repo),
@@ -83,11 +89,16 @@ impl ReadSide {
                     Some(Bytes::from(serde_json::to_vec(&value).ok()?))
                 }
             }?;
-            Some((StatusCode::OK, body))
+            Some(((StatusCode::OK, body), no_store))
         })
         .await
         .ok()??;
-        Some(native_response(status, body))
+        let (status, body) = body;
+        let mut reply = native_response(status, body);
+        if no_store {
+            reply.headers_mut().insert(hyper::header::CACHE_CONTROL, hyper::header::HeaderValue::from_static("no-store"));
+        }
+        Some(reply)
     }
 
     pub(crate) async fn command(&self, root: &Path) -> Option<CommandProjection> {
@@ -127,6 +138,7 @@ pub(crate) fn native_response(status: StatusCode, body: Bytes) -> GatewayRespons
 
 enum Route {
     Catalog(CatalogQuery),
+    Composition(String, compositions::View),
     AiReadable(String),
     MetricsOverview(String),
     MetricsSeries(String, SeriesQuery),
@@ -142,6 +154,10 @@ impl Route {
             )?));
         }
         let path = uri.path().strip_prefix(APP)?;
+        if let Some(path) = path.strip_prefix("compositions/") {
+            let (run, view) = compositions::View::parse(path, uri.query().unwrap_or(""))?;
+            return Some(Self::Composition(run.to_owned(), view));
+        }
         match path {
             "wfa/runs" => return Some(Self::RunList(View::Wfa)),
             "metrics/runs" => return Some(Self::RunList(View::Metrics)),

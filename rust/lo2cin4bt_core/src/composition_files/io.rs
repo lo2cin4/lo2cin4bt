@@ -95,7 +95,7 @@ pub(super) fn read_control_collection(root:&Path, reference:&FileRef, cancelled:
     serde_json::from_slice(&bytes).map_err(|e|e.to_string())
 }
 
-fn cell(array: &dyn Array, row: usize) -> Result<Value, String> {
+pub(super) fn cell(array: &dyn Array, row: usize) -> Result<Value, String> {
     if array.is_null(row) {
         return Ok(Value::Null);
     }

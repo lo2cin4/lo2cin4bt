@@ -36,12 +36,39 @@ impl Compiler {
         content: &str,
         new_account_only: bool,
     ) -> Result<Value, Failure> {
+        decode(self.request(root, "compile_strategy_config", json!({
+            "content":content,"new_account_only":new_account_only
+        }))?)
+    }
+
+    pub(crate) fn request(
+        &self,
+        root: &Path,
+        command: &str,
+        payload: Value,
+    ) -> Result<Value, Failure> {
+        self.send(root, command, None, payload)
+    }
+
+    pub(crate) fn operation(&self, root: &Path, operation: &str, payload: Value) -> Option<Value> {
+        let reply = self.send(root, "execute", Some(operation), payload).ok()?;
+        (reply["status"] == "ok" && reply["operation"] == operation)
+            .then(|| reply["result"].clone())
+    }
+
+    fn send(
+        &self,
+        root: &Path,
+        command: &str,
+        operation: Option<&str>,
+        payload: Value,
+    ) -> Result<Value, Failure> {
         let mut slot = self.0.lock().unwrap();
         for _ in 0..2 {
             if slot.is_none() {
                 *slot = Some(CompilerProcess::spawn(root)?);
             }
-            let result = slot.as_mut().unwrap().compile(content, new_account_only);
+            let result = slot.as_mut().unwrap().request(command, operation, &payload);
             if !matches!(result, Err(Failure::Unavailable(_))) {
                 return result;
             }
@@ -86,9 +113,10 @@ impl CompilerProcess {
         })
     }
 
-    fn compile(&mut self, content: &str, new_account_only: bool) -> Result<Value, Failure> {
-        let message = json!({"protocol_version":"engine_service.v1","request_id":"strategy-config",
-            "command":"compile_strategy_config","payload":{"content":content,"new_account_only":new_account_only}});
+    fn request(&mut self, command: &str, operation: Option<&str>, payload: &Value) -> Result<Value, Failure> {
+        let message = json!({"protocol_version":"engine_service.v1","request_id":"gateway-native-read",
+            "command":command,"operation":operation,"payload":payload,
+            "resource_budget":{"max_operation_ms": 15000}});
         writeln!(
             self.stdin.as_mut().expect("piped compiler stdin"),
             "{message}"
@@ -105,7 +133,7 @@ impl CompilerProcess {
             let response: Value = serde_json::from_str(&line).map_err(|err| {
                 Failure::Unavailable(format!("Invalid native strategy compiler response: {err}"))
             })?;
-            if response["request_id"] != "strategy-config"
+            if response["request_id"] != "gateway-native-read"
                 || response["protocol_version"] != "engine_service.v1"
             {
                 return Err(Failure::Unavailable(
@@ -113,7 +141,7 @@ impl CompilerProcess {
                 ));
             }
             if response["status"] != "progress" {
-                return decode(response);
+                return Ok(response);
             }
         }
     }

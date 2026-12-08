@@ -8,6 +8,7 @@ mod publish;
 pub mod projection;
 mod saved;
 mod source;
+pub(crate) mod table_view;
 
 use crate::composition::{CompositionConfig, SourceIdentity};
 use serde::{Deserialize, Serialize};

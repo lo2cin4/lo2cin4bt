@@ -761,9 +761,18 @@ fn preflight(
         } else {
             let parsed = parse_config(&text)?;
             if module == "wfa" {
-                let reference = parsed["strategy_run_path"]
+                let validation = compiler.request(&root, "validate_wfa_config", parsed.clone())
+                    .map_err(|failure| match failure {
+                        strategy_compiler::Failure::Unavailable(message) => AdmissionError(
+                            StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", message,
+                        ),
+                        _ => AdmissionError::invalid("Invalid WFA configuration."),
+                    })?;
+                let reference = validation["result"]["strategy_run_path"]
                     .as_str()
-                    .ok_or_else(|| AdmissionError::invalid("WFA requires strategy_run_path."))?;
+                    .ok_or_else(|| AdmissionError::invalid(
+                        validation["error"]["message"].as_str().unwrap_or("Invalid WFA configuration.")
+                    ))?;
                 let normalized = reference.replace('\\', "/");
                 let relative = Path::new(&normalized);
                 if relative
@@ -793,10 +802,18 @@ fn preflight(
                 } else {
                     base.join(relative)
                 };
+                if allowed_builtin && !builtin_alias
+                    && !(source.parent() == Some(examples.as_path())
+                        && source.file_name().and_then(|name| name.to_str())
+                            .is_some_and(|name| catalog::BUILTINS.contains(&name))
+                        || source.parent() == Some(examples.join("wfa-support").as_path()))
+                {
+                    return Err(AdmissionError::invalid("Builtin WFA references a non-authoritative strategy."));
+                }
                 let strategy = catalog::display_path(&source).map_err(|_| {
                     AdmissionError::invalid("Referenced strategy_run does not exist")
                 })?;
-                if !strategy.starts_with(&root) {
+                if !strategy.starts_with(&root) || (allowed_builtin && strategy != source) {
                     return Err(AdmissionError::invalid(
                         "Referenced strategy_run escaped the repository.",
                     ));

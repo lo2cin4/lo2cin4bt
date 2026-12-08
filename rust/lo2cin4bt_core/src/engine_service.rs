@@ -72,6 +72,7 @@ pub enum EngineServiceCommand {
     Capabilities,
     ValidateEngineRequest,
     CompileStrategyConfig,
+    ValidateWfaConfig,
     Prepare,
     BindSealed,
     Execute,
@@ -85,6 +86,7 @@ pub enum EngineServiceCommand {
 #[serde(rename_all = "snake_case")]
 pub enum EngineOperation {
     StrategyCompositionSavedProjection,
+    StrategyCompositionTableView,
     StrategyCompositionFiles,
     StrategyCompositionAnalysisFiles,
     StrategyCompositionBenchmarkFiles,
@@ -505,6 +507,7 @@ where
             "market_data_bundle_contract_id": MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
             "operations": [
                 "strategy_composition_saved_projection",
+                "strategy_composition_table_view",
                 "strategy_composition_files",
                 "strategy_composition_analysis_files",
                 "strategy_composition_benchmark_files",
@@ -521,8 +524,14 @@ where
                 "market_data_bundle_v3_coverage_probe",
                 "market_data_bundle_v3_atomic_ingress_seal"
             ],
-            "commands": ["health", "capabilities", "prepare", "bind_sealed", "validate_engine_request", "compile_strategy_config", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
+            "commands": ["health", "capabilities", "prepare", "bind_sealed", "validate_engine_request", "compile_strategy_config", "validate_wfa_config", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
         })),
+        EngineServiceCommand::ValidateWfaConfig => {
+            match crate::wfa_planner::validate(&payload) {
+                Ok(reference) => identity.success(serde_json::json!({"valid":true,"strategy_run_path":reference})),
+                Err(error) => identity.failure("invalid_wfa_config", error),
+            }
+        }
         EngineServiceCommand::CompileStrategyConfig => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1491,6 +1500,7 @@ fn execute_operation_with_cancellation_and_progress(
     }
     match operation {
         EngineOperation::StrategyCompositionSavedProjection => parse_and_run::<crate::composition_files::projection::SavedProjectionRequest, _, _>(payload, |input| crate::composition_files::projection::run(input, canceled)),
+        EngineOperation::StrategyCompositionTableView => parse_and_run::<crate::composition_files::table_view::Request, _, _>(payload, |input| crate::composition_files::table_view::run(input, canceled)),
         EngineOperation::StrategyCompositionFiles => {
             parse_and_run::<crate::composition_files::CompositionFileRequest, _, _>(
                 payload,

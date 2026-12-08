@@ -226,6 +226,13 @@ fn main() {
 fn market_data_command(args: &[String]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["plan-wfa", root, wrapper, timeline] => {
+            let data = std::fs::read(timeline).map_err(|error| error.to_string())?;
+            let timeline = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
+            lo2cin4bt_core::wfa_planner::plan(
+                std::path::Path::new(root), std::path::Path::new(wrapper), timeline,
+            )?
+        }
         ["static-calendar", calendar, first, last] => {
             let id = StaticCalendarId::parse_strict(calendar).map_err(|err| err.to_string())?;
             let date =
@@ -287,6 +294,7 @@ fn market_data_command(args: &[String]) -> Result<(), String> {
 }
 
 const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_service.v1 JSON Lines server.\n\
+    plan-wfa <repository-root> <wrapper.json> <evaluation-timeline.json>\n\
     static-calendar <calendar-id> <first-date> <last-date-inclusive>\n\
     yahoo-ingress <symbol> <interval> <start-rfc3339> <end-exclusive-rfc3339> \
     <source-identity> <output.parquet> [--skip-all-null-placeholders]";
@@ -301,6 +309,7 @@ fn consumes_worker_resources(command: EngineServiceCommand) -> bool {
             | EngineServiceCommand::BindSealed
             | EngineServiceCommand::ValidateEngineRequest
             | EngineServiceCommand::CompileStrategyConfig
+            | EngineServiceCommand::ValidateWfaConfig
     )
 }
 
