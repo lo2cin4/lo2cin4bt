@@ -83,19 +83,13 @@ impl Overviews {
     }
 }
 
-fn verified_json(root: &Path, path: &Path, stamp: Generation, package: &Package) -> Option<Value> {
-    let relative = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
-    let record = package
-        .records
-        .iter()
-        .find(|record| record["relative_path"] == relative)?;
-    if record["size_bytes"].as_u64()? != stamp.size {
-        return None;
-    }
-    let raw = read(root, path, stamp)?;
-    if record["content_hash"] != format!("sha256:{}", digest(&raw)) {
-        return None;
-    }
+pub(super) fn verified_json(
+    root: &Path,
+    path: &Path,
+    stamp: Generation,
+    package: &Package,
+) -> Option<Value> {
+    let (raw, record) = verified_bytes(root, path, stamp, package)?;
     exact_json_numbers(&raw)?;
     let value = decode(&raw)?;
     let rows = value
@@ -108,6 +102,27 @@ fn verified_json(root: &Path, path: &Path, stamp: Generation, package: &Package)
     let schema = value["schema_version"].as_str()?;
     let expected = record["schema_version"].as_str()?;
     (schema == expected).then_some(value)
+}
+
+pub(super) fn verified_bytes<'a>(
+    root: &Path,
+    path: &Path,
+    stamp: Generation,
+    package: &'a Package,
+) -> Option<(Vec<u8>, &'a Value)> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+    let record = package
+        .records
+        .iter()
+        .find(|record| record["relative_path"] == relative)?;
+    if record["size_bytes"].as_u64()? != stamp.size {
+        return None;
+    }
+    let raw = read(root, path, stamp)?;
+    if record["content_hash"] != format!("sha256:{}", digest(&raw)) {
+        return None;
+    }
+    Some((raw, record))
 }
 
 fn series_metadata(item: Value) -> Option<Value> {

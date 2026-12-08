@@ -318,7 +318,7 @@ fn series_identity(raw: &[u8]) -> Option<Option<(String, String)>> {
 }
 
 // Python sorts mapping keys and uses signed, at-least-two-digit exponents.
-fn python_json(value: &Value, out: &mut String) -> Option<()> {
+pub(super) fn python_json(value: &Value, out: &mut String) -> Option<()> {
     match value {
         Value::Object(map) => {
             out.push('{');

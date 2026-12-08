@@ -418,12 +418,14 @@ READ_SIDE_HEADER = "x-lo2cin4bt-read-side"
 COMPOSITION_CATALOG = "/api/app/compositions/catalog"
 
 
-def _assert_live_read_parity(gateway: Gateway, path: str, *, native: bool | None) -> None:
+def _assert_live_read_parity(
+    gateway: Gateway, path: str, *, native: bool | None, expected_status: int = 200
+) -> None:
     headers: dict[str, str] = {}
     status, content_type, body = _request(gateway.port, path, response_headers=headers)
     worker_status, worker_type, worker_body = _request(gateway.worker_port, path)
     assert (status, content_type) == (worker_status, worker_type), path
-    assert status == 200, (path, worker_body[:500])
+    assert status == expected_status, (path, worker_body[:500])
     # JSON booleans compare equal to integers in Python. Re-encode decoded
     # documents to also check types and signed zero.
     assert json.dumps(json.loads(body), sort_keys=True) == json.dumps(
@@ -466,14 +468,34 @@ def test_metrics_overview_matches_live_worker(gateway: Gateway, query: str) -> N
     if not (REPO_ROOT / "outputs/app/run_snapshots" / REAL_RUN_ID).is_dir():
         pytest.skip("Mission 11 real metrics run is unavailable")
     _wait_for_worker(gateway)
-    # The real fixture has a cash projection and no committed overview index.
-    # Both projections must reach the worker so its validation remains intact.
+    # Cash overview still requires its scoped account projection.
     _assert_live_read_parity(gateway, f"/api/app/metrics/{REAL_RUN_ID}/overview{query}", native=False)
 
 
-def test_committed_metrics_overview_matches_live_worker(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/app/wfa/runs",
+        "/api/app/wfa/20261205_32c7bf1cd2ee/dashboard",
+        "/api/app/metrics/runs",
+        "/api/app/command-center",
+    ],
+)
+def test_materialized_workbench_route_matches_live_worker(gateway: Gateway, path: str) -> None:
+    if not (REPO_ROOT / "outputs/app/result_packages" / f"{REAL_RUN_ID}.json").is_file():
+        pytest.skip("Real workbench run corpus is unavailable")
+    _wait_for_worker(gateway)
+    # A legacy workspace materializes missing desktop projection evidence
+    # through FastAPI once. The next read must use that evidence natively.
+    _assert_live_read_parity(gateway, path, native=None)
+    _assert_live_read_parity(gateway, path, native=True)
+
+
+@pytest.fixture(scope="module")
+def committed_metrics_gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Gateway, Path]]:
     from app.runtime.result_package import ResultPackageStore
 
+    tmp_path = tmp_path_factory.mktemp("committed-metrics-gateway")
     run = "20261208_8e2cf154a723"
     source = REPO_ROOT / "outputs/app"
     index = Path("chart_payloads") / run / "metrics_overview_payload.json"
@@ -484,11 +506,18 @@ def test_committed_metrics_overview_matches_live_worker(tmp_path: Path) -> None:
     # bytes stay the same and the live corpus is untouched.
     root = tmp_path / "repo"
     app_root = root / "outputs/app"
+    overview = json.loads((source / index).read_bytes())
+    shards = [
+        index.parent / "shared_series" / f"{item['data_ref']['series_id']}.json"
+        for item in [*overview["series"], overview.get("benchmark_series")]
+        if item is not None
+    ]
     for relative in (
         index,
         Path("result_packages") / f"{run}.json",
         Path("run_snapshots") / run / "canonical_result_bundle.json",
         Path("run_snapshots") / run / "backtest_result_index.json",
+        *shards,
     ):
         target = app_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -536,7 +565,74 @@ def test_committed_metrics_overview_matches_live_worker(tmp_path: Path) -> None:
     )
     with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
         _wait_for_worker(gateway)
-        _assert_live_read_parity(gateway, f"/api/app/metrics/{run}/overview", native=True)
+        yield gateway, app_root
+
+
+def test_committed_metrics_overview_matches_live_worker(
+    committed_metrics_gateway: tuple[Gateway, Path],
+) -> None:
+    gateway, _ = committed_metrics_gateway
+    _assert_live_read_parity(gateway, "/api/app/metrics/20261208_8e2cf154a723/overview", native=True)
+
+
+@pytest.mark.parametrize(
+    ("query", "status"),
+    [
+        ({}, 200),
+        ({"candidate_ids": "mission4_csv_sma:parameter_matrix:long_ma_5_short_ma_2", "point_limit": 100}, 200),
+        ({"candidate_ids": (
+            "mission4_csv_sma:parameter_matrix:long_ma_5_short_ma_3,"
+            "mission4_csv_sma:parameter_matrix:long_ma_5_short_ma_2"
+        ), "point_limit": 100, "include_benchmark": False}, 200),
+        ({"candidate_ids": "missing", "include_benchmark": False}, 400),
+        ({"candidate_ids": ",".join(["candidate"] * 9)}, 413),
+    ],
+)
+def test_committed_metrics_series_matches_live_worker(
+    committed_metrics_gateway: tuple[Gateway, Path], query: dict[str, str | int | bool], status: int,
+) -> None:
+    gateway, _ = committed_metrics_gateway
+    path = "/api/app/metrics/20261208_8e2cf154a723/series"
+    if query:
+        path += "?" + urlencode(query)
+    _assert_live_read_parity(gateway, path, native=True, expected_status=status)
+
+
+def test_changed_metrics_series_shard_preserves_conflict(
+    committed_metrics_gateway: tuple[Gateway, Path],
+) -> None:
+    gateway, app_root = committed_metrics_gateway
+    run = "20261208_8e2cf154a723"
+    directory = app_root / "chart_payloads" / run
+    overview = json.loads((directory / "metrics_overview_payload.json").read_bytes())
+    candidate = overview["series"][0]
+    shard = directory / "shared_series" / f"{candidate['data_ref']['series_id']}.json"
+    path = f"/api/app/metrics/{run}/series?" + urlencode({"candidate_ids": candidate["backtest_id"]})
+    _assert_live_read_parity(gateway, path, native=True)
+    original = shard.read_bytes()
+    shard.write_bytes(original + b" ")
+    try:
+        _assert_live_read_parity(gateway, path, native=False, expected_status=409)
+    finally:
+        shard.write_bytes(original)
+
+
+@pytest.mark.parametrize("include_benchmark", [True, False])
+def test_committed_cash_series_matches_live_worker(gateway: Gateway, include_benchmark: bool) -> None:
+    run = "20261208_122e164f6771"
+    package = REPO_ROOT / "outputs/app/result_packages" / f"{run}.json"
+    if not package.is_file() or not any(
+        item["artifact_type"] == "metrics_overview_payload_json"
+        for item in json.loads(package.read_bytes())["artifacts"]
+    ):
+        pytest.skip("Committed real cash overview index is unavailable")
+    query = urlencode({
+        "candidate_ids": "voo_gld_momentum90_sma250_rotation_yfinance_example:single_backtest:fixed",
+        "point_limit": 100,
+        "include_benchmark": include_benchmark,
+    })
+    _wait_for_worker(gateway)
+    _assert_live_read_parity(gateway, f"/api/app/metrics/{run}/series?{query}", native=True)
 
 
 def test_copilot_chat_validates_through_private_worker(gateway: Gateway) -> None:

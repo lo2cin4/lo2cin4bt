@@ -6,6 +6,10 @@ use std::path::Path;
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
+    Some(ordered_directory(path)?.into_iter().collect())
+}
+
+pub(super) fn ordered_directory(path: &Path) -> Option<Vec<(String, Option<Generation>)>> {
     platform::directory(path)
 }
 
@@ -15,10 +19,17 @@ pub(super) struct Generation {
     identity: (u64, u64, u64, u64, u64),
 }
 
+impl Generation {
+    pub(super) fn wire(self) -> [u64; 6] {
+        let (a, b, c, d, e) = self.identity;
+        [self.size, a, b, c, d, e]
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::{File, Generation, Path};
-    use std::collections::HashMap;
+    use std::collections::HashSet;
     use std::io;
     use std::mem::{offset_of, size_of};
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
@@ -91,13 +102,14 @@ mod platform {
             .open(path)
     }
 
-    pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
+    pub(super) fn directory(path: &Path) -> Option<Vec<(String, Option<Generation>)>> {
         let file = File::options()
             .access_mode(FILE_LIST_DIRECTORY)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
             .ok()?;
-        let mut out = HashMap::new();
+        let mut out = Vec::new();
+        let mut names = HashSet::new();
         let mut buffer = vec![0u64; 8192];
         let capacity = buffer.len() * size_of::<u64>();
         loop {
@@ -149,9 +161,10 @@ mod platform {
                         item.FileId as u64,
                         item.FileAttributes,
                     );
-                    if out.insert(name, stamp).is_some() {
+                    if !names.insert(name.to_lowercase()) {
                         return None;
                     }
+                    out.push((name, stamp));
                 }
                 if item.NextEntryOffset == 0 {
                     break;
@@ -168,7 +181,6 @@ mod platform {
 #[cfg(unix)]
 mod platform {
     use super::{redirected, File, Generation, Metadata, Path};
-    use std::collections::HashMap;
     use std::io;
     use std::os::unix::fs::MetadataExt;
 
@@ -193,7 +205,7 @@ mod platform {
         metadata_stamp(&file.metadata().ok()?)
     }
 
-    pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
+    pub(super) fn directory(path: &Path) -> Option<Vec<(String, Option<Generation>)>> {
         path.read_dir()
             .ok()?
             .map(|item| {

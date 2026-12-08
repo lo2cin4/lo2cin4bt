@@ -364,11 +364,15 @@ def create_app(
         }
 
     @app.get("/api/app/live-status")
-    def live_status() -> Dict[str, Any]:
+    def live_status(request: Request) -> Dict[str, Any]:
+        if request.headers.get("x-lo2cin4bt-read-projection") == "live":
+            return service.live_status(include_rust_batch_services=True)
         return service.live_status()
 
     @app.get("/api/app/command-center")
-    def command_center() -> Dict[str, Any]:
+    def command_center(request: Request) -> Dict[str, Any]:
+        if request.headers.get("x-lo2cin4bt-read-projection") == "publish":
+            return service.command_center(publish_read_side=True)
         return service.command_center()
 
     @app.get("/api/app/run-center/configs")
@@ -520,7 +524,9 @@ def create_app(
             await asyncio.gather(*tasks, return_exceptions=True)
 
     @app.get("/api/app/metrics/runs")
-    def metrics_runs() -> List[Dict[str, Any]]:
+    def metrics_runs(request: Request) -> List[Dict[str, Any]]:
+        if request.headers.get("x-lo2cin4bt-read-projection") == "publish":
+            return service.metrics_runs(publish_read_side=True)
         return service.metrics_runs()
 
     @app.post("/api/app/screenshots")
@@ -543,7 +549,9 @@ def create_app(
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.get("/api/app/wfa/runs")
-    def wfa_runs() -> List[Dict[str, Any]]:
+    def wfa_runs(request: Request) -> List[Dict[str, Any]]:
+        if request.headers.get("x-lo2cin4bt-read-projection") == "publish":
+            return service.wfa_runs(publish_read_side=True)
         return service.wfa_runs()
 
     @app.get("/api/app/statanalyser/runs")
@@ -707,8 +715,10 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/app/wfa/{run_id}/dashboard")
-    def wfa_dashboard(run_id: str) -> Dict[str, Any]:
+    def wfa_dashboard(run_id: str, request: Request) -> Dict[str, Any]:
         try:
+            if request.headers.get("x-lo2cin4bt-read-projection") == "publish":
+                return service.wfa_dashboard(run_id, publish_read_side=True)
             return service.wfa_dashboard(run_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

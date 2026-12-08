@@ -16,7 +16,7 @@ use hyper::{client, Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{sleep, timeout, Instant};
@@ -32,6 +32,7 @@ const COPILOT_TEST: &str = "/api/app/copilot/test";
 const COPILOT_CHAT: &str = "/api/app/copilot/chat";
 pub(crate) const WORKER_VALIDATE: &str = "/api/app/internal/copilot/validate-config";
 pub(crate) const WORKER_TOOL_HEADER: &str = "x-lo2cin4bt-worker-tool";
+const READ_PROJECTION_HEADER: &str = "x-lo2cin4bt-read-projection";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER_TIMEOUT: Duration = Duration::from_secs(25);
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss:";
@@ -204,10 +205,21 @@ impl Gateway {
                 response
             }
             Route::Proxy => {
+                if request.method() == Method::GET && request.uri().path() == "/api/app/command-center" {
+                    if let Some(host) = request.headers().get(header::HOST).cloned() {
+                        if let Some(response) = self.native_command_center(host).await {
+                            return response;
+                        }
+                    }
+                }
                 if let Some(response) = self.read_side.get(request.method(), request.uri(), &self.root).await {
                     return response;
                 }
                 request.headers_mut().remove(WORKER_TOOL_HEADER);
+                request.headers_mut().remove(READ_PROJECTION_HEADER);
+                if request.method() == Method::GET && read_side::publish_on_fallback(request.uri()) {
+                    request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("publish"));
+                }
                 self.proxy(request).await
             }
             Route::Static => {
@@ -219,6 +231,39 @@ impl Gateway {
                 .await
             }
         }
+    }
+
+    async fn native_command_center(&self, host: HeaderValue) -> Option<GatewayResponse> {
+        let mut snapshot = self.read_side.command(&self.root).await?;
+        let ready = *self.worker_ready.borrow();
+        let live = if ready {
+            let mut live_request = Request::new(Full::new(Bytes::new())
+                .map_err(|error| match error {}).boxed_unsync());
+            *live_request.uri_mut() = Uri::from_static("/api/app/live-status");
+            live_request.headers_mut().insert(header::HOST, host);
+            live_request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("live"));
+            let response = self.proxy(live_request).await;
+            if response.status() != StatusCode::OK {
+                return None;
+            }
+            let body = Limited::new(response.into_body(), 8 * 1024 * 1024)
+                .collect().await.ok()?.to_bytes();
+            serde_json::from_slice::<Value>(&body).ok()?
+        } else {
+            json!({
+                "server_session_id": self.session_id,
+                "server_started_at": self.started_at,
+                "rust_batch_services": {},
+                "active_batches": [],
+                "resource_snapshot": {
+                    "cpu_count": std::thread::available_parallelism().map_or(1, usize::from),
+                    "scheduler_capacity": 1,
+                    "active_batch_count": 0,
+                },
+            })
+        };
+        snapshot.merge_live(&live)?;
+        Some(read_side::native_response(StatusCode::OK, Bytes::from(serde_json::to_vec(&snapshot).ok()?)))
     }
 
     pub(crate) fn health(&self) -> serde_json::Value {

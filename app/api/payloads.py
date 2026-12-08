@@ -155,7 +155,13 @@ class AppPayloadService(
                     report("parameter_matrix_complete", "Parameter matrix not required")
         elif module_name == VALIDATION_WORKFLOW_CANONICAL:
             report("wfa_dashboard_start", "Building WFA dashboard")
-            created["wfa_dashboard"] = str(self.ensure_wfa_dashboard_payload(run_id))
+            dashboard = self.ensure_wfa_dashboard_payload(run_id)
+            created["wfa_dashboard"] = str(dashboard)
+            try:
+                self.publish_wfa_dashboard_read_projection(run_id, dashboard)
+            except (OSError, ResultPackageError, ValueError):
+                # The dashboard already exists for the regular API reader.
+                pass
             report("wfa_dashboard_complete", "WFA dashboard completed")
         elif module_name == "statanalyser":
             report("statanalyser_summary_start", "Building statistics summary")

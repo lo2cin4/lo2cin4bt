@@ -130,6 +130,7 @@ class FileGenerationPlan:
     """Compile stable dependency paths once, then compare only file metadata."""
 
     def __init__(self, paths: tuple[Path, ...], root: Path):
+        self.paths = paths
         parents = set()
         for path in paths:
             parent = path.parent

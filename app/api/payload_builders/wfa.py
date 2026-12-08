@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -9,7 +10,8 @@ from typing import Any, Dict, List, Optional, cast
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
-from runtime_contracts.windows_path_io import io_path
+from app.api.shared_chart_series import SharedChartSeriesStore
+from runtime_contracts.windows_path_io import io_path, read_bytes
 
 from .payload_support import (
     WFA_DASHBOARD_SCHEMA_VERSION,
@@ -20,6 +22,68 @@ from .payload_support import (
 
 
 class _WfaPayloadMixin:
+    def publish_wfa_dashboard_read_projection(self, run_id: str, path: Path) -> None:
+        """Publish the dashboard and its verified summary with their input identities."""
+
+        from app.runtime.result_package import ResultPackageError
+
+        store = self.registry.result_packages
+        config_path = self._snapshot_path(run_id, "wfa_run.json")
+        try:
+            with store.read_scope():
+                package = store.load_committed(run_id)
+                sources = {
+                    item["relative_path"]: item["content_hash"]
+                    for item in package["artifacts"]
+                    if item["artifact_type"] in {
+                        "wfa_parquet", "wfa_candidate_diagnostics_parquet", "audit_sidecar",
+                    }
+                }
+                if not sources or not config_path.is_file():
+                    return
+                for relative in sources:
+                    store.verify_artifact_path(run_id, store.app_root / relative)
+                config_hash = hashlib.sha256(read_bytes(config_path)).hexdigest()
+                raw = read_bytes(path)
+                payload = json.loads(raw)
+                summary = self.project_wfa_summary(run_id, payload["strategy_summary"])
+                if (
+                    raw != read_bytes(path)
+                    or config_hash != hashlib.sha256(read_bytes(config_path)).hexdigest()
+                ):
+                    return
+        except ResultPackageError as exc:
+            if not exc.is_preverification_absence:
+                raise
+            return
+        projection_path = path.with_name("wfa_dashboard_summary.json")
+        response_path = path.with_name("wfa_dashboard_response.json")
+        SharedChartSeriesStore.write_json(response_path, {**payload, "strategy_summary": summary})
+        response_hash = hashlib.sha256(read_bytes(response_path)).hexdigest()
+        SharedChartSeriesStore.write_json(projection_path, {
+            "schema_version": "wfa_dashboard_summary.v2",
+            "run_id": run_id,
+            "dashboard_hash": hashlib.sha256(raw).hexdigest(),
+            "response_hash": response_hash,
+            "config_hash": config_hash,
+            "source_hashes": sources,
+            "source_refs": payload["artifact_source_refs"],
+        })
+        self.registry.append_result_package_artifacts(
+            run_id=run_id,
+            artifacts=[
+                {"path": path, "artifact_type": "wfa_dashboard_payload_json",
+                 "schema_version": WFA_DASHBOARD_SCHEMA_VERSION, "row_count": len(payload["rows"])},
+                {"path": projection_path, "artifact_type": "wfa_dashboard_summary_json",
+                 "schema_version": "wfa_dashboard_summary.v2", "row_count": 1},
+                {"path": response_path, "artifact_type": "wfa_dashboard_response_json",
+                 "schema_version": WFA_DASHBOARD_SCHEMA_VERSION, "row_count": len(payload["rows"])},
+            ],
+            replace_artifact_types={
+                "wfa_dashboard_payload_json", "wfa_dashboard_summary_json", "wfa_dashboard_response_json",
+            },
+        )
+
     def project_wfa_summary(self, run_id: str, summary: Dict[str, Any]) -> Dict[str, Any]:
         store = self.registry.result_packages
         package = store.load_committed(run_id)

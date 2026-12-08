@@ -1,0 +1,665 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, value::RawValue, Value};
+
+use super::filesystem::{
+    directory, file_generation, ordered_directory, read, safe_directory, Generation,
+};
+use super::{decode, exact_json_numbers, relative_path, valid_run_id};
+
+#[derive(Clone, Copy)]
+pub(super) enum View {
+    Metrics,
+    Wfa,
+    Command,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum Snapshot {
+    Metrics(Value),
+    Wfa(Vec<Arc<RawValue>>),
+    Command(CommandProjection),
+}
+
+#[derive(Serialize)]
+pub(crate) struct CommandProjection {
+    successful_runs: Vec<Arc<RawValue>>,
+    #[serde(flatten)]
+    metadata: Value,
+}
+
+impl CommandProjection {
+    pub(crate) fn merge_live(&mut self, live: &Value) -> Option<()> {
+        if !live["active_batches"].is_array()
+            || !live["resource_snapshot"].is_object()
+            || !live["rust_batch_services"].is_object()
+        {
+            return None;
+        }
+        for name in [
+            "server_session_id",
+            "server_started_at",
+            "rust_batch_services",
+            "active_batches",
+        ] {
+            self.metadata[name] = live.get(name)?.clone();
+        }
+        for name in ["cpu_count", "scheduler_capacity", "active_batch_count"] {
+            self.metadata["resource_snapshot"][name] = live["resource_snapshot"].get(name)?.clone();
+        }
+        Some(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Registry {
+    rows: HashMap<String, (Generation, Value)>,
+    projections: ProjectionCache,
+}
+
+impl Registry {
+    pub(super) fn get(&mut self, repo: &Path, kind: View) -> Option<Snapshot> {
+        let root = repo.join("outputs/app");
+        let registry = root.join("run_registry");
+        let packages = root.join("result_packages");
+        for path in [repo, root.parent()?, &root, &registry, &packages] {
+            safe_directory(path)?;
+        }
+        let entries = registry_entries(&registry)?;
+        let names: HashSet<_> = entries.iter().map(|(name, _)| name).collect();
+        self.rows.retain(|name, _| names.contains(name));
+        let changed: Vec<_> = entries
+            .iter()
+            .filter(|(name, generation)| {
+                self.rows.get(name).is_none_or(|(old, _)| old != generation)
+            })
+            .collect();
+        let refreshed = read_parallel(&changed, &|batch| {
+            batch
+                .iter()
+                .map(|(name, generation)| {
+                    let raw = read(&root, &registry.join(name), *generation)?;
+                    let row = decode(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))?;
+                    Some((name.clone(), (*generation, row)))
+                })
+                .collect()
+        })?;
+        self.rows.extend(refreshed);
+        let mut rows = Vec::new();
+        for (name, _) in &entries {
+            let row = &self.rows.get(name)?.1;
+            let Some(run) = row["run_id"].as_str() else {
+                if !row["run_id"].is_null() {
+                    return None;
+                }
+                continue;
+            };
+            if run.is_empty() {
+                continue;
+            }
+            if !valid_run_id(run) || name.strip_suffix(".json")? != run {
+                return None;
+            }
+            let module = canonical_module(row.get("module"))?;
+            match kind {
+                View::Metrics if module != "autorunner" => continue,
+                View::Wfa if module != "validation_workflow" => continue,
+                _ => {}
+            }
+            rows.push((py_string(row.get("created_at"), "")?, row, module));
+        }
+        rows.sort_by(|a, b| b.0.cmp(a.0));
+        rows.truncate(100);
+
+        let jobs = projection_jobs(&rows, kind)?;
+        let shared = HashMap::from([
+            (
+                registry.clone(),
+                entries
+                    .iter()
+                    .map(|(name, stamp)| (name.clone(), Some(*stamp)))
+                    .collect(),
+            ),
+            (packages.clone(), directory(&packages)?),
+        ]);
+        if self.projections.len() >= 512 {
+            self.projections.clear();
+        }
+        let completed = read_parallel(&jobs, &|batch| {
+            let mut reader = ProjectedRows {
+                cache: &self.projections,
+                root: &root,
+                repo,
+                probe: Probe {
+                    shared: &shared,
+                    directories: HashMap::new(),
+                    safe_parents: HashSet::new(),
+                },
+                refreshed: HashMap::new(),
+            };
+            let results = batch
+                .iter()
+                .map(|job| reader.load(job, &packages))
+                .collect::<Option<Vec<_>>>()?;
+            Some(vec![(results, reader.refreshed)])
+        })?;
+        let mut selected = Vec::new();
+        for (results, refreshed) in completed {
+            selected.extend(results.into_iter().flatten());
+            self.projections.extend(refreshed);
+        }
+        let result = match kind {
+            View::Metrics => Snapshot::Metrics(group_metrics(
+                selected
+                    .iter()
+                    .map(|body| serde_json::from_str(body.get()).ok())
+                    .collect::<Option<Vec<_>>>()?,
+            )?),
+            View::Wfa => Snapshot::Wfa(selected),
+            View::Command => Snapshot::Command(command(&rows, selected)?),
+        };
+        if registry_entries(&registry)? != entries {
+            return None;
+        }
+        Some(result)
+    }
+}
+
+fn read_parallel<T: Sync, U: Send>(
+    jobs: &[T],
+    read_batch: &(impl Fn(&[T]) -> Option<Vec<U>> + Sync),
+) -> Option<Vec<U>> {
+    if jobs.len() < 16 {
+        return read_batch(jobs);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8);
+    std::thread::scope(|scope| {
+        let threads = jobs
+            .chunks(jobs.len().div_ceil(workers))
+            .map(|batch| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || read_batch(batch))
+                    .ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut results = Vec::new();
+        for thread in threads {
+            results.extend(thread.join().ok()??);
+        }
+        Some(results)
+    })
+}
+
+type RegistryRow<'a> = (&'a str, &'a Value, String);
+
+struct ProjectionJob<'a> {
+    run: &'a str,
+    kind: View,
+    wfa: bool,
+}
+
+fn projection_jobs<'a>(rows: &[RegistryRow<'a>], kind: View) -> Option<Vec<ProjectionJob<'a>>> {
+    let mut jobs = Vec::new();
+    for (_, row, module) in rows {
+        let status = row["status"].as_str().unwrap_or("");
+        let eligible = match kind {
+            View::Metrics => {
+                matches!(status, "completed" | "partial")
+                    && !py_string(Some(&row["config_filename"]), "None")?
+                        .trim()
+                        .is_empty()
+                    && !hidden_sample(row)?
+            }
+            View::Wfa => matches!(status, "completed" | "partial" | "failed"),
+            View::Command => status == "completed",
+        };
+        if eligible {
+            jobs.push(ProjectionJob {
+                run: row["run_id"].as_str()?,
+                kind,
+                wfa: module == "validation_workflow",
+            });
+        }
+    }
+    Some(jobs)
+}
+
+type ProjectionCache = HashMap<PathBuf, (Generation, Arc<Projection>)>;
+
+struct ProjectedRows<'a> {
+    cache: &'a ProjectionCache,
+    root: &'a Path,
+    repo: &'a Path,
+    probe: Probe<'a>,
+    refreshed: ProjectionCache,
+}
+
+impl ProjectedRows<'_> {
+    fn load(&mut self, job: &ProjectionJob<'_>, packages: &Path) -> Option<Option<Arc<RawValue>>> {
+        let run = job.run;
+        match job.kind {
+            View::Metrics => Some(Some(self.get("metrics", run)?)),
+            View::Wfa => {
+                if self
+                    .probe
+                    .generation(self.repo, &packages.join(format!("{run}.json")))?
+                    .is_none()
+                {
+                    return Some(None);
+                }
+                let body = self.get("wfa", run)?;
+                Some((body.get() != "null").then_some(body))
+            }
+            View::Command => {
+                if job.wfa {
+                    if let Some(body) = self.get("wfa", run).filter(|raw| raw.get() != "null") {
+                        return Some(Some(body));
+                    }
+                }
+                Some(Some(self.get("decorated", run)?))
+            }
+        }
+    }
+
+    fn get(&mut self, kind: &str, run: &str) -> Option<Arc<RawValue>> {
+        let path = self
+            .root
+            .join("read_side")
+            .join(kind)
+            .join(format!("{run}.json"));
+        let stamp = self.probe.stamp(self.repo, &path)??;
+        let value = match self.cache.get(&path) {
+            Some((old, value)) if *old == stamp => Arc::clone(value),
+            _ => {
+                let raw = read(self.root, &path, stamp)?;
+                exact_json_numbers(&raw)?;
+                let projection = Arc::new(Projection::parse(self.repo, &raw, kind, run)?);
+                self.refreshed
+                    .insert(path, (stamp, Arc::clone(&projection)));
+                projection
+            }
+        };
+        for (path, generation) in &value.files {
+            if self.probe.generation(self.repo, path)? != *generation {
+                return None;
+            }
+        }
+        Some(value.body.clone())
+    }
+}
+
+struct Projection {
+    files: Vec<(PathBuf, Option<[u64; 6]>)>,
+    body: Arc<RawValue>,
+}
+
+impl Projection {
+    fn parse(repo: &Path, raw: &[u8], kind: &str, run: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Stored<'a> {
+            schema_version: &'a str,
+            kind: &'a str,
+            run_id: &'a str,
+            files: HashMap<String, Option<[u64; 6]>>,
+            value: &'a RawValue,
+        }
+        #[derive(Deserialize)]
+        struct Identity<'a> {
+            run_id: &'a str,
+        }
+        let value: Stored<'_> = serde_json::from_slice(raw).ok()?;
+        if value.schema_version != "desktop_run_projection.v1"
+            || value.kind != kind
+            || value.run_id != run
+        {
+            return None;
+        }
+        if kind != "wfa" || value.value.get() != "null" {
+            let identity: Identity<'_> = serde_json::from_str(value.value.get()).ok()?;
+            if identity.run_id != run {
+                return None;
+            }
+        }
+        let files = value.files;
+        for path in [
+            format!("outputs/app/run_registry/{run}.json"),
+            format!("outputs/app/result_packages/{run}.json"),
+        ] {
+            if files.get(&path)?.is_none() {
+                return None;
+            }
+        }
+        Some(Self {
+            files: files
+                .into_iter()
+                .map(|(path, wire)| {
+                    if !relative_path(&path) {
+                        return None;
+                    }
+                    Some((repo.join(path), wire))
+                })
+                .collect::<Option<Vec<_>>>()?,
+            body: Arc::from(value.value.to_owned()),
+        })
+    }
+}
+
+type DirectoryEntries = HashMap<String, Option<Generation>>;
+
+struct Probe<'a> {
+    shared: &'a HashMap<PathBuf, DirectoryEntries>,
+    directories: HashMap<PathBuf, DirectoryEntries>,
+    safe_parents: HashSet<PathBuf>,
+}
+
+impl Probe<'_> {
+    fn stamp(&mut self, repo: &Path, path: &Path) -> Option<Option<Generation>> {
+        let parent = path.parent()?;
+        for part in parent.ancestors().take_while(|part| part.starts_with(repo)) {
+            if self.safe_parents.contains(part) {
+                break;
+            }
+            if safe_directory(part).is_none() {
+                // Missing paths are evidence too. An existing redirected or
+                // inaccessible directory invalidates the entire projection.
+                if part
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    return file_generation(path).filter(Option::is_none);
+                }
+                return None;
+            }
+            self.safe_parents.insert(part.to_owned());
+        }
+        let files = match self.shared.get(parent) {
+            Some(files) => files,
+            None => {
+                if !self.directories.contains_key(parent) {
+                    self.directories
+                        .insert(parent.to_owned(), directory(parent)?);
+                }
+                self.directories.get(parent)?
+            }
+        };
+        let name = path.file_name()?.to_str()?;
+        if let Some(stamp) = files.get(name) {
+            return Some(Some((*stamp)?));
+        }
+        #[cfg(windows)]
+        if let Some((_, stamp)) = files.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+            return Some(Some((*stamp)?));
+        }
+        if name.is_ascii() || !cfg!(windows) {
+            Some(None)
+        } else {
+            file_generation(path)
+        }
+    }
+
+    fn generation(&mut self, repo: &Path, path: &Path) -> Option<Option<[u64; 6]>> {
+        Some(self.stamp(repo, path)?.map(Generation::wire))
+    }
+}
+
+fn registry_entries(registry: &Path) -> Option<Vec<(String, Generation)>> {
+    ordered_directory(registry)?
+        .into_iter()
+        .filter(|(name, _)| {
+            name.ends_with(".json")
+                || (cfg!(windows) && name.to_ascii_lowercase().ends_with(".json"))
+        })
+        .map(|(name, generation)| Some((name, generation?)))
+        .collect()
+}
+
+fn py_string<'a>(value: Option<&'a Value>, missing: &'static str) -> Option<&'a str> {
+    match value {
+        Some(Value::Null) | None => Some(missing),
+        Some(value) => value.as_str(),
+    }
+}
+
+fn canonical_module(value: Option<&Value>) -> Option<String> {
+    let module = if value == Some(&Value::Null) {
+        "none"
+    } else {
+        py_string(value, "")?
+    };
+    let module = module.trim().to_lowercase();
+    Some(if module == "wfa" {
+        "validation_workflow".to_owned()
+    } else {
+        module
+    })
+}
+
+fn hidden_sample(row: &Value) -> Option<bool> {
+    let markers = ["multi_asset_sample", "sample-monthly-top2", "aaa-bbb-ccc"];
+    for field in ["config_filename", "display_label", "semantic_label"] {
+        let label = py_string(row.get(field), "")?.to_lowercase();
+        if markers.iter().any(|marker| label.contains(marker)) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn group_metrics(rows: Vec<Value>) -> Option<Value> {
+    let mut indices = HashMap::new();
+    let mut groups: Vec<Vec<Value>> = Vec::new();
+    for row in rows {
+        let series = row["series_id"].as_str()?.to_owned();
+        let index = *indices.entry(series).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[index].push(row);
+    }
+    let identity = |row: &Value| {
+        Some((
+            py_string(row.get("created_at"), "None")?.to_owned(),
+            row["run_id"].as_str()?.to_owned(),
+        ))
+    };
+    let mut result = Vec::new();
+    for group in groups {
+        let ids = group.iter().map(identity).collect::<Option<Vec<_>>>()?;
+        let latest = ids.iter().max()?;
+        let count = group.len();
+        for (mut row, id) in group.into_iter().zip(&ids) {
+            row["history_count"] = json!(count);
+            row["is_latest"] = json!(id.1 == latest.1);
+            result.push((id.0.clone(), row));
+        }
+    }
+    result.sort_by(|a, b| b.0.cmp(&a.0));
+    Some(Value::Array(
+        result.into_iter().map(|(_, row)| row).collect(),
+    ))
+}
+
+fn command(rows: &[RegistryRow<'_>], successful: Vec<Arc<RawValue>>) -> Option<CommandProjection> {
+    let mut latest_result = None;
+    let mut latest_metrics = None;
+    let mut completed = HashMap::new();
+    let mut failed = HashMap::new();
+    for (_, row, module) in rows {
+        let run = row["run_id"].as_str()?;
+        let status = row["status"].as_str().unwrap_or("");
+        if latest_result.is_none()
+            && (matches!(status, "completed" | "partial")
+                || !py_string(Some(&row["config_filename"]), "None")?
+                    .trim()
+                    .is_empty())
+        {
+            latest_result = Some(row);
+        }
+        if module == "autorunner" && latest_metrics.is_none() {
+            latest_metrics = Some(run);
+        }
+        let name = if module.is_empty() {
+            "unknown"
+        } else {
+            module.as_str()
+        };
+        if status == "completed" {
+            *completed.entry(name).or_insert(0) += 1;
+        } else if status == "failed" {
+            *failed.entry(name).or_insert(0) += 1;
+        }
+    }
+    let latest_time = match latest_result {
+        Some(row) => {
+            let completed = py_string(row.get("completed_at"), "")?;
+            if completed.is_empty() {
+                py_string(row.get("created_at"), "")?
+            } else {
+                completed
+            }
+        }
+        None => "",
+    };
+    let metadata = json!({
+        "latest_metrics_run_id": latest_metrics,
+        "resource_snapshot": {
+            "successful_runs": successful.len(), "failed_runs": failed.values().sum::<usize>(),
+            "completed_by_module": completed, "failed_by_module": failed,
+            "latest_result_time": latest_time,
+        },
+    });
+    Some(CommandProjection {
+        successful_runs: successful,
+        metadata,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write(root: &Path, path: &str, value: Value) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    fn project(repo: &Path, run: &str, kind: &str, value: Value) {
+        let mut files = serde_json::Map::new();
+        for folder in ["run_registry", "result_packages"] {
+            let path = format!("outputs/app/{folder}/{run}.json");
+            files.insert(
+                path.clone(),
+                json!(file_generation(&repo.join(path)).unwrap().unwrap().wire()),
+            );
+        }
+        write(
+            repo,
+            &format!("outputs/app/read_side/{kind}/{run}.json"),
+            json!({
+                "schema_version": "desktop_run_projection.v1",
+                "run_id": run, "kind": kind, "files": files, "value": value,
+            }),
+        );
+    }
+
+    #[test]
+    fn registry_views_group_runs_count_statuses_and_invalidate_projections() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().canonicalize().unwrap();
+        let root = repo.join("outputs/app");
+        for (run, module, status, date) in [
+            ("old", "autorunner", "completed", "2026-11-01"),
+            ("latest", "autorunner", "completed", "2026-11-03"),
+            ("walk", "wfa", "completed", "2026-11-02"),
+            ("failed", "wfa", "failed", "2026-11-04"),
+        ] {
+            write(
+                &root,
+                &format!("run_registry/{run}.json"),
+                json!({
+                    "run_id": run, "module": module, "status": status, "created_at": date,
+                    "config_filename": "strategy.json",
+                }),
+            );
+            if status == "completed" {
+                write(
+                    &root,
+                    &format!("result_packages/{run}.json"),
+                    json!({"run_id": run}),
+                );
+            }
+        }
+        let mut registry = Registry::default();
+        assert!(registry.get(&repo, View::Metrics).is_none());
+        assert!(registry.get(&repo, View::Command).is_none());
+        assert!(registry.get(&repo, View::Wfa).is_none());
+        for (run, date) in [("old", "2026-11-01"), ("latest", "2026-11-03")] {
+            project(
+                &repo,
+                run,
+                "metrics",
+                json!({
+                    "run_id": run, "created_at": date, "series_id": "series",
+                    "strategy_summary": {}, "candidate_count": 1, "single_candidate_parameters": {},
+                }),
+            );
+            project(
+                &repo,
+                run,
+                "decorated",
+                json!({"run_id": run, "display_label": run}),
+            );
+        }
+        let walk = json!({"run_id": "walk", "selector_label": "Walk"});
+        project(&repo, "walk", "wfa", walk.clone());
+        let payload = |registry: &mut Registry, view| {
+            serde_json::to_value(registry.get(&repo, view).unwrap()).unwrap()
+        };
+        assert_eq!(payload(&mut registry, View::Wfa), json!([walk]));
+        let metrics = payload(&mut registry, View::Metrics);
+        assert_eq!(
+            metrics,
+            json!([
+                {"run_id": "latest", "created_at": "2026-11-03", "series_id": "series",
+                 "strategy_summary": {}, "candidate_count": 1, "single_candidate_parameters": {},
+                 "history_count": 2, "is_latest": true},
+                {"run_id": "old", "created_at": "2026-11-01", "series_id": "series",
+                 "strategy_summary": {}, "candidate_count": 1, "single_candidate_parameters": {},
+                 "history_count": 2, "is_latest": false},
+            ])
+        );
+        let command = payload(&mut registry, View::Command);
+        assert_eq!(
+            command,
+            json!({
+                "successful_runs": [
+                    {"run_id": "latest", "display_label": "latest"}, walk,
+                    {"run_id": "old", "display_label": "old"},
+                ],
+                "latest_metrics_run_id": "latest",
+                "resource_snapshot": {
+                    "successful_runs": 3, "failed_runs": 1,
+                    "completed_by_module": {"autorunner": 2, "validation_workflow": 1},
+                    "failed_by_module": {"validation_workflow": 1},
+                    "latest_result_time": "2026-11-04",
+                },
+            })
+        );
+        write(
+            &root,
+            "result_packages/latest.json",
+            json!({"changed": true}),
+        );
+        assert!(registry.get(&repo, View::Metrics).is_none());
+        assert!(registry.get(&repo, View::Command).is_none());
+        assert!(registry.get(&repo, View::Wfa).is_some());
+    }
+}

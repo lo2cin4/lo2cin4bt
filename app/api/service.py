@@ -54,6 +54,7 @@ from .candidate_detail_contract import (
 )
 from .metrics_contract_payload import MetricsContractPayloadService
 from .metrics_selector_index import SelectorEvidence
+from .read_side_projection import ReadEvidence, current_registry_row, decoration_evidence
 from .shared_chart_series import ResponseBudgetExceededError, SharedChartSeriesStore
 from app.runtime.artifact_coordination import registry_scope, serialized_projection
 from .static_result_projections import (
@@ -157,6 +158,7 @@ class AppAPIService:
             self.registry,
             self.payloads,
             server_session_id=self.server_session_id,
+            publish_run_read_side=self._publish_completed_run_read_side,
         )
         self.rust_batch_services = self._prewarm_rust_batch_services()
 
@@ -188,9 +190,9 @@ class AppAPIService:
             }
         return {"status": "ready", "error": "", "services": states}
 
-    def live_status(self) -> Dict[str, Any]:
+    def live_status(self, *, include_rust_batch_services: bool = False) -> Dict[str, Any]:
         active_batches = self.scheduler.list_active_batches()
-        return {
+        status = {
             "server_session_id": self.server_session_id,
             "server_started_at": self.server_started_at,
             "active_batches": active_batches,
@@ -200,8 +202,11 @@ class AppAPIService:
                 "active_batch_count": len(active_batches),
             },
         }
+        if include_rust_batch_services:
+            status["rust_batch_services"] = self.rust_batch_services
+        return status
 
-    def command_center(self) -> Dict[str, Any]:
+    def command_center(self, *, publish_read_side: bool = False) -> Dict[str, Any]:
         runs = self.registry.list_runs()
         visible_runs = [
             row
@@ -230,7 +235,7 @@ class AppAPIService:
             "server_started_at": self.server_started_at,
             "rust_batch_services": self.rust_batch_services,
             "active_batches": active_batches,
-            "successful_runs": [self._decorate_run(row) for row in completed_runs],
+            "successful_runs": self._command_center_completed(completed_runs, publish_read_side),
             "resource_snapshot": {
                 "cpu_count": os.cpu_count() or 1,
                 "scheduler_capacity": self.scheduler.capacity,
@@ -247,6 +252,48 @@ class AppAPIService:
             },
             "latest_metrics_run_id": latest_metrics_run,
         }
+
+    def _command_center_completed(self, rows: List[Dict[str, Any]], publish: bool) -> List[Dict[str, Any]]:
+        if not publish:
+            return [self._decorate_run(row) for row in rows]
+        before, after = FileGenerations(), FileGenerations()
+        output = []
+        for row in rows:
+            evidence = decoration_evidence(self, row["run_id"], before)
+            result = self._decorate_run(row)
+            if evidence is not None and current_registry_row(self, row):
+                evidence.publish(after, "decorated", row["run_id"], result)
+            output.append(result)
+        return output
+
+    def _publish_completed_run_read_side(self, run_id: str) -> None:
+        """Prepare desktop selector metadata when postprocessing closes a run."""
+        try:
+            paths = self.registry.resolve_run_paths(run_id)
+            row = self.registry._registry_summary(
+                self.registry.load_registry_entry(run_id), paths["run_registry"],
+            )
+            before, after = FileGenerations(), FileGenerations()
+            status = row["status"]
+            module = row["module"]
+            evidence = decoration_evidence(self, run_id, before)
+            if evidence is not None and current_registry_row(self, row):
+                if module == VALIDATION_WORKFLOW_CANONICAL:
+                    if self._has_renderable_wfa(run_id) and self._has_current_time_context(run_id):
+                        evidence.publish(after, "wfa", run_id, self._decorate_run(row))
+                    else:
+                        evidence.publish(after, "wfa", run_id, None)
+                if status == "completed" and module != VALIDATION_WORKFLOW_CANONICAL:
+                    evidence.publish(after, "decorated", run_id, self._decorate_run(row))
+            if module == "autorunner" and status in {"completed", "partial"} and not self._is_hidden_sample_run(row):
+                with self.registry.result_packages.read_scope():
+                    selector = SelectorEvidence.inspect(self, row, before)
+                    if selector is not None:
+                        metrics = self._metrics_selector_entry(row)
+                        if selector.matches(after):
+                            self._publish_metrics_read_side({run_id: (row, selector, metrics)}, before)
+        except (OSError, ValueError, TypeError, KeyError, ResultPackageError):
+            LOGGER.debug("Desktop read projection unavailable for %s", run_id, exc_info=True)
 
     def run_center_configs(self) -> Dict[str, Any]:
         return {
@@ -653,11 +700,13 @@ class AppAPIService:
             # will retry validation and preserve the original rejection.
             LOGGER.debug("Metrics selector prewarm did not finish", exc_info=True)
 
-    def metrics_runs(self) -> List[Dict[str, Any]]:
+    def metrics_runs(self, *, publish_read_side: bool = False) -> List[Dict[str, Any]]:
         with self.registry.result_packages.read_scope():
+            if publish_read_side:
+                return self._metrics_runs_scoped(publish_read_side=True)
             return self._metrics_runs_scoped()
 
-    def _metrics_runs_scoped(self) -> List[Dict[str, Any]]:
+    def _metrics_runs_scoped(self, *, publish_read_side: bool = False) -> List[Dict[str, Any]]:
         with self._metrics_selector_lock:
             generations = FileGenerations()
             current = {}
@@ -695,7 +744,20 @@ class AppAPIService:
                     raise ResultPackageError("artifact_changed", run_id)
                 current[run_id] = (row, evidence, result)
             self._metrics_selector_entries = current
+            if publish_read_side:
+                self._publish_metrics_read_side(current, generations)
             return self._metrics_runs_with_history(copy.deepcopy(projected))
+
+    def _publish_metrics_read_side(self, entries: dict, before: FileGenerations) -> None:
+        after = FileGenerations()
+        for run_id, (row, selector, result) in entries.items():
+            paths = set(selector.plan.paths)
+            paths.update(selector.snapshot / name for name in (
+                "cash_ledger_validation.json", "backtest_result_index.json",
+            ))
+            evidence = ReadEvidence.capture(self.repo_root, paths, before)
+            if evidence is not None and current_registry_row(self, row):
+                evidence.publish(after, "metrics", run_id, result)
 
     def _metrics_selector_entry(self, row: Dict[str, Any]) -> Dict[str, Any]:
         run_id = row["run_id"]
@@ -895,14 +957,24 @@ class AppAPIService:
             decorated.pop(key, None)
         return decorated
 
-    def wfa_runs(self) -> List[Dict[str, Any]]:
-        return [
-            self._decorate_run(row)
-            for row in self.registry.list_runs(module=VALIDATION_WORKFLOW_CANONICAL)
-            if row.get("status") in {"completed", "partial", "failed"}
-            and self._has_renderable_wfa(str(row.get("run_id", "")))
-            and self._has_current_time_context(str(row.get("run_id", "")))
-        ]
+    def wfa_runs(self, *, publish_read_side: bool = False) -> List[Dict[str, Any]]:
+        before, after = FileGenerations(), FileGenerations()
+        rows = []
+        for row in self.registry.list_runs(module=VALIDATION_WORKFLOW_CANONICAL):
+            if row.get("status") not in {"completed", "partial", "failed"}:
+                continue
+            run_id = str(row.get("run_id", ""))
+            evidence = decoration_evidence(self, run_id, before) if publish_read_side else None
+            entry = (
+                self._decorate_run(row)
+                if self._has_renderable_wfa(run_id) and self._has_current_time_context(run_id)
+                else None
+            )
+            if evidence is not None and current_registry_row(self, row):
+                evidence.publish(after, "wfa", run_id, entry)
+            if entry is not None:
+                rows.append(entry)
+        return rows
 
     def _has_current_time_context(self, run_id: str) -> bool:
         try:
@@ -3060,10 +3132,15 @@ class AppAPIService:
         filename = f"{safe_label}_{backtest_id}.csv"
         return records, filename
 
-    def wfa_dashboard(self, run_id: str) -> Dict[str, Any]:
+    def wfa_dashboard(self, run_id: str, *, publish_read_side: bool = False) -> Dict[str, Any]:
         path = self.payloads.ensure_wfa_dashboard_payload(run_id)
         payload = AppPayloadService._load_json(path, {})
         payload['strategy_summary'] = self.payloads.project_wfa_summary(run_id, payload.get('strategy_summary', {}))
+        if publish_read_side:
+            try:
+                self.payloads.publish_wfa_dashboard_read_projection(run_id, path)
+            except (OSError, ResultPackageError, ValueError):
+                LOGGER.debug("WFA dashboard read projection unavailable for %s", run_id, exc_info=True)
         return payload
 
     def statanalyser_summary(self, run_id: str) -> Dict[str, Any]:

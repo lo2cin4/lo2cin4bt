@@ -1,6 +1,10 @@
+mod cash_series;
 mod catalog;
 mod filesystem;
 mod metrics;
+mod registry;
+mod series;
+mod wfa;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
@@ -16,6 +20,10 @@ use sha2::{Digest, Sha256};
 use self::catalog::{Catalog, CatalogQuery};
 use self::filesystem::{file_generation, read, safe_directory, Generation};
 use self::metrics::Overviews;
+pub(crate) use self::registry::CommandProjection;
+use self::registry::{Registry, Snapshot, View};
+use self::series::{Series, SeriesQuery};
+use self::wfa::Dashboards;
 use crate::gateway::{response, GatewayResponse};
 
 const APP: &str = "/api/app/";
@@ -26,6 +34,9 @@ pub(crate) struct ReadSide {
     catalog: Arc<Mutex<Catalog>>,
     reviews: Arc<Mutex<Reviews>>,
     overviews: Arc<Mutex<Overviews>>,
+    series: Arc<Mutex<Series>>,
+    dashboards: Arc<Mutex<Dashboards>>,
+    registry: Arc<Mutex<Registry>>,
 }
 
 impl ReadSide {
@@ -42,30 +53,75 @@ impl ReadSide {
         let catalog = Arc::clone(&self.catalog);
         let reviews = Arc::clone(&self.reviews);
         let overviews = Arc::clone(&self.overviews);
+        let series = Arc::clone(&self.series);
+        let dashboards = Arc::clone(&self.dashboards);
+        let registry = Arc::clone(&self.registry);
         let root = root.to_owned();
-        let body = tokio::task::spawn_blocking(move || {
-            let root = root.canonicalize().ok()?.join("outputs/app");
-            match route {
+        let (status, body) = tokio::task::spawn_blocking(move || {
+            let repo = root.canonicalize().ok()?;
+            let root = repo.join("outputs/app");
+            let body = match route {
                 Route::Catalog(query) => catalog.lock().ok()?.get(&root, &query),
                 Route::AiReadable(run) => reviews.lock().ok()?.get(&root, &run),
                 Route::MetricsOverview(run) => overviews.lock().ok()?.get(&root, &run),
-            }
+                Route::MetricsSeries(run, query) => {
+                    return series.lock().ok()?.get(&root, &run, query)
+                }
+                Route::WfaDashboard(run) => dashboards.lock().ok()?.get(&root, &run),
+                Route::RunList(kind) => {
+                    let value = registry.lock().ok()?.get(&repo, kind)?;
+                    Some(Bytes::from(serde_json::to_vec(&value).ok()?))
+                }
+            }?;
+            Some((StatusCode::OK, body))
         })
         .await
         .ok()??;
-        let mut reply = response(StatusCode::OK, "application/json", Full::new(body));
-        reply.headers_mut().insert(
-            "x-lo2cin4bt-read-side",
-            hyper::header::HeaderValue::from_static("native"),
-        );
-        Some(reply)
+        Some(native_response(status, body))
     }
+
+    pub(crate) async fn command(&self, root: &Path) -> Option<CommandProjection> {
+        let registry = Arc::clone(&self.registry);
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let snapshot = registry
+                .lock()
+                .ok()?
+                .get(&root.canonicalize().ok()?, View::Command)?;
+            match snapshot {
+                Snapshot::Command(command) => Some(command),
+                _ => None,
+            }
+        })
+        .await
+        .ok()?
+    }
+}
+
+pub(crate) fn publish_on_fallback(uri: &Uri) -> bool {
+    uri.path() == "/api/app/command-center"
+        || matches!(
+            Route::parse(uri),
+            Some(Route::RunList(_) | Route::WfaDashboard(_))
+        )
+}
+
+pub(crate) fn native_response(status: StatusCode, body: Bytes) -> GatewayResponse {
+    let mut reply = response(status, "application/json", Full::new(body));
+    reply.headers_mut().insert(
+        "x-lo2cin4bt-read-side",
+        hyper::header::HeaderValue::from_static("native"),
+    );
+    reply
 }
 
 enum Route {
     Catalog(CatalogQuery),
     AiReadable(String),
     MetricsOverview(String),
+    MetricsSeries(String, SeriesQuery),
+    WfaDashboard(String),
+    RunList(View),
 }
 
 impl Route {
@@ -76,8 +132,31 @@ impl Route {
             )?));
         }
         let path = uri.path().strip_prefix(APP)?;
+        match path {
+            "wfa/runs" => return Some(Self::RunList(View::Wfa)),
+            "metrics/runs" => return Some(Self::RunList(View::Metrics)),
+            _ => {}
+        }
         if let Some(run) = path.strip_prefix("ai-readable/") {
             return valid_run_id(run).then(|| Self::AiReadable(run.to_owned()));
+        }
+        if let Some(run) = path
+            .strip_prefix("wfa/")
+            .and_then(|p| p.strip_suffix("/dashboard"))
+        {
+            return valid_run_id(run).then(|| Self::WfaDashboard(run.to_owned()));
+        }
+        if let Some(run) = path
+            .strip_prefix("metrics/")
+            .and_then(|p| p.strip_suffix("/series"))
+        {
+            if !valid_run_id(run) {
+                return None;
+            }
+            return Some(Self::MetricsSeries(
+                run.to_owned(),
+                SeriesQuery::parse(&query_params(uri.query().unwrap_or(""))?)?,
+            ));
         }
         let run = path.strip_prefix("metrics/")?.strip_suffix("/overview")?;
         let params = query_params(uri.query().unwrap_or(""))?;
@@ -219,12 +298,7 @@ fn manifest(raw: &[u8], run: &str) -> Option<Package> {
         {
             return None;
         }
-        if record["artifact_type"] == "ai_readable_output_json"
-            || path.ends_with("/metrics_overview_payload.json")
-            || path.ends_with("/canonical_result_bundle.json")
-        {
-            records.push(record.clone());
-        }
+        records.push(record.clone());
     }
     if !references.into_iter().all(|path| paths.contains(path)) {
         return None;
@@ -420,6 +494,166 @@ mod tests {
             &commit("single_backtest", &[]),
         );
         assert!(cache.get(&root, RUN).is_none());
+    }
+
+    #[test]
+    fn wfa_dashboard_checks_committed_sources_and_invalidates_cached_reply() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let config = format!("run_snapshots/{RUN}/wfa_run.json");
+        let config_raw = write_json(
+            &root,
+            &config,
+            &json!({"optimizer": {"primary_objective": "sharpe"}}),
+        );
+        let parquet = format!("run_snapshots/{RUN}/selected.parquet");
+        fs::write(root.join(&parquet), b"closed source").unwrap();
+        let dashboard = format!("chart_payloads/{RUN}/wfa_dashboard_payload.json");
+        let raw = write_json(
+            &root,
+            &dashboard,
+            &json!({
+                "schema_version": "3.9",
+                "contract_id": "lo2cin4bt-app-wfa-dashboard-payload-v1",
+                "projection_revision": "saved_window_verdict.v4",
+                "run_id": RUN, "rows": [{}], "strategy_summary": {},
+                "artifact_source_refs": [root.join(&parquet)],
+            }),
+        );
+        let source = artifact(&parquet, "wfa_parquet", "wfa.v1", b"closed source");
+        let mut expected = decode(&raw).unwrap();
+        expected["strategy_summary"] = json!({"workflow_id": "walk_forward_analysis"});
+        let response = format!("chart_payloads/{RUN}/wfa_dashboard_response.json");
+        let response_raw = write_json(&root, &response, &expected);
+        let summary = format!("chart_payloads/{RUN}/wfa_dashboard_summary.json");
+        let projected = write_json(
+            &root,
+            &summary,
+            &json!({
+                "schema_version": "wfa_dashboard_summary.v2", "run_id": RUN,
+                "dashboard_hash": digest(&raw), "config_hash": digest(&config_raw),
+                "response_hash": digest(&response_raw), "source_refs": [root.join(&parquet)],
+                "source_hashes": {parquet.clone(): source["content_hash"]},
+            }),
+        );
+        let mut reader = Dashboards::default();
+        assert!(reader.get(&root, RUN).is_none());
+        write_json(
+            &root,
+            &format!("result_packages/{RUN}.json"),
+            &commit(
+                "walk_forward_analysis",
+                &[
+                    source,
+                    artifact(&dashboard, "wfa_dashboard_payload_json", "3.9", &raw),
+                    artifact(
+                        &response,
+                        "wfa_dashboard_response_json",
+                        "3.9",
+                        &response_raw,
+                    ),
+                    artifact(
+                        &summary,
+                        "wfa_dashboard_summary_json",
+                        "wfa_dashboard_summary.v2",
+                        &projected,
+                    ),
+                ],
+            ),
+        );
+        assert_eq!(decode(&reader.get(&root, RUN).unwrap()).unwrap(), expected);
+        fs::write(root.join(parquet), b"changed source").unwrap();
+        assert!(reader.get(&root, RUN).is_none());
+        for path in [
+            "/api/app/wfa/../dashboard",
+            "/api/app/wfa/a%2Fb/dashboard",
+            "/api/app/metrics/a%5Cb/series",
+        ] {
+            assert!(Route::parse(&path.parse().unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn metrics_series_requires_committed_shards_and_preserves_sampling_schema() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = app_root(&temp);
+        let canonical = format!("run_snapshots/{RUN}/canonical_result_bundle.json");
+        let canonical_raw = write_json(
+            &root,
+            &canonical,
+            &json!({
+                "schema_version": "canonical_result_bundle.v1",
+                "artifact_type": "perpetual_backtest_bundle",
+            }),
+        );
+        let curve = json!({"x": [0, 1, 2, 3, 4, 5], "y": [10, 11, 12, 13, 14, 15]});
+        let id = digest(&serde_json::to_vec(&curve).unwrap());
+        let shard = format!("chart_payloads/{RUN}/shared_series/{id}.json");
+        let shard_raw = write_json(
+            &root,
+            &shard,
+            &json!({
+                "schema_version": "chart_shared_series.v1", "contract_id": "lo2cin4bt.chart_shared_series.v1",
+                "run_id": RUN, "series_id": id, "kind": "chart_xy", "value": curve,
+            }),
+        );
+        let index = format!("chart_payloads/{RUN}/metrics_overview_payload.json");
+        let index_raw = write_json(
+            &root,
+            &index,
+            &json!({
+                "schema_version": "metrics_overview_index.v1", "contract_id": "lo2cin4bt.metrics_overview_index.v1",
+                "run_id": RUN, "payload": {"schema_version": "1.32", "annualization": {},
+                    "strategy_summary": {"time_context": {}}},
+                "series": [{"backtest_id": "candidate", "data_ref": {
+                    "schema_version": "chart_shared_series_ref.v1", "series_id": id, "kind": "chart_xy",
+                }}], "benchmark_series": null,
+            }),
+        );
+        let mut artifacts = vec![
+            artifact(
+                &canonical,
+                "canonical_result_bundle_json",
+                "canonical_result_bundle.v1",
+                &canonical_raw,
+            ),
+            artifact(
+                &index,
+                "metrics_overview_payload_json",
+                "metrics_overview_index.v1",
+                &index_raw,
+            ),
+        ];
+        let commit_path = format!("result_packages/{RUN}.json");
+        write_json(&root, &commit_path, &commit("single_backtest", &artifacts));
+        let query =
+            SeriesQuery::parse(&query_params("candidate_ids=candidate&point_limit=3").unwrap())
+                .unwrap();
+        let mut cache = Series::default();
+        assert!(cache.get(&root, RUN, query.clone()).is_none());
+        artifacts.push(artifact(
+            &shard,
+            "chart_shared_series_json",
+            "chart_shared_series.v1",
+            &shard_raw,
+        ));
+        write_json(&root, &commit_path, &commit("single_backtest", &artifacts));
+        let (status, response) = cache.get(&root, RUN, query.clone()).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            decode(&response).unwrap(),
+            json!({
+                "schema_version": "metrics_series_payload.v1",
+                "contract_id": "lo2cin4bt.metrics_series_payload.v1",
+                "run_id": RUN, "benchmark_series": null,
+                "series": [{"backtest_id": "candidate", "x": [0, 2, 5], "y": [10, 12, 15],
+                    "sampling": {"mode": "uniform_with_terminal_point", "original_points": 6, "returned_points": 3}}],
+                "data_delivery": {"schema_version": "metrics_response_budget.v1", "mode": "selected_series",
+                    "candidate_count": 1, "point_limit": 3, "full_series_included": false, "raw_data_available": true},
+            })
+        );
+        fs::remove_file(root.join(shard)).unwrap();
+        assert!(cache.get(&root, RUN, query).is_none());
     }
 
     #[test]

@@ -338,7 +338,7 @@ class MetricsContractPayloadService:
             overview_index = self.shared_series.compact_metrics_overview(run_id, payload)
         self.shared_series.write_json(output_path, overview_index)
         if publish and canonical.get("artifact_type") in {
-            "multi_asset_portfolio_matrix_bundle", "perpetual_backtest_bundle",
+            "multi_asset_portfolio_matrix_bundle", "perpetual_backtest_bundle", "cash_spot_bundle",
         }:
             # Only newly built indexes can enter the package here. A previously
             # saved projection still has to pass the worker's normal read path.

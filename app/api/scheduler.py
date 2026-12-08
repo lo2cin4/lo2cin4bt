@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.runtime.registry import AppRegistry
 from app.runtime.module_identity import VALIDATION_WORKFLOW_CANONICAL
@@ -60,11 +60,13 @@ class AppBatchScheduler:
         payloads: AppPayloadService,
         *,
         server_session_id: str,
+        publish_run_read_side: Callable[[str], None] | None = None,
     ):
         self.runtime = runtime
         self.registry = registry
         self.payloads = payloads
         self.server_session_id = str(server_session_id)
+        self._publish_run_read_side = publish_run_read_side
         # One process-wide execution lane prevents CPU contention and keeps
         # per-job progress deterministic across backtest, WFA, and statistics.
         self.capacity = 1
@@ -557,6 +559,8 @@ class AppBatchScheduler:
                     module=payload_module,
                     on_step=report_payload_step,
                 )
+                if self._publish_run_read_side is not None:
+                    self._publish_run_read_side(run_id)
             with self._lock:
                 live_job = self._locate_job(batch_id, job_id)
                 if live_job is not None:
