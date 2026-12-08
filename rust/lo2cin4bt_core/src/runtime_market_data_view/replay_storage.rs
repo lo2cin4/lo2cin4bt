@@ -2,8 +2,16 @@
 //! Readers retain disk-backed Arrow buffers; no rechunk/deep-read fallback is
 //! requested. The runtime bundle owns the scratch lease after preparation.
 use super::*;
+use arrow_buffer::Buffer;
+use arrow_ipc::{
+    convert::fb_to_schema,
+    reader::{read_footer_length, FileDecoder},
+    root_as_footer,
+    writer::FileWriter,
+};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 
 pub(super) const RETAINED_SOURCE_BYTE_BUDGET: usize = 64 * 1024 * 1024;
 
@@ -30,7 +38,7 @@ impl ReplaySpillStorage {
         })
     }
 
-    pub(super) fn write(&self, sequence: usize, frame: &mut DataFrame) -> Result<PathBuf, String> {
+    pub(super) fn write(&self, sequence: usize, frame: &ArrowTable) -> Result<PathBuf, String> {
         if sequence >= 4096 {
             return Err("runtime_source_resource_error: IPC block metadata budget exceeded".into());
         }
@@ -40,17 +48,24 @@ impl ReplaySpillStorage {
             .create_new(true)
             .open(&path)
             .map_err(|error| format!("runtime source spill open failed: {error}"))?;
-        IpcWriter::new(&mut file)
-            .with_compression(None)
-            .with_parallel(false)
-            .finish(frame)
-            .map_err(|error| format!("runtime source spill write failed: {error}"))?;
+        {
+            let mut writer = FileWriter::try_new(&mut file, frame.schema())
+                .map_err(|error| format!("runtime source spill write failed: {error}"))?;
+            for batch in frame.batches() {
+                writer
+                    .write(&batch?)
+                    .map_err(|error| format!("runtime source spill write failed: {error}"))?;
+            }
+            writer
+                .finish()
+                .map_err(|error| format!("runtime source spill write failed: {error}"))?;
+        }
         file.sync_all()
             .map_err(|error| format!("runtime source spill sync failed: {error}"))?;
         Ok(path)
     }
 
-    pub(super) fn write_next(&self, frame: &mut DataFrame) -> Result<PathBuf, String> {
+    pub(super) fn write_next(&self, frame: &ArrowTable) -> Result<PathBuf, String> {
         let sequence = self
             .next_sequence
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -60,52 +75,78 @@ impl ReplaySpillStorage {
 
 pub(super) struct PreparedFrameSink<'a> {
     storage: Option<&'a ReplaySpillStorage>,
-    result: Option<DataFrame>,
-    blocks: usize,
+    frames: Vec<ArrowTable>,
 }
 impl<'a> PreparedFrameSink<'a> {
     pub(super) fn new(storage: Option<&'a ReplaySpillStorage>) -> Self {
         Self {
             storage,
-            result: None,
-            blocks: 0,
+            frames: Vec::new(),
         }
     }
-    pub(super) fn push(&mut self, mut frame: DataFrame) -> Result<(), String> {
-        if self.blocks >= 4096 || frame.width() > 256 {
+    pub(super) fn push(&mut self, mut frame: ArrowTable) -> Result<(), String> {
+        if self.frames.len() >= 4096 || frame.width() > 256 {
             return Err(
                 "runtime_source_resource_error: prepared frame metadata budget exceeded".into(),
             );
         }
-        self.blocks += 1;
         if let Some(storage) = self.storage {
-            let path = storage.write_next(&mut frame)?;
+            let path = storage.write_next(&frame)?;
             drop(frame);
             frame = read_mapped_source_block(&path)?;
         }
-        if let Some(result) = &mut self.result {
-            result
-                .vstack_mut_owned(frame)
-                .map_err(|error| error.to_string())?;
-        } else {
-            self.result = Some(frame);
-        }
+        self.frames.push(frame);
         Ok(())
     }
-    pub(super) fn finish(self) -> Result<DataFrame, String> {
-        self.result
-            .ok_or_else(|| "runtime_source_resource_error: empty prepared frame".into())
+    pub(super) fn finish(self) -> Result<ArrowTable, String> {
+        ArrowTable::stack(self.frames)
     }
 }
 
-pub(super) fn read_mapped_source_block(path: &Path) -> Result<DataFrame, String> {
+pub(super) fn read_mapped_source_block(path: &Path) -> Result<ArrowTable, String> {
     let file =
         File::open(path).map_err(|error| format!("runtime source spill read failed: {error}"))?;
-    IpcReader::new(file)
-        .memory_mapped(Some(path.to_path_buf()))
-        .set_rechunk(false)
-        .finish()
-        .map_err(|error| format!("runtime source mapped read failed: {error}"))
+    // The private spill file is written once and remains immutable while mapped.
+    let mapping =
+        Arc::new(unsafe { memmap2::Mmap::map(&file) }.map_err(|error| error.to_string())?);
+    let address = NonNull::new(mapping.as_ptr().cast_mut()).ok_or("empty spill mapping")?;
+    // The Arrow buffers keep the mapping alive independently of the file handle.
+    let buffer = unsafe { Buffer::from_custom_allocation(address, mapping.len(), mapping) };
+    let trailer = buffer.len().checked_sub(10).ok_or("missing IPC footer")?;
+    let footer_len = read_footer_length(buffer[trailer..].try_into().unwrap())
+        .map_err(|error| error.to_string())?;
+    let start = trailer
+        .checked_sub(footer_len)
+        .ok_or("invalid IPC footer size")?;
+    let footer = root_as_footer(&buffer[start..trailer]).map_err(|error| error.to_string())?;
+    let schema = Arc::new(fb_to_schema(footer.schema().ok_or("missing IPC schema")?));
+    let mut decoder = FileDecoder::new(schema.clone(), footer.version());
+    let block_buffer = |block: arrow_ipc::Block| -> Result<Buffer, String> {
+        let offset = usize::try_from(block.offset()).map_err(|error| error.to_string())?;
+        let metadata =
+            usize::try_from(block.metaDataLength()).map_err(|error| error.to_string())?;
+        let body = usize::try_from(block.bodyLength()).map_err(|error| error.to_string())?;
+        let length = metadata.checked_add(body).ok_or("invalid IPC block size")?;
+        if offset.checked_add(length).is_none_or(|end| end > start) {
+            return Err("invalid IPC block range".into());
+        }
+        Ok(buffer.slice_with_length(offset, length))
+    };
+    for block in footer.dictionaries().iter().flatten() {
+        decoder
+            .read_dictionary(block, &block_buffer(*block)?)
+            .map_err(|error| error.to_string())?;
+    }
+    let mut batches = Vec::new();
+    for block in footer.recordBatches().iter().flatten() {
+        if let Some(batch) = decoder
+            .read_record_batch(block, &block_buffer(*block)?)
+            .map_err(|error| error.to_string())?
+        {
+            batches.push(batch);
+        }
+    }
+    ArrowTable::from_batches(schema, batches)
 }
 
 // Only library tests can force tiny budgets to exercise spill on faithful
@@ -128,16 +169,15 @@ mod tests {
         let mut sink = PreparedFrameSink::new(Some(&storage));
         let bits = 0x7ff8_0000_0000_0017;
         sink.push(
-            DataFrame::new(
+            ArrowTable::new(
                 3,
                 vec![
-                    Series::new(
-                        "value".into(),
+                    ArrowColumn::from_values(
+                        "value",
                         [Some(-0.0), Some(f64::from_bits(bits)), None],
-                    )
-                    .into(),
-                    Series::new("clock".into(), [-1_i64, 1, i64::MAX]).into(),
-                    Series::new("id".into(), [Some("來源"), None, Some("z")]).into(),
+                    ),
+                    ArrowColumn::from_values("clock", [-1_i64, 1, i64::MAX]),
+                    ArrowColumn::from_values("id", [Some("來源"), None, Some("z")]),
                 ],
             )
             .unwrap(),
@@ -157,7 +197,7 @@ mod tests {
             Some("來源")
         );
         assert!(storage
-            .write(4096, &mut output.clone())
+            .write(4096, &output)
             .unwrap_err()
             .contains("resource_error"));
         drop(output);

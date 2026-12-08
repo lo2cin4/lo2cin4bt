@@ -1,5 +1,7 @@
 //! Exact event-to-session lookup without duplicating sealed Arrow string columns.
-use polars::prelude::StringChunked;
+use crate::arrow_table::StringColumn;
+#[cfg(test)]
+use crate::arrow_table::{ArrowColumn};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeMap};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -7,8 +9,8 @@ use std::{collections::BTreeMap, sync::Arc};
 enum Storage {
     Owned(Arc<BTreeMap<String, String>>),
     Columns {
-        times: StringChunked,
-        labels: StringChunked,
+        times: StringColumn,
+        labels: StringColumn,
         // Ordered sources need no per-row index; unordered sources preserve exact lookup.
         order: Option<Arc<Vec<usize>>>,
     },
@@ -22,7 +24,17 @@ impl Default for SessionLabelMap {
 }
 
 impl SessionLabelMap {
-    pub fn from_columns(times: &StringChunked, labels: &StringChunked) -> Result<Self, String> {
+    pub fn from_columns<'a, 'b>(
+        times: impl IntoIterator<Item = Option<&'a str>>,
+        labels: impl IntoIterator<Item = Option<&'b str>>,
+    ) -> Result<Self, String> {
+        use crate::arrow_table::ArrowColumn;
+        let times = ArrowColumn::from_values("event_timestamp", times);
+        let labels = ArrowColumn::from_values("session_label", labels);
+        Self::from_runtime_columns(times.str()?, labels.str()?)
+    }
+
+    pub(crate) fn from_runtime_columns(times: &StringColumn, labels: &StringColumn) -> Result<Self, String> {
         if times.len() != labels.len() {
             return Err("event timestamps and session labels have different lengths".into());
         }
@@ -138,15 +150,14 @@ impl<'de> Deserialize<'de> for SessionLabelMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use polars::prelude::{NamedFrom, Series};
 
     #[test]
     fn unordered_chunked_columns_preserve_lookup_json_and_clone_after_source_drop() {
-        let mut times = Series::new("time".into(), ["b", "a"]);
-        let mut labels = Series::new("session".into(), ["day2", "day1"]);
-        times.append(&Series::new("time".into(), ["c"])).unwrap();
-        labels.append(&Series::new("session".into(), ["day3"])).unwrap();
-        let map = SessionLabelMap::from_columns(times.str().unwrap(), labels.str().unwrap()).unwrap();
+        let mut times = ArrowColumn::from_values("time", ["b", "a"]);
+        let mut labels = ArrowColumn::from_values("session", ["day2", "day1"]);
+        times.append(&ArrowColumn::from_values("time", ["c"])).unwrap();
+        labels.append(&ArrowColumn::from_values("session", ["day3"])).unwrap();
+        let map = SessionLabelMap::from_runtime_columns(times.str().unwrap(), labels.str().unwrap()).unwrap();
         let clone = map.clone();
         drop(times); drop(labels); drop(map);
         assert_eq!(clone.get("a"), Some("day1"));
@@ -164,16 +175,16 @@ mod tests {
 
     #[test]
     fn duplicates_missing_values_and_empty_columns_match_map_contract() {
-        let labels = Series::new("session".into(), ["x", "y", "z"]);
+        let labels = ArrowColumn::from_values("session", ["x", "y", "z"]);
         for keys in [["a", "a", "b"], ["a", "b", "a"]] {
-            let times = Series::new("time".into(), keys);
-            assert!(SessionLabelMap::from_columns(times.str().unwrap(), labels.str().unwrap())
+            let times = ArrowColumn::from_values("time", keys);
+            assert!(SessionLabelMap::from_runtime_columns(times.str().unwrap(), labels.str().unwrap())
                 .unwrap_err().contains("duplicate event timestamp"));
         }
-        let nulls = Series::new("time".into(), [Some("a"), None, Some("b")]);
-        assert!(SessionLabelMap::from_columns(nulls.str().unwrap(), labels.str().unwrap()).is_err());
-        let empty = Series::new("empty".into(), Vec::<String>::new());
-        let map = SessionLabelMap::from_columns(empty.str().unwrap(), empty.str().unwrap()).unwrap();
+        let nulls = ArrowColumn::from_values("time", [Some("a"), None, Some("b")]);
+        assert!(SessionLabelMap::from_runtime_columns(nulls.str().unwrap(), labels.str().unwrap()).is_err());
+        let empty = ArrowColumn::from_values("empty", Vec::<String>::new());
+        let map = SessionLabelMap::from_runtime_columns(empty.str().unwrap(), empty.str().unwrap()).unwrap();
         assert!(map.is_empty()); assert_eq!(map.get("a"), None);
         assert_eq!(serde_json::to_string(&map).unwrap(), "{}");
     }

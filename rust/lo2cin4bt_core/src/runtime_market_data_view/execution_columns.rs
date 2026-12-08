@@ -27,29 +27,15 @@ impl<'a, T: Copy> NumericChunks<'a, T> {
     }
 }
 
-pub(super) struct StringChunks {
-    chunks: Vec<StringChunked>,
-    starts: Vec<usize>,
-}
+pub(super) struct StringChunks(StringColumn);
 
 impl StringChunks {
-    pub fn new(values: &StringChunked) -> Self {
-        let mut result = Self { chunks: Vec::new(), starts: Vec::new() };
-        let mut offset = 0;
-        for chunk in values.chunks() {
-            if !chunk.is_empty() {
-                result.starts.push(offset);
-                // Slice shares the original immutable Arrow buffer.
-                result.chunks.push(values.slice(offset as i64, chunk.len()));
-            }
-            offset += chunk.len();
-        }
-        result
+    pub fn new(values: &StringColumn) -> Self {
+        Self(values.clone())
     }
 
     pub fn at(&self, index: usize) -> &str {
-        let chunk = self.starts.partition_point(|start| *start <= index) - 1;
-        self.chunks[chunk].get(index - self.starts[chunk]).expect("validated nonnull source")
+        self.0.get(index).expect("validated nonnull source")
     }
 }
 
@@ -68,7 +54,7 @@ impl<'a> ExecutionRowKey<'a> {
     }
 }
 
-pub(super) fn execution_float_column(source: &DataFrame, name: &str) -> Result<Column, String> {
+pub(super) fn execution_float_column(source: &ArrowTable, name: &str) -> Result<ArrowColumn, String> {
     let column = source.column(name).map_err(|error| error.to_string())?
         .cast(&DataType::Float64).map_err(|error| error.to_string())?;
     if column.f64().map_err(|error| error.to_string())?.iter()

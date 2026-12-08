@@ -55,7 +55,7 @@ pub(super) fn timeline_accounting_config(
 
 pub(super) fn bundle_time_strings(
     bundle: &RuntimeMarketDataBundle,
-    frame: &DataFrame,
+    frame: &ArrowTable,
 ) -> Result<Vec<String>, EngineRuntimeError> {
     time_strings(
         frame,
@@ -66,7 +66,7 @@ pub(super) fn bundle_time_strings(
 
 #[cfg(test)]
 pub(super) fn validate_available_timeline(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     event_times: &[String],
     available_time_column: &str,
 ) -> Result<(), EngineRuntimeError> {
@@ -75,7 +75,7 @@ pub(super) fn validate_available_timeline(
 }
 
 pub(super) fn validate_available_clock_rows<'a>(
-    frame: &DataFrame, event_count: usize,
+    frame: &ArrowTable, event_count: usize,
     event_times: impl Iterator<Item = &'a str>, available_time_column: &str,
 ) -> Result<(), EngineRuntimeError> {
     let available_times = validated_time_values(
@@ -114,7 +114,7 @@ pub(super) fn validate_available_clock_rows<'a>(
 pub(super) fn attach_accounting_session_labels(
     config: &mut AccountingConfig,
     bundle: &RuntimeMarketDataBundle,
-    frame: &DataFrame,
+    frame: &ArrowTable,
 ) -> Result<(), EngineRuntimeError> {
     config.session_label_by_event_time = bundle_session_label_map(bundle, frame)?;
     Ok(())
@@ -123,7 +123,7 @@ pub(super) fn attach_accounting_session_labels(
 pub(super) fn attach_timeline_session_labels(
     config: &mut TimelineAccountingConfig,
     bundle: &RuntimeMarketDataBundle,
-    frame: &DataFrame,
+    frame: &ArrowTable,
 ) -> Result<(), EngineRuntimeError> {
     config.session_label_by_event_time = bundle_session_label_map(bundle, frame)?;
     Ok(())
@@ -131,7 +131,7 @@ pub(super) fn attach_timeline_session_labels(
 
 pub(super) fn bundle_session_label_map(
     bundle: &RuntimeMarketDataBundle,
-    frame: &DataFrame,
+    frame: &ArrowTable,
 ) -> Result<crate::session_labels::SessionLabelMap, EngineRuntimeError> {
     let event_times = validated_time_values(
         frame,
@@ -166,15 +166,15 @@ pub(super) fn bundle_session_label_map(
 }
 
 fn session_map_from_columns(
-    event_times: &StringChunked,
-    session_labels: &StringChunked,
+    event_times: &StringColumn,
+    session_labels: &StringColumn,
 ) -> Result<crate::session_labels::SessionLabelMap, EngineRuntimeError> {
     if event_times.len() != session_labels.len() {
         return Err(EngineRuntimeError::MarketData(
             "event timestamps and session labels have different lengths".to_string(),
         ));
     }
-    crate::session_labels::SessionLabelMap::from_columns(event_times, session_labels)
+    crate::session_labels::SessionLabelMap::from_runtime_columns(event_times, session_labels)
         .map_err(EngineRuntimeError::MarketData)
 }
 
@@ -184,7 +184,7 @@ thread_local! {
 }
 
 pub(super) fn time_strings(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     time_column: &str,
     index_kind: MarketDataIndexKind,
 ) -> Result<Vec<String>, EngineRuntimeError> {
@@ -197,14 +197,14 @@ pub(super) fn time_strings(
 
 /// Validate the whole column in row order without duplicating its string buffers.
 pub(super) fn validated_time_values<'a>(
-    frame: &'a DataFrame,
+    frame: &'a ArrowTable,
     time_column: &str,
     index_kind: MarketDataIndexKind,
-) -> Result<&'a StringChunked, EngineRuntimeError> {
+) -> Result<&'a StringColumn, EngineRuntimeError> {
     let source = frame
         .column(time_column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    if source.dtype() != &DataType::String {
+    if source.str().is_err() {
         return Err(EngineRuntimeError::MarketData(format!(
             "row-key column {time_column} must use the v2 String transport"
         )));
@@ -245,7 +245,7 @@ pub(super) fn valid_runtime_session_label(value: &str) -> bool {
 
 #[cfg(test)]
 pub(super) fn session_label_strings(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     session_label_column: &str,
 ) -> Result<Vec<String>, EngineRuntimeError> {
     Ok(validated_session_label_values(frame, session_label_column)?
@@ -253,13 +253,13 @@ pub(super) fn session_label_strings(
 }
 
 fn validated_session_label_values<'a>(
-    frame: &'a DataFrame,
+    frame: &'a ArrowTable,
     session_label_column: &str,
-) -> Result<&'a StringChunked, EngineRuntimeError> {
+) -> Result<&'a StringColumn, EngineRuntimeError> {
     let column = frame
         .column(session_label_column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    if column.dtype() != &DataType::String {
+    if column.str().is_err() {
         return Err(EngineRuntimeError::MarketData(format!(
             "session label column {session_label_column} must use the v2 String transport"
         )));
@@ -278,10 +278,10 @@ fn validated_session_label_values<'a>(
 mod session_column_tests {
     use super::*;
 
-    fn frame(times: &[&str], labels: &[Option<&str>]) -> DataFrame {
-        DataFrame::new(times.len(), vec![
-            Series::new("Time".into(), times).into(),
-            Series::new("Session".into(), labels).into(),
+    fn frame(times: &[&str], labels: &[Option<&str>]) -> ArrowTable {
+        ArrowTable::new(times.len(), vec![
+            ArrowColumn::from_values("Time", times),
+            ArrowColumn::from_values("Session", labels),
         ]).unwrap()
     }
 
@@ -334,7 +334,7 @@ mod session_column_tests {
 }
 
 pub(super) fn close_prices(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     symbols: &[String],
 ) -> Result<Vec<Vec<f64>>, EngineRuntimeError> {
     symbols
@@ -352,8 +352,8 @@ pub(super) fn close_prices(
 }
 
 pub(super) fn validated_price_column(
-    frame: &DataFrame, symbol: &str,
-) -> Result<Column, EngineRuntimeError> {
+    frame: &ArrowTable, symbol: &str,
+) -> Result<ArrowColumn, EngineRuntimeError> {
     let casted = frame.column(symbol)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
         .cast(&DataType::Float64)

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::arrow_table::{df, write_parquet as write_arrow_parquet};
 use crate::bar_aggregation::parse_canonical_date;
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::{excess_return, period_return_series, simple_return};
@@ -1587,8 +1589,7 @@ mod tests {
     use super::*;
 
     fn columnar_fixture(bars_per_day: usize) -> (tempfile::TempDir, BacktestDetailProjectionInput, ColumnarDetailInput) {
-        use polars::prelude::*;
-        use std::fs::File;
+                use std::fs::File;
         let root = tempfile::tempdir().unwrap();
         let mut raw = intraday_input(bars_per_day);
         raw.risk_gate_summary = BTreeMap::from([
@@ -1606,7 +1607,7 @@ mod tests {
             "Session_label" => raw.asset_session_labels.clone(), "Time" => raw.asset_session_labels.clone(),
             "Equity_value" => vec![90.0; 30], "Contribution_BTC" => vec![0.001; 30], "Weight_BTC" => vec![1.0; 30]).unwrap();
         let mut tables = BTreeMap::new();
-        for (name, mut frame, candidate_rows) in [
+        for (name, frame, candidate_rows) in [
             ("execution_equity_curve", execution, raw.time.len()), ("equity_curve", daily, 30),
             ("holdings", df!("Backtest_id" => Vec::<String>::new()).unwrap(), 0),
             ("rebalance_audit", df!("Backtest_id" => Vec::<String>::new()).unwrap(), 0),
@@ -1614,7 +1615,7 @@ mod tests {
             ("risk_gate_events", df!("Backtest_id" => Vec::<String>::new()).unwrap(), 0),
         ] {
             let path = root.path().join(format!("{name}.parquet"));
-            ParquetWriter::new(File::create(&path).unwrap()).finish(&mut frame).unwrap();
+            write_arrow_parquet(File::create(&path).unwrap(), &frame).unwrap();
             tables.insert(name.to_string(), vec![DetailTableRef {
                 path: path.to_string_lossy().into(), content_hash: detail_file_hash(&path).unwrap(),
                 byte_count: std::fs::metadata(&path).unwrap().len(), total_row_count: frame.height(), row_count: candidate_rows,
@@ -1661,12 +1662,11 @@ mod tests {
 
     #[test]
     fn columnar_detail_empty_execution_role_keeps_actual_zero_count_and_daily_curve() {
-        use polars::prelude::*;
-        let (_root, _raw, mut input) = columnar_fixture(1);
+                let (_root, _raw, mut input) = columnar_fixture(1);
         let reference = &mut input.columnar_source.tables.get_mut("execution_equity_curve").unwrap()[0];
         let path = std::path::Path::new(&reference.path);
-        let mut empty = df!("Backtest_id" => Vec::<String>::new()).unwrap();
-        ParquetWriter::new(std::fs::File::create(path).unwrap()).finish(&mut empty).unwrap();
+        let empty = df!("Backtest_id" => Vec::<String>::new()).unwrap();
+        write_arrow_parquet(std::fs::File::create(path).unwrap(), &empty).unwrap();
         reference.content_hash = detail_file_hash(path).unwrap();
         reference.byte_count = std::fs::metadata(path).unwrap().len();
         reference.total_row_count = 0; reference.row_count = 0;

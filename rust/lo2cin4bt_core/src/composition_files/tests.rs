@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::arrow_table::{read_parquet as read_arrow_parquet, write_parquet as write_arrow_parquet};
 use super::*;
 use crate::composition::*;
 use crate::timeline::*;
@@ -192,20 +194,18 @@ fn complete_saved_sources_roundtrip_and_same_hand_calculated_curve() {
     let parent = Path::new(result["manifest_path"].as_str().unwrap())
         .parent()
         .unwrap();
-    use polars::prelude::*;
-    let df = ParquetReader::new(File::open(parent.join("composition_equity.parquet")).unwrap())
-        .finish()
+        let df = read_arrow_parquet(File::open(parent.join("composition_equity.parquet")).unwrap())
         .unwrap();
     assert_eq!(
         df.column("time_ms").unwrap().dtype(),
-        &polars::prelude::DataType::Int64
+        &arrow_schema::DataType::Int64
     );
     assert_eq!(
         df.column("equity")
             .unwrap()
             .f64()
             .unwrap()
-            .into_no_null_iter()
+            .iter().flatten()
             .collect::<Vec<_>>(),
         vec![100., 100., 110., 110.]
     );
@@ -267,18 +267,14 @@ fn missing_market_bar_is_not_filled_as_a_zero_return_or_market_closure() {
     let path = temp
         .path()
         .join(&source.tables["execution_rows"].relative_path);
-    use polars::prelude::*;
-    let df = ParquetReader::new(File::open(&path).unwrap())
-        .finish()
+        let df = read_arrow_parquet(File::open(&path).unwrap())
         .unwrap();
-    let mut df = df
-        .filter(&BooleanChunked::from_slice(
-            "mask".into(),
-            &[true, false, true, true],
+    let df = df
+        .filter(&arrow_array::BooleanArray::from(
+            vec![true, false, true, true],
         ))
         .unwrap();
-    ParquetWriter::new(File::create(&path).unwrap())
-        .finish(&mut df)
+    write_arrow_parquet(File::create(&path).unwrap(), &df)
         .unwrap();
     source
         .tables

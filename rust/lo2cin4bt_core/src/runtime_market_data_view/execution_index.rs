@@ -145,9 +145,9 @@ impl DiskExecutionIndex {
 }
 
 pub(super) fn disk_execution_order(
-    source_symbols: &StringChunked,
-    labels: &StringChunked,
-    events: &Int64Chunked,
+    source_symbols: &StringColumn,
+    labels: &StringColumn,
+    events: &IntColumn,
     symbols: &[String],
     session_keys: bool,
     control: Option<RuntimeReplayControl<'_>>,

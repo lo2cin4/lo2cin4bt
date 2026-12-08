@@ -58,7 +58,7 @@ pub(super) fn execute_daily_rank_request_batch(
 }
 
 pub(super) fn official_session_labels(
-    bundle: &RuntimeMarketDataBundle, frame: &DataFrame, times: &[String],
+    bundle: &RuntimeMarketDataBundle, frame: &ArrowTable, times: &[String],
 ) -> Result<Vec<String>, EngineRuntimeError> {
     let labels = bundle_session_label_map(bundle, frame)?;
     times.iter().map(|time| labels.get(time).map(str::to_owned)
@@ -194,7 +194,7 @@ pub(super) fn execute_daily_rank(
     serde_json::to_value(summary).map_err(|error| EngineRuntimeError::Accounting(error.to_string()))
 }
 
-fn rank_history_prices(request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle, frame: &DataFrame) -> Result<Vec<Vec<f64>>, EngineRuntimeError> {
+fn rank_history_prices(request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle, frame: &ArrowTable) -> Result<Vec<Vec<f64>>, EngineRuntimeError> {
     let sparse = request.simulation.cash_quantity_capability.as_ref().is_some_and(|capability| capability["schema_version"] == "cash_quantity_execution.v5")
         && bundle.execution_stream.bar_spec.unit == ContractBarUnitV1::Day;
     if !sparse { return close_prices(frame, &bundle.symbols); }
@@ -673,7 +673,7 @@ pub(super) fn collect_condition_field_names(value: &Value, names: &mut BTreeSet<
 
 pub(super) fn feature_market_fields(
     bundle: &RuntimeMarketDataBundle,
-    close_frame: &DataFrame,
+    close_frame: &ArrowTable,
     required_names: BTreeSet<String>,
 ) -> Result<BTreeMap<String, Vec<f64>>, EngineRuntimeError> {
     let mut fields = BTreeMap::new();

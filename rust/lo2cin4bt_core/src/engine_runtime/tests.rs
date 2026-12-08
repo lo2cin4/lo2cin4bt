@@ -10,12 +10,12 @@ const REQUEST_FIXTURE: &str = include_str!(
 const BUNDLE_FIXTURE: &str =
     include_str!("../../tests/fixtures/market-data-bundle-v2-test-only.json");
 
-fn reference_value_frame(value: Option<f64>, eligible: Option<bool>) -> DataFrame {
-    DataFrame::new(
+fn reference_value_frame(value: Option<f64>, eligible: Option<bool>) -> ArrowTable {
+    ArrowTable::new(
         1,
         vec![
-            Series::new("feature".into(), vec![value]).into(),
-            Series::new("feature__eligible".into(), vec![eligible]).into(),
+            ArrowColumn::from_values("feature", vec![value]),
+            ArrowColumn::from_values("feature__eligible", vec![eligible]),
         ],
     )
     .expect("reference value fixture")
@@ -131,8 +131,8 @@ fn calendar_session_offset_signal_marks_t_minus_eight_sessions() {
     ];
 
     let signal = calendar_session_offset_signal(&entry, &request, &dates).unwrap();
-    let mut column = Series::new("Time".into(), &dates[..5]);
-    column.append(&Series::new("Time".into(), &dates[5..])).unwrap();
+    let mut column = ArrowColumn::from_values("Time", &dates[..5]);
+    column.append(&ArrowColumn::from_values("Time", &dates[5..])).unwrap();
     assert_eq!(calendar_session_offset_signal(&entry, &request, column.str().unwrap()).unwrap(), signal,
         "chunked borrowed calendar dates must preserve the owned date semantics");
     for offset in [-99, 0, 1] {
@@ -388,7 +388,7 @@ fn minute_timestamp(day: &str, minute_offset: usize) -> String {
     )
 }
 
-fn xnys_normal_and_half_day_minute_frames() -> BTreeMap<String, DataFrame> {
+fn xnys_normal_and_half_day_minute_frames() -> BTreeMap<String, ArrowTable> {
     let mut row_keys = Vec::new();
     let mut open_times = Vec::new();
     let mut session_labels = Vec::new();
@@ -450,7 +450,7 @@ fn xnys_normal_and_half_day_minute_frames() -> BTreeMap<String, DataFrame> {
     ])
 }
 
-fn daily_frames() -> BTreeMap<String, DataFrame> {
+fn daily_frames() -> BTreeMap<String, ArrowTable> {
     BTreeMap::from([
         (
             "open".to_string(),
@@ -487,7 +487,7 @@ fn daily_frames() -> BTreeMap<String, DataFrame> {
     ])
 }
 
-fn two_session_daily_frames() -> BTreeMap<String, DataFrame> {
+fn two_session_daily_frames() -> BTreeMap<String, ArrowTable> {
     BTreeMap::from([
         (
             "open".to_string(),
@@ -533,7 +533,7 @@ fn two_session_daily_frames() -> BTreeMap<String, DataFrame> {
     ])
 }
 
-fn three_session_daily_frames() -> BTreeMap<String, DataFrame> {
+fn three_session_daily_frames() -> BTreeMap<String, ArrowTable> {
     BTreeMap::from([
         (
             "open".to_string(),
@@ -570,7 +570,7 @@ fn three_session_daily_frames() -> BTreeMap<String, DataFrame> {
     ])
 }
 
-fn jan_seed_daily_frames() -> BTreeMap<String, DataFrame> {
+fn jan_seed_daily_frames() -> BTreeMap<String, ArrowTable> {
     let dates = [
         "2010-01-01",
         "2010-01-02",
@@ -1068,10 +1068,9 @@ fn jan_seed_bundle() -> (MarketDataBundleV2, std::path::PathBuf) {
         std::process::id()
     ));
     std::fs::create_dir_all(&temp).unwrap();
-    for (name, mut frame) in jan_seed_daily_frames() {
+    for (name, frame) in jan_seed_daily_frames() {
         let path = temp.join(format!("{name}.parquet"));
-        ParquetWriter::new(File::create(&path).unwrap())
-            .finish(&mut frame)
+        write_arrow_parquet(File::create(&path).unwrap(), &frame)
             .unwrap();
         bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
     }
@@ -1214,16 +1213,14 @@ fn f2a_a05_cold_seed_isolated_from_prehistory_order_and_future_mutation() {
     mutated_close
         .replace(
             "QQQ",
-            Series::new(
-                "QQQ".into(),
-                &[8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 16.0, 17.0],
-            )
-            .into(),
+            ArrowColumn::from_values(
+                "QQQ",
+                [8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 16.0, 17.0],
+            ),
         )
         .unwrap();
     let mutated_path = mutated_temp.join("close_future_mutated.parquet");
-    ParquetWriter::new(File::create(&mutated_path).unwrap())
-        .finish(&mut mutated_close)
+    write_arrow_parquet(File::create(&mutated_path).unwrap(), &mutated_close)
         .unwrap();
     let mut mutated_bundle = mutated_bundle;
     mutated_bundle.tables.get_mut("close").unwrap().path =
@@ -1675,7 +1672,7 @@ fn f2b1_b4_calendar_fixed_action_remains_independent() {
     let _ = std::fs::remove_dir_all(temp);
 }
 
-fn xnys_calendar_week_daily_frames() -> BTreeMap<String, DataFrame> {
+fn xnys_calendar_week_daily_frames() -> BTreeMap<String, ArrowTable> {
     let dates = [
         "2024-03-08",
         "2024-03-11",
@@ -1743,7 +1740,7 @@ fn xnys_calendar_week_daily_frames() -> BTreeMap<String, DataFrame> {
     ])
 }
 
-fn xnys_calendar_month_daily_frames() -> BTreeMap<String, DataFrame> {
+fn xnys_calendar_month_daily_frames() -> BTreeMap<String, ArrowTable> {
     let dates = ["2024-01-31", "2024-02-01", "2024-02-02", "2024-03-01"];
     let opens = [
         "2024-01-31T14:30:00Z",
@@ -1795,9 +1792,9 @@ fn xnys_calendar_month_daily_frames() -> BTreeMap<String, DataFrame> {
 
 #[test]
 fn source_numeric_preflight_shares_chunks_and_rejects_late_invalid_values() {
-    let mut prices = Series::new("QQQ".into(), [100.0, 101.0]);
-    prices.append(&Series::new("QQQ".into(), [102.0, 103.0])).unwrap();
-    let frame = DataFrame::new(4, vec![prices.into()]).unwrap();
+    let mut prices = ArrowColumn::from_values("QQQ", [100.0, 101.0]);
+    prices.append(&ArrowColumn::from_values("QQQ", [102.0, 103.0])).unwrap();
+    let frame = ArrowTable::new(4, vec![prices]).unwrap();
     let original = frame.column("QQQ").unwrap().f64().unwrap();
     assert!(original.chunks().len() > 1);
     for validated in [validated_price_column(&frame, "QQQ").unwrap(),
@@ -1810,9 +1807,9 @@ fn source_numeric_preflight_shares_chunks_and_rejects_late_invalid_values() {
         assert_eq!(values.iter().flatten().collect::<Vec<_>>(), vec![100.0, 101.0, 102.0, 103.0]);
     }
     for bad in [None, Some(f64::NAN), Some(f64::INFINITY), Some(0.0), Some(-1.0)] {
-        let mut prices = Series::new("QQQ".into(), [Some(100.0), Some(101.0)]);
-        prices.append(&Series::new("QQQ".into(), [Some(102.0), bad])).unwrap();
-        let frame = DataFrame::new(4, vec![prices.into()]).unwrap();
+        let mut prices = ArrowColumn::from_values("QQQ", [Some(100.0), Some(101.0)]);
+        prices.append(&ArrowColumn::from_values("QQQ", [Some(102.0), bad])).unwrap();
+        let frame = ArrowTable::new(4, vec![prices]).unwrap();
         let error = validated_price_column(&frame, "QQQ").unwrap_err().to_string();
         assert!(error.contains("close table contains invalid price for QQQ"));
         assert_eq!(close_prices(&frame, &["QQQ".into()]).unwrap_err().to_string(), error);
@@ -1827,18 +1824,18 @@ fn source_numeric_preflight_shares_chunks_and_rejects_late_invalid_values() {
 
 #[test]
 fn source_preparation_borrows_time_columns_without_materializing_bars() {
-    let opens = Series::new("open".into(), ["2024-07-05T13:30:00Z", "2024-07-05T13:31:00Z"]);
-    let closes = Series::new("close".into(), ["2024-07-05T13:31:00Z", "2024-07-05T13:32:00Z"]);
-    let sessions = Series::new("session".into(), ["2024-07-05"; 2]);
+    let opens = ArrowColumn::from_values("open", ["2024-07-05T13:30:00Z", "2024-07-05T13:31:00Z"]);
+    let closes = ArrowColumn::from_values("close", ["2024-07-05T13:31:00Z", "2024-07-05T13:32:00Z"]);
+    let sessions = ArrowColumn::from_values("session", ["2024-07-05"; 2]);
     let sequence = vec![3, 7];
     let columns = ColumnarSourceBars { stream_id: "execution_minute", sequence: &sequence,
         open_timestamps: opens.str().unwrap(), close_timestamps: closes.str().unwrap(),
         available_timestamps: closes.str().unwrap(), session_labels: sessions.str().unwrap(),
-        open: Series::new("open".into(), [100.0, 101.0]).into(),
-        high: Series::new("high".into(), [102.0, 103.0]).into(),
-        low: Series::new("low".into(), [99.0, 100.0]).into(),
-        close: Series::new("close".into(), [101.0, 102.0]).into(),
-        volume: Series::new("volume".into(), [10.0, 20.0]).into() };
+        open: ArrowColumn::from_values("open", [100.0, 101.0]),
+        high: ArrowColumn::from_values("high", [102.0, 103.0]),
+        low: ArrowColumn::from_values("low", [99.0, 100.0]),
+        close: ArrowColumn::from_values("close", [101.0, 102.0]),
+        volume: ArrowColumn::from_values("volume", [10.0, 20.0]) };
     for (i, bar) in columns.rows().enumerate() {
         assert_eq!(bar.bar_open_timestamp.as_ptr(), opens.str().unwrap().get(i).unwrap().as_ptr(), "open time cloned");
         assert_eq!(bar.event_timestamp.as_ptr(), closes.str().unwrap().get(i).unwrap().as_ptr(), "close time cloned");
@@ -1865,7 +1862,7 @@ fn source_preparation_preserves_multiple_symbols_and_decision_metadata() {
     let mut frames = daily_frames();
     for name in ["open", "high", "low", "close", "volume"] {
         let frame = frames.get_mut(name).unwrap();
-        let column = frame.column("QQQ").unwrap().clone().with_name("AAA".into());
+        let column = frame.column("QQQ").unwrap().clone().with_name("AAA");
         frame.with_column(column).unwrap();
     }
     let prepared = prepare_runtime_streams_from_frames(
@@ -1892,12 +1889,12 @@ fn r3_direct_validation_preserves_clock_and_sequence_rejection() {
     assert!(prepared.is_none());assert_eq!((retained,owned),(0,0));
     {
         let (column,values) = (bundle.execution_stream.timestamp_semantics.available_time_column.clone(),vec!["invalid";frames[&bundle.execution_stream.timeline_table].height()]);
-        let mut bad=frames.clone();bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(Series::new(column.into(),values).into()).unwrap();
+        let mut bad=frames.clone();bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(ArrowColumn::from_values(&column,values)).unwrap();
         assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,true).is_err());
         assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,false).is_err());
     }
     let mut bad=frames.clone();let height=bad[&bundle.execution_stream.timeline_table].height();
-    bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(Series::new(bundle.execution_stream.timestamp_semantics.external_execution_sequence_column.clone().into(),vec![None::<u64>;height]).into()).unwrap();
+    bad.get_mut(&bundle.execution_stream.timeline_table).unwrap().with_column(ArrowColumn::from_values(&bundle.execution_stream.timestamp_semantics.external_execution_sequence_column,vec![None::<u64>;height])).unwrap();
     assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,true).is_err());
     assert!(prepare_runtime_streams_with_retention(&request,&bundle,&bad,false).is_err());
 }
@@ -2180,9 +2177,7 @@ fn signed_position_decision_executes_at_next_open_and_holds_direction() {
     std::fs::create_dir_all(&temp).unwrap();
     for (name, frame) in three_session_daily_frames() {
         let path = temp.join(format!("{name}.parquet"));
-        let mut frame = frame;
-        ParquetWriter::new(File::create(&path).unwrap())
-            .finish(&mut frame)
+        write_arrow_parquet(File::create(&path).unwrap(), &frame)
             .unwrap();
         bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
     }
@@ -2269,9 +2264,7 @@ fn grouped_signal_batch_keeps_candidate_specific_audits_and_validation() {
     std::fs::create_dir_all(&temp).unwrap();
     for (name, frame) in two_session_daily_frames() {
         let path = temp.join(format!("{name}.parquet"));
-        let mut frame = frame;
-        ParquetWriter::new(File::create(&path).unwrap())
-            .finish(&mut frame)
+        write_arrow_parquet(File::create(&path).unwrap(), &frame)
             .unwrap();
         bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
     }
@@ -2374,9 +2367,7 @@ fn summary_only_signal_batch_artifact_hashes_are_order_independent() {
     std::fs::create_dir_all(&temp).unwrap();
     for (name, frame) in two_session_daily_frames() {
         let path = temp.join(format!("{name}.parquet"));
-        let mut frame = frame;
-        ParquetWriter::new(File::create(&path).unwrap())
-            .finish(&mut frame)
+        write_arrow_parquet(File::create(&path).unwrap(), &frame)
             .unwrap();
         bundle.tables.get_mut(&name).unwrap().path = Some(path.to_string_lossy().to_string());
     }
@@ -2901,9 +2892,7 @@ fn one_minute_to_five_minute_to_hour_to_session_executes_at_next_external_open()
     std::fs::create_dir_all(&temp).unwrap();
     for (name, frame) in &frames {
         let path = temp.join(format!("{name}.parquet"));
-        let mut frame = frame.clone();
-        ParquetWriter::new(File::create(&path).unwrap())
-            .finish(&mut frame)
+        write_arrow_parquet(File::create(&path).unwrap(), frame)
             .unwrap();
         bundle.tables.get_mut(name).unwrap().path = Some(path.to_string_lossy().to_string());
     }
@@ -3170,9 +3159,7 @@ fn direct_daily_to_calendar_month_runs_through_validator_with_next_session_fill(
     std::fs::create_dir_all(&temp).unwrap();
     for (name, frame) in &frames {
         let path = temp.join(format!("{name}.parquet"));
-        let mut frame = frame.clone();
-        ParquetWriter::new(File::create(&path).unwrap())
-            .finish(&mut frame)
+        write_arrow_parquet(File::create(&path).unwrap(), frame)
             .unwrap();
         bundle.tables.get_mut(name).unwrap().path = Some(path.to_string_lossy().to_string());
     }
@@ -3298,10 +3285,10 @@ fn session_label_values_require_exact_daily_string_transport() {
 
 #[test]
 fn v2_row_keys_reject_datetime_transport_and_noncanonical_utc_offsets() {
-    let datetime = Series::new("Time".into(), &[1_704_153_600_000_i64])
-        .cast(&DataType::Datetime(TimeUnit::Milliseconds, None))
+    let datetime = ArrowColumn::from_values("Time", [1_704_153_600_000_i64])
+        .cast(&DataType::Timestamp(TimeUnit::Millisecond, None))
         .unwrap();
-    let datetime_frame = DataFrame::new(1, vec![datetime.into()]).unwrap();
+    let datetime_frame = ArrowTable::new(1, vec![datetime]).unwrap();
     assert!(
         time_strings(&datetime_frame, "Time", MarketDataIndexKind::SessionLabel)
             .unwrap_err()
@@ -3768,7 +3755,7 @@ fn stream_contract_validation_does_not_retain_direct_decisions() {
     let mut frames = daily_frames();
     for name in ["open", "high", "low", "close", "volume"] {
         let frame = frames.get_mut(name).unwrap();
-        let column = frame.column("QQQ").unwrap().clone().with_name("AAA".into());
+        let column = frame.column("QQQ").unwrap().clone().with_name("AAA");
         frame.with_column(column).unwrap();
     }
     let bundle = RuntimeMarketDataBundle::from_v2(&bundle);
@@ -3780,7 +3767,7 @@ fn stream_contract_validation_does_not_retain_direct_decisions() {
     assert_eq!(retained.decision_bars_by_symbol.len(), 2);
     assert_eq!(retained.decision_bars_by_symbol["AAA"].len(), 1);
     let mut invalid = frames.clone();
-    invalid.get_mut("high").unwrap().with_column(Series::new("AAA".into(), &[0.0_f64]).into()).unwrap();
+    invalid.get_mut("high").unwrap().with_column(ArrowColumn::from_values("AAA", [0.0_f64])).unwrap();
     let old = prepare_runtime_streams_from_frames(&request, &bundle, &invalid).unwrap_err();
     let new = validate_runtime_streams_from_frames(&request, &bundle, &invalid).unwrap_err();
     assert_eq!(old.to_string(), new.to_string());
@@ -3799,7 +3786,7 @@ fn stream_contract_validation_preserves_timeline_rejections() {
     ] {
         let mut frames = daily_frames();
         frames.get_mut("execution_timeline").unwrap()
-            .with_column(Series::new(column.into(), &[invalid_value]).into()).unwrap();
+            .with_column(ArrowColumn::from_values(column, &[invalid_value])).unwrap();
         let retained = prepare_runtime_streams_from_frames(&request, &bundle, &frames).unwrap_err();
         let streamed = validate_runtime_streams_from_frames(&request, &bundle, &frames).unwrap_err();
         assert_eq!(retained.to_string(), streamed.to_string(), "{column}");
@@ -3829,7 +3816,7 @@ fn borrowed_window_slice_preserves_range_and_owns_no_time_rows() {
     accounting_inputs::OWNED_TIME_ROWS.with(|rows| rows.set(0));
     slice_runtime_bundle_to_session_range(&mut bundle, "2024-07-05", "2024-07-05").unwrap();
     assert_eq!(bundle.row_count, 1);
-    assert_eq!(bundle.tables["close"].frame.as_ref().unwrap(), &expected);
+    assert!(bundle.tables["close"].frame.as_ref().unwrap().equals_missing(&expected));
     for table in bundle.tables.values() {
         assert_eq!(table.row_count, 1);
     }
@@ -3860,15 +3847,15 @@ fn borrowed_window_slice_rejects_empty_and_noncontiguous_ranges() {
 #[test]
 fn borrowed_window_slice_preserves_null_type_and_time_rejections() {
     for (column, series, cause) in [
-        ("session_label", Series::new("session_label".into(), &[Some("2024-07-03"), None]), "contains a null value"),
-        ("session_label", Series::new("session_label".into(), &[1_i64, 2]), "String transport"),
-        ("Time", Series::new("Time".into(), &[Some("2024-07-03"), None]), "invalid Time value"),
-        ("Time", Series::new("Time".into(), &[1_i64, 2]), "String transport"),
-        ("Time", Series::new("Time".into(), &["2024-07-03", "not-a-session"]), "canonical YYYY-MM-DD"),
+        ("session_label", ArrowColumn::from_values("session_label", [Some("2024-07-03"), None]), "contains a null value"),
+        ("session_label", ArrowColumn::from_values("session_label", [1_i64, 2]), "String transport"),
+        ("Time", ArrowColumn::from_values("Time", [Some("2024-07-03"), None]), "invalid Time value"),
+        ("Time", ArrowColumn::from_values("Time", [1_i64, 2]), "String transport"),
+        ("Time", ArrowColumn::from_values("Time", ["2024-07-03", "not-a-session"]), "canonical YYYY-MM-DD"),
     ] {
         let mut bundle = borrowed_window_test_bundle();
         bundle.tables.get_mut("execution_timeline").unwrap().frame.as_mut().unwrap()
-            .replace(column, series.into()).unwrap();
+            .replace(column, series).unwrap();
         let error = slice_runtime_bundle_to_session_range(&mut bundle, "2024-07-03", "2024-07-05").unwrap_err();
         assert!(error.to_string().contains(cause), "{error}");
     }
@@ -3894,8 +3881,8 @@ fn borrowed_window_evaluation_range_preserves_session_event_and_effective_window
         if event_axis {
             bundle.execution_stream.row_key_kind = MarketDataIndexKind::EventTimestamp;
             for table in bundle.tables.values_mut() {
-                table.frame.as_mut().unwrap().replace("Time", Series::new("Time".into(),
-                    &["2024-07-03T13:30:00Z", "2024-07-05T13:30:00Z"]).into()).unwrap();
+                table.frame.as_mut().unwrap().replace("Time", ArrowColumn::from_values("Time",
+                    ["2024-07-03T13:30:00Z", "2024-07-05T13:30:00Z"])).unwrap();
             }
         }
         let frame = bundle.tables["close"].frame.as_ref().unwrap();

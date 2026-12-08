@@ -1,12 +1,12 @@
 //! Availability of observations used by daily decision fields.
+use crate::arrow_table::ArrowTable;
 use super::{ComputedFieldSpec, StoredField};
 use crate::calendar_schedule::Period;
 use crate::exchange_calendar::{parse_strict_iso_date, ExchangeCalendar};
-use polars::prelude::DataFrame;
 use std::collections::BTreeMap;
 
 pub(crate) fn decision_clocks(
-    timeline: &DataFrame,
+    timeline: &ArrowTable,
     symbols: &[String],
     labels: &[String],
     specs: &[ComputedFieldSpec],

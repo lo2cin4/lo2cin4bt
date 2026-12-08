@@ -1553,8 +1553,8 @@ mod target_phase_tests {
         let selected=crate::selection::run_rank_selection(crate::selection::RankSelectionInput {rows:evaluation.dates.len(),cols:bundle.symbols.len(),eligible:candidate.eligible.clone(),score:candidate.score.clone(),ascending:candidate.ascending,sizing:candidate.sizing.clone(),top_n:candidate.top_n,short_bottom_n:candidate.short_bottom_n,long_gross_exposure:candidate.long_gross_exposure,short_gross_exposure:candidate.short_gross_exposure,position_limit:candidate.position_limit}).unwrap();
         assert_eq!(selected.target_weights[column],0.0);
         // A missing finance price must fail both physical admission and rank reader.
-        let mut invalid=bundle.clone();let mut frame=close.clone();let mut values=frame.column("XLC").unwrap().f64().unwrap().into_no_null_iter().collect::<Vec<_>>();values[253]=f64::NAN;
-        frame.with_column(Series::new("XLC".into(),values).into()).unwrap();invalid.tables.get_mut("close").unwrap().frame=Some(frame);
+        let mut invalid=bundle.clone();let mut frame=close.clone();let mut values=frame.column("XLC").unwrap().f64().unwrap().iter().flatten().collect::<Vec<_>>();values[253]=f64::NAN;
+        frame.with_column(ArrowColumn::from_values("XLC",values)).unwrap();invalid.tables.get_mut("close").unwrap().frame=Some(frame);
         assert!(super::super::super::rank_signal_execution::daily_rank_evaluation_data(std::slice::from_ref(&request),&[&invalid]).is_err());
         assert!(prepare_runtime_streams(&request,&evaluation_bundle(&request,&invalid).unwrap()).is_err());
         println!("saved seal: 11 extra pre-finance windows projected; 253 unavailable XLC history rows; 2040 complete physical sessions; financial NaN rejected");

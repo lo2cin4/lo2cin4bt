@@ -16,10 +16,10 @@ fn ohlcv_less_than(actual: f64, minimum: f64) -> bool {
 pub(super) fn validate_timeline_row_keys(
     row_key_kind: MarketDataIndexKind,
     timestamp_convention: BarTimestampConventionV1,
-    row_keys: &StringChunked,
-    open_timestamps: &StringChunked,
-    close_timestamps: &StringChunked,
-    session_labels: &StringChunked,
+    row_keys: &StringColumn,
+    open_timestamps: &StringColumn,
+    close_timestamps: &StringColumn,
+    session_labels: &StringColumn,
 ) -> Result<(), EngineRuntimeError> {
     match row_key_kind {
         MarketDataIndexKind::SessionLabel => {
@@ -432,9 +432,9 @@ pub(super) fn graph_last_execution_sequence(bar: &PreparedGraphBar) -> u64 {
 
 pub(super) fn aligned_time_values<'frame>(
     bundle: &RuntimeMarketDataBundle,
-    close: &'frame DataFrame,
-    open: &DataFrame,
-) -> Result<&'frame StringChunked, EngineRuntimeError> {
+    close: &'frame ArrowTable,
+    open: &ArrowTable,
+) -> Result<&'frame StringColumn, EngineRuntimeError> {
     let close_dates = validated_time_values(close, &bundle.time_column,
         bundle.execution_stream.row_key_kind)?;
     let open_dates = validated_time_values(open, &bundle.time_column,
@@ -449,8 +449,8 @@ pub(super) fn aligned_time_values<'frame>(
 
 pub(super) fn aligned_dates(
     bundle: &RuntimeMarketDataBundle,
-    close: &DataFrame,
-    open: &DataFrame,
+    close: &ArrowTable,
+    open: &ArrowTable,
 ) -> Result<Vec<String>, EngineRuntimeError> {
     aligned_time_values(bundle, close, open)?;
     // Legacy owned input consumers still receive their exact date Vec, once.

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::arrow_table::{read_parquet as read_arrow_parquet};
 use arrow_array::{
     ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray, UInt64Array,
 };
@@ -1315,8 +1317,7 @@ fn value_as_string(value: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-    use polars::prelude::{ParquetReader, SerReader};
-    use std::fs;
+        use std::fs;
 
     #[test]
     fn analysis_roles_roundtrip_required_values_and_nullable_types() {
@@ -1556,11 +1557,10 @@ mod tests {
         ));
         write_result_rows_parquet(&path, &[], "risk_gate_events").unwrap();
         let file = File::open(&path).unwrap();
-        let frame = ParquetReader::new(file).finish().unwrap();
+        let frame = read_arrow_parquet(file).unwrap();
         assert_eq!(frame.height(), 0);
         assert!(frame
             .get_column_names()
-            .iter()
             .any(|name| name.as_str() == "Gate"));
         fs::remove_file(path).unwrap();
     }
@@ -1588,8 +1588,7 @@ mod tests {
         writer.append(&[row("candidate-b", 101.0)]).unwrap();
         writer.finish().unwrap();
 
-        let frame = ParquetReader::new(File::open(&path).unwrap())
-            .finish()
+        let frame = read_arrow_parquet(File::open(&path).unwrap())
             .unwrap();
         assert_eq!(frame.height(), 2);
         let ids = frame

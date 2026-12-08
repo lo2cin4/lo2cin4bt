@@ -202,7 +202,7 @@ pub(super) fn slice_runtime_bundle_to_session_range(
                 "workflow.window requires execution-aligned table {name}"
             )));
         }
-        let sliced = frame.slice(first as i64, length);
+        let sliced = frame.slice(first, length);
         let table = bundle
             .tables
             .get_mut(&name)
@@ -290,7 +290,7 @@ pub(super) fn outside_window_next_bar(
     let closes = table_timestamp_values(&timeline, &execution.timestamp_semantics.bar_close_time_column)?;
     let available = table_timestamp_values(&timeline, &execution.timestamp_semantics.available_time_column)?;
     let sequences = table_u64_column(&timeline, &execution.timestamp_semantics.external_execution_sequence_column)?;
-    let Some(index) = labels.iter().enumerate().filter_map(|(i,s)| (s == Some(end)).then_some(i)).next_back() else { return Ok(None) };
+    let Some(index) = (0..labels.len()).rev().find(|&index| labels.get(index) == Some(end)) else { return Ok(None) };
     let next_index = index + 1;
     if next_index >= timeline.height() || labels.get(next_index).is_none_or(|s| s <= end) { return Ok(None); }
     let symbol = &request.data_requirements.symbols[0];
@@ -410,7 +410,7 @@ pub(super) fn slice_flat_rows<T: Clone>(
 pub(super) fn evaluation_row_range(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
-    frame: &DataFrame,
+    frame: &ArrowTable,
 ) -> Result<(usize, usize), EngineRuntimeError> {
     let Some(_window) = canonical_workflow_window(request)? else {
         return Ok((0, frame.height()));

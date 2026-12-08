@@ -268,7 +268,7 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
         let benchmark_path = Path::new(bundle_root).join(&table.path);
         let benchmark = crate::metrics_parquet::read_benchmark_parquet(benchmark_path.to_str().ok_or_else(||fail("benchmark path encoding".into()))?, benchmark_symbol)
             .map_err(|error|fail(error.to_string()))?;
-        let source = DataFrame::new(labels.len(),vec![Series::new("Session_label".into(), labels.clone()).into()]).map_err(|error|fail(error.to_string()))?;
+        let source = ArrowTable::new(labels.len(),vec![ArrowColumn::from_values("Session_label", labels.clone())]).map_err(|error|fail(error.to_string()))?;
         let contract = crate::metrics_parquet::MetricsTimeContract {
             schema_version:"metrics_time_contract.v1".into(),event_time:"Time".into(),session_label:"Session_label".into(),available_at:"Time".into(),
             timezone:manifest.execution_stream.timezone.clone(),calendar:manifest.execution_stream.calendar_id.clone(),grain:"session".into(),join_key:"session_label".into(),

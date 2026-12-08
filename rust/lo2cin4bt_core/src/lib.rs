@@ -6,6 +6,7 @@
 
 #![recursion_limit = "256"]
 
+mod arrow_table;
 pub mod accounting;
 pub mod rebalance_policy;
 mod artifact_tables;

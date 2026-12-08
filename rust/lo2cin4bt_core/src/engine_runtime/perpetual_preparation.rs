@@ -550,7 +550,7 @@ mod r3_account_tests {
   let rows:Vec<_>=(0..25).map(|i|BoundBar{open_ns:i*60_000_000_000,close_ns:(i+1)*60_000_000_000,available_ns:(i+1)*60_000_000_000,sequence:i as u64,open:10000,close:10000,capacity:2}).collect();
   let open_text=(0..25).map(|i|format!("1970-01-01T00:{i:02}:00Z")).collect::<Vec<_>>();
   let available_text=(1..26).map(|i|format!("1970-01-01T00:{i:02}:00Z")).collect::<Vec<_>>();
-  let open_clock=Series::new("open".into(),open_text);let available_clock=Series::new("available".into(),available_text);
+  let open_clock=ArrowColumn::from_values("open",open_text);let available_clock=ArrowColumn::from_values("available",available_text);
   let compact=direct::compact_rows(open_clock.str().unwrap(),available_clock.str().unwrap(),available_clock.str().unwrap(),&(0..25).collect::<Vec<_>>(),&[100.0;25],&[100.0;25],&[2.0;25],&cfg).unwrap();
   for (left,right) in rows.iter().zip(&compact) {assert_eq!((left.open_ns,left.available_ns,left.sequence,left.open,left.close,left.capacity),(right.open_ns,right.available_ns,right.sequence,right.open,right.close,right.capacity));}
   for hold in [1,20] {

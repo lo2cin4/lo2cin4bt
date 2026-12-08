@@ -3,6 +3,8 @@ mod checkpoint_recipes;
 pub(crate) use checkpoint_recipes::advance_reset_timer;
 mod trusted_sources;
 pub(crate) use trusted_sources::TrustedSignalTimeline;
+#[cfg(test)]
+use crate::arrow_table::{read_parquet as read_arrow_parquet};
 use crate::artifact_tables::{shared_locator_manifest, SharedResultTableWriter};
 use crate::candidate_identity::parse_candidate_id;
 use crate::computed_fields::returns::{
@@ -1868,8 +1870,7 @@ mod tests {
     #[test]
     fn spooled_kernel_exports_same_full_parquet_and_locator_as_inline_results() {
         use crate::timeline::streamed_results::{run_timeline_to_spool,ReplayBudget};
-        use polars::prelude::{ParquetReader,SerReader};
-        let directory=tempfile::tempdir().unwrap();
+                let directory=tempfile::tempdir().unwrap();
         let input=crate::timeline::TimelineAccountingInput {
             config:TimelineAccountingConfig {starting_equity:100.0,cost_rate:0.001,allow_short:true,..Default::default()},
             checkpoints:vec![
@@ -1891,8 +1892,8 @@ mod tests {
         let bundle=writer.finish().unwrap();
         assert_eq!(bundle.bundle_paths.len(),11);
         for (name,path) in &bundle.bundle_paths {
-            let actual=ParquetReader::new(std::fs::File::open(path).unwrap()).finish().unwrap();
-            let expected=ParquetReader::new(std::fs::File::open(&old_bundle.bundle_paths[name]).unwrap()).finish().unwrap();
+            let actual=read_arrow_parquet(std::fs::File::open(path).unwrap()).unwrap();
+            let expected=read_arrow_parquet(std::fs::File::open(&old_bundle.bundle_paths[name]).unwrap()).unwrap();
             assert!(actual.equals_missing(&expected),"{name}");
         }
         let manifest:Value=serde_json::from_slice(&std::fs::read(bundle.locator_path.unwrap()).unwrap()).unwrap();
@@ -2566,8 +2567,7 @@ mod tests {
 
     #[test]
     fn bounded_export_preserves_all_rows_and_late_extension_schema() {
-        use polars::prelude::{ParquetReader, SerReader};
-        let directory=tempfile::tempdir().unwrap();
+                let directory=tempfile::tempdir().unwrap();
         let root=directory.path();
         let mut summary = minimal_streaming_summary();
         let row = summary.result_tables.equity_curve[0].clone();
@@ -2582,8 +2582,8 @@ mod tests {
         let bundle = writer.finish().unwrap();
         let expected_path = root.join("expected.parquet");
         crate::artifact_tables::write_result_rows_parquet(&expected_path, &expected, "equity_curve").unwrap();
-        let actual = ParquetReader::new(std::fs::File::open(&bundle.bundle_paths["equity_curve"]).unwrap()).finish().unwrap();
-        let expected = ParquetReader::new(std::fs::File::open(expected_path).unwrap()).finish().unwrap();
+        let actual = read_arrow_parquet(std::fs::File::open(&bundle.bundle_paths["equity_curve"]).unwrap()).unwrap();
+        let expected = read_arrow_parquet(std::fs::File::open(expected_path).unwrap()).unwrap();
         assert_eq!(actual.height(), 16_385);
         assert!(actual.equals_missing(&expected));
         assert_eq!(&counts.borrow()[..3], &[8_192, 16_384, 16_385]);

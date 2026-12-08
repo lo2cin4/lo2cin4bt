@@ -118,7 +118,7 @@ pub(super) fn finish<'a>(request:&EngineRequestV2,manifest:&MarketDataBundleV3,i
 
 #[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
 pub(super) fn compact_rows(
-    opens:&StringChunked,close_times:&StringChunked,available:&StringChunked,sequence:&[u64],
+    opens:&StringColumn,close_times:&StringColumn,available:&StringColumn,sequence:&[u64],
     open:&[f64],close:&[f64],volume:&[f64],config:&Config,
 ) -> Result<Vec<BoundBar>,EngineRuntimeError> {
     let count=sequence.len();

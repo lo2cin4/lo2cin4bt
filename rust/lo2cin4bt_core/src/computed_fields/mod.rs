@@ -463,7 +463,7 @@ pub(crate) fn prepare_computed_fields_with_calendars(
 
 pub(crate) enum DateView<'a> {
     Slice(&'a [String]),
-    Chunked(&'a polars::prelude::StringChunked),
+    Chunked(&'a crate::arrow_table::StringColumn),
 }
 impl DateView<'_> {
     fn len(&self) -> usize {

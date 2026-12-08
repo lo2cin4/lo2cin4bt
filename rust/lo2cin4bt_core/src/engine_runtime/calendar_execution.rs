@@ -685,9 +685,9 @@ impl CalendarDateValues for Vec<String> {
         Box::new(self.iter().map(|time| Some(time.as_str())))
     }
 }
-impl CalendarDateValues for StringChunked {
+impl CalendarDateValues for StringColumn {
     fn len(&self) -> usize {
-        StringChunked::len(self)
+        StringColumn::len(self)
     }
     fn times(&self) -> Box<dyn Iterator<Item = Option<&str>> + '_> {
         Box::new(self.iter())

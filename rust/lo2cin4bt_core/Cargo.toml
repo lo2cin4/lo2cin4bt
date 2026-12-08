@@ -15,8 +15,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std", "float_roundtrip"] }
 sha2 = "0.10"
 thiserror = "2.0"
-polars = { version = "0.54.4", default-features = false, features = ["parquet", "ipc", "dtype-slim", "fmt"] }
 arrow-array = "=59.1.0"
+arrow-buffer = "=59.1.0"
+arrow-select = "=59.1.0"
 arrow-ipc = "=59.1.0"
 arrow-schema = "=59.1.0"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }

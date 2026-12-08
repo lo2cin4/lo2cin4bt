@@ -1,3 +1,9 @@
+use crate::arrow_table::{ArrowColumn, ArrowTable, StringColumn};
+#[cfg(test)]
+use arrow_schema::TimeUnit;
+use arrow_schema::DataType;
+#[cfg(test)]
+use crate::arrow_table::{df, write_parquet as write_arrow_parquet};
 use crate::bar_aggregation::{parse_utc_nanos, SourceBarView};
 use crate::computed_fields::{materialize_computed_field_specs, returns::simple_return};
 use crate::daily_rank::evaluate_condition;
@@ -36,7 +42,6 @@ use crate::{
     SingleAssetSignalCandidateInput, SourceBar, TimelineAccountingConfig, TimelinePositionPolicy,
 };
 use chrono::NaiveDate;
-use polars::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

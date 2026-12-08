@@ -576,7 +576,7 @@ pub(super) fn validate_runtime_streams(
 
 fn runtime_stream_frames(
     bundle: &RuntimeMarketDataBundle,
-) -> Result<BTreeMap<String, DataFrame>, EngineRuntimeError> {
+) -> Result<BTreeMap<String, ArrowTable>, EngineRuntimeError> {
     let mut frames = BTreeMap::new();
     for name in [
         bundle.execution_stream.ohlcv_tables.open.as_str(),
@@ -594,7 +594,7 @@ fn runtime_stream_frames(
 pub(super) fn prepare_runtime_streams_from_frames(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
-    frames: &BTreeMap<String, DataFrame>,
+    frames: &BTreeMap<String, ArrowTable>,
 ) -> Result<PreparedRuntimeStreams, EngineRuntimeError> {
     Ok(prepare_runtime_streams_with_retention(request, bundle, frames, true)?.0
         .expect("retained preparation returns validated streams"))
@@ -603,7 +603,7 @@ pub(super) fn prepare_runtime_streams_from_frames(
 // None is validation-only completion; it can never escape as an invalid prepared object.
 pub(super) fn prepare_runtime_streams_with_retention(
     request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
-    frames: &BTreeMap<String, DataFrame>, retain_decisions: bool,
+    frames: &BTreeMap<String, ArrowTable>, retain_decisions: bool,
 ) -> Result<(Option<PreparedRuntimeStreams>, usize, usize), EngineRuntimeError> {
     validate_bundle_request_binding(request, bundle)?;
     let execution = &bundle.execution_stream;
@@ -812,7 +812,7 @@ pub(super) fn prepare_runtime_streams_with_retention(
 // Returns the largest retained decision collection while validating the stream graph.
 pub(super) fn validate_runtime_streams_from_frames(
     request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
-    frames: &BTreeMap<String, DataFrame>,
+    frames: &BTreeMap<String, ArrowTable>,
 ) -> Result<usize, EngineRuntimeError> {
     Ok(prepare_runtime_streams_with_retention(request, bundle, frames, false)?.1)
 }

@@ -2,14 +2,14 @@
 
 use super::*;
 #[cfg(test)]
-use polars::io::parquet::read::ParquetReader;
-#[cfg(test)]
 use std::{fs::File, path::Path};
+#[cfg(test)]
+use crate::arrow_table::read_parquet as read_arrow_parquet;
 
 pub(super) fn read_bundle_table(
     bundle: &RuntimeMarketDataBundle,
     role: &str,
-) -> Result<DataFrame, EngineRuntimeError> {
+) -> Result<ArrowTable, EngineRuntimeError> {
     let table = bundle
         .tables
         .get(role)
@@ -42,22 +42,22 @@ pub(super) fn read_bundle_table(
 }
 
 pub(super) fn required_frame<'a>(
-    frames: &'a BTreeMap<String, DataFrame>,
+    frames: &'a BTreeMap<String, ArrowTable>,
     name: &str,
-) -> Result<&'a DataFrame, EngineRuntimeError> {
+) -> Result<&'a ArrowTable, EngineRuntimeError> {
     frames
         .get(name)
         .ok_or_else(|| EngineRuntimeError::InvalidBundle(format!("{name} frame is missing")))
 }
 
 pub(super) fn table_string_values<'a>(
-    frame: &'a DataFrame,
+    frame: &'a ArrowTable,
     column: &str,
-) -> Result<&'a StringChunked, EngineRuntimeError> {
+) -> Result<&'a StringColumn, EngineRuntimeError> {
     let source = frame
         .column(column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    if source.dtype() != &DataType::String {
+    if source.str().is_err() {
         return Err(EngineRuntimeError::MarketData(format!(
             "execution_timeline column {column} must use the v2 String transport"
         )));
@@ -74,7 +74,7 @@ pub(super) fn table_string_values<'a>(
 
 #[cfg(test)]
 pub(super) fn table_timestamp_column(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     column: &str,
 ) -> Result<Vec<String>, EngineRuntimeError> {
     Ok(table_timestamp_values(frame, column)?
@@ -83,8 +83,8 @@ pub(super) fn table_timestamp_column(
 }
 
 pub(super) fn table_timestamp_values<'a>(
-    frame: &'a DataFrame, column: &str,
-) -> Result<&'a StringChunked, EngineRuntimeError> {
+    frame: &'a ArrowTable, column: &str,
+) -> Result<&'a StringColumn, EngineRuntimeError> {
     let values = table_string_values(frame, column)?;
     for value in values.iter().flatten() {
         parse_utc_nanos(value).map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
@@ -93,7 +93,7 @@ pub(super) fn table_timestamp_values<'a>(
 }
 
 pub(super) fn table_u64_column(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     column: &str,
 ) -> Result<Vec<u64>, EngineRuntimeError> {
     let casted = frame
@@ -114,14 +114,14 @@ pub(super) fn table_u64_column(
 }
 
 pub(super) fn table_price_column(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     symbol: &str,
 ) -> Result<Vec<f64>, EngineRuntimeError> {
     close_prices(frame, &[symbol.to_string()]).map(|mut values| values.remove(0))
 }
 
 pub(super) fn table_numeric_column(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     column: &str,
 ) -> Result<Vec<f64>, EngineRuntimeError> {
     Ok(table_numeric_values(frame, column)?.f64()
@@ -130,8 +130,8 @@ pub(super) fn table_numeric_column(
 }
 
 pub(super) fn table_numeric_values(
-    frame: &DataFrame, column: &str,
-) -> Result<Column, EngineRuntimeError> {
+    frame: &ArrowTable, column: &str,
+) -> Result<ArrowColumn, EngineRuntimeError> {
     let casted = frame
         .column(column)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?
@@ -150,7 +150,7 @@ pub(super) fn table_numeric_values(
 }
 
 pub(super) fn table_reference_numeric_column(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     column: &str,
     table_kind: RuntimeMarketDataTableKind,
 ) -> Result<Vec<f64>, EngineRuntimeError> {
@@ -212,7 +212,7 @@ pub(super) fn table_reference_numeric_column(
 }
 
 pub(super) fn table_feature_column(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     field: &str,
     symbols: &[String],
 ) -> Result<Vec<f64>, EngineRuntimeError> {
@@ -231,10 +231,9 @@ pub(super) fn table_feature_column(
 }
 
 #[cfg(test)]
-fn read_parquet(path: &str) -> Result<DataFrame, EngineRuntimeError> {
+fn read_parquet(path: &str) -> Result<ArrowTable, EngineRuntimeError> {
     let file = File::open(Path::new(path))
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
-    ParquetReader::new(file)
-        .finish()
+    read_arrow_parquet(file)
         .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))
 }

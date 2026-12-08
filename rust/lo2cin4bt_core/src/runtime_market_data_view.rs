@@ -6,6 +6,10 @@
 //! long-form rows without moving validation, sorting, deduplication, or
 //! fallback behaviour back into Python.
 
+use crate::arrow_table::{ArrowColumn, ArrowTable, StringColumn, IntColumn};
+use arrow_schema::{DataType, TimeUnit};
+#[cfg(test)]
+use crate::arrow_table::df;
 use crate::bar_aggregation::parse_utc_nanos;
 use crate::computed_fields::{
     materialize_computed_field_specs, prepare_computed_fields_backed_with_calendars, ComputedFieldSpec, DateView,
@@ -32,12 +36,7 @@ use crate::runtime_coverage::{
     CoverageDecisionFactV1, CoverageStreamFactsV1, RuntimeCoverageFactsV1,
     RUNTIME_COVERAGE_FACTS_CONTRACT_ID, RUNTIME_COVERAGE_FACTS_SCHEMA_VERSION,
 };
-use arrow_array::{
-    Array, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
-    TimestampNanosecondArray,
-};
-use arrow_schema::DataType as ArrowDataType;
-use polars::prelude::*;
+use arrow_array::{RecordBatch, builder::StringBuilder};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -52,8 +51,8 @@ use asof_index::*;
 mod position_index;
 use position_index::*;
 
-type RuntimeWideTables = BTreeMap<&'static str, DataFrame>;
-type RuntimeExecutionFrames = (usize, DataFrame, RuntimeWideTables);
+type RuntimeWideTables = BTreeMap<&'static str, ArrowTable>;
+type RuntimeExecutionFrames = (usize, ArrowTable, RuntimeWideTables);
 
 #[derive(Clone, Copy)]
 pub(crate) struct RuntimeReplayControl<'a> {
@@ -84,7 +83,7 @@ pub(crate) struct RuntimeMarketDataOperationCounts {
 #[derive(Clone)]
 struct RuntimeReferenceSource {
     reference: crate::market_data_kernel::ReferenceStream,
-    frame: DataFrame,
+    frame: ArrowTable,
 }
 
 #[derive(Clone)]
@@ -98,7 +97,7 @@ pub(crate) struct RuntimeMarketDataTable {
     #[cfg(test)]
     pub path: Option<String>,
     pub row_count: usize,
-    pub frame: Option<DataFrame>,
+    pub frame: Option<ArrowTable>,
     pub kind: RuntimeMarketDataTableKind,
 }
 
@@ -1302,8 +1301,7 @@ impl RuntimeMarketDataBundle {
                         field, error
                     )
                 })?;
-                let nulls = column.is_null();
-                if nulls.iter().enumerate().any(|(row, is_null)| is_null == Some(true) && !skipped_first_rows.contains(&row)) {
+                if column.null_flags().enumerate().any(|(row, is_null)| is_null && !skipped_first_rows.contains(&row)) {
                     return Err(format!(
                         "sealed pre-session proof evidence is incomplete for {}: {}",
                         field, evidence_column
@@ -1613,7 +1611,8 @@ impl<'a> RuntimeReplayTables<'a> {
 
 struct RuntimeReplayFrameCollector<'a> {
     wanted_table_ids: BTreeSet<String>,
-    frames: BTreeMap<String, DataFrame>,
+    frames: BTreeMap<String, Vec<ArrowTable>>,
+    retained_bytes: usize,
     spill_files: BTreeMap<String, Vec<std::path::PathBuf>>,
     spill_storage: Option<Arc<ReplaySpillStorage>>,
     next_spill_sequence: usize,
@@ -1628,6 +1627,7 @@ impl RuntimeReplayFrameCollector<'_> {
         Self {
             wanted_table_ids,
             frames: BTreeMap::new(),
+            retained_bytes: 0,
             spill_files: BTreeMap::new(),
             spill_storage: None,
             next_spill_sequence: 0,
@@ -1638,7 +1638,7 @@ impl RuntimeReplayFrameCollector<'_> {
         }
     }
 
-    fn spill(&mut self, table_id: &str, mut frame: DataFrame) -> Result<(), String> {
+    fn spill(&mut self, table_id: &str, frame: ArrowTable) -> Result<(), String> {
         if self.spill_storage.is_none() {
             self.spill_storage = Some(Arc::new(ReplaySpillStorage::new()?));
         }
@@ -1646,7 +1646,7 @@ impl RuntimeReplayFrameCollector<'_> {
             .spill_storage
             .as_ref()
             .unwrap()
-            .write(self.next_spill_sequence, &mut frame)?;
+            .write(self.next_spill_sequence, &frame)?;
         self.next_spill_sequence = self
             .next_spill_sequence
             .checked_add(1)
@@ -1658,58 +1658,42 @@ impl RuntimeReplayFrameCollector<'_> {
         Ok(())
     }
 
-    fn retain_validated_frame(&mut self, table_id: &str, frame: DataFrame) -> Result<(), String> {
+    fn retain_validated_frame(&mut self, table_id: &str, frame: ArrowTable) -> Result<(), String> {
         self.checkpoint()?;
-        if frame.estimated_size() > RETAINED_SOURCE_BYTE_BUDGET || frame.width() > 256 {
+        let bytes = frame.estimated_size();
+        if bytes > RETAINED_SOURCE_BYTE_BUDGET || frame.width() > 256 {
             return Err("runtime_source_resource_error: source batch exceeds transient byte or column budget".into());
         }
-        let retained = self
-            .frames
-            .values()
-            .map(DataFrame::estimated_size)
-            .sum::<usize>();
         if self.spill_storage.is_some()
-            || retained
-                .checked_add(frame.estimated_size())
-                .is_none_or(|bytes| bytes > self.retained_byte_budget)
+            || self.retained_bytes.checked_add(bytes).is_none_or(|total| total > self.retained_byte_budget)
         {
-            // Once spilled, future batches go directly to disk. No full owned
-            // history is reconstructed in the collector's heap frame map.
+            // Spilled buffers stay mapped through the prepared bundle's scratch lease.
             for (id, buffered) in std::mem::take(&mut self.frames) {
                 self.checkpoint()?;
-                self.spill(&id, buffered)?;
+                self.spill(&id, ArrowTable::stack(buffered)?)?;
             }
+            self.retained_bytes = 0;
             self.spill(table_id, frame)?;
-        } else if let Some(existing) = self.frames.get_mut(table_id) {
-            existing
-                .vstack_mut_owned(frame)
-                .map_err(|error| error.to_string())?;
         } else {
-            self.frames.insert(table_id.to_string(), frame);
+            self.frames.entry(table_id.to_string()).or_default().push(frame);
+            self.retained_bytes += bytes;
         }
         self.checkpoint()
     }
 
-    fn take(&mut self, table_id: &str) -> Result<DataFrame, String> {
-        if let Some(paths) = self.spill_files.remove(table_id) {
-            let mut result: Option<DataFrame> = None;
-            for path in paths {
+    fn take(&mut self, table_id: &str) -> Result<ArrowTable, String> {
+        let frames = if let Some(paths) = self.spill_files.remove(table_id) {
+            paths.into_iter().map(|path| {
                 self.checkpoint()?;
-                let frame = read_mapped_source_block(&path)?;
-                if let Some(existing) = &mut result {
-                    existing
-                        .vstack_mut_owned(frame)
-                        .map_err(|error| error.to_string())?;
-                } else {
-                    result = Some(frame);
-                }
-            }
-            return result
-                .ok_or_else(|| format!("v3 runtime replay did not provide table: {table_id}"));
-        }
-        self.frames
-            .remove(table_id)
-            .ok_or_else(|| format!("v3 runtime replay did not provide table: {table_id}"))
+                read_mapped_source_block(&path)
+            }).collect::<Result<_, _>>()?
+        } else {
+            let frames = self.frames.remove(table_id)
+                .ok_or_else(|| format!("v3 runtime replay did not provide table: {table_id}"))?;
+            self.retained_bytes -= frames.iter().map(ArrowTable::estimated_size).sum::<usize>();
+            frames
+        };
+        ArrowTable::stack(frames)
     }
 }
 
@@ -1760,7 +1744,7 @@ impl MarketDataBundleV3ReplayBatchConsumer for RuntimeReplayFrameCollector<'_> {
             consumer.consume_validated_batch(spec, batch)?;
         }
         if self.wanted_table_ids.contains(&spec.table_id) {
-            let frame = validated_record_batch_to_frame(batch)?;
+            let frame = ArrowTable::from_batch(batch);
             self.retain_validated_frame(&spec.table_id, frame)?;
         }
         self.validated_rows += batch.num_rows();
@@ -1771,107 +1755,32 @@ impl MarketDataBundleV3ReplayBatchConsumer for RuntimeReplayFrameCollector<'_> {
     }
 }
 
-fn validated_record_batch_to_frame(batch: &RecordBatch) -> Result<DataFrame, String> {
-    let columns = batch
-        .schema_ref()
-        .fields()
-        .iter()
-        .zip(batch.columns())
-        .map(|(field, array)| {
-            let name = field.name().as_str().into();
-            let series = match field.data_type() {
-                ArrowDataType::Utf8 => {
-                    let values = array
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .ok_or_else(|| format!("{} is not Arrow utf8", field.name()))?
-                        .iter()
-                        .map(|value| value.map(str::to_string))
-                        .collect::<Vec<_>>();
-                    Series::new(name, values)
-                }
-                ArrowDataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, timezone)
-                    if timezone.as_deref() == Some("UTC") =>
-                {
-                    let values = array
-                        .as_any()
-                        .downcast_ref::<TimestampNanosecondArray>()
-                        .ok_or_else(|| format!("{} is not Arrow timestamp[ns, UTC]", field.name()))?
-                        .iter()
-                        .collect::<Vec<_>>();
-                    Series::new(name, values)
-                        .cast(&DataType::Datetime(
-                            TimeUnit::Nanoseconds,
-                            Some(TimeZone::UTC),
-                        ))
-                        .map_err(|error| error.to_string())?
-                }
-                ArrowDataType::Float64 => {
-                    let values = array
-                        .as_any()
-                        .downcast_ref::<Float64Array>()
-                        .ok_or_else(|| format!("{} is not Arrow float64", field.name()))?
-                        .iter()
-                        .collect::<Vec<_>>();
-                    Series::new(name, values)
-                }
-                ArrowDataType::Int64 => {
-                    let values = array
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .ok_or_else(|| format!("{} is not Arrow int64", field.name()))?
-                        .iter()
-                        .collect::<Vec<_>>();
-                    Series::new(name, values)
-                }
-                ArrowDataType::Boolean => {
-                    let values = array
-                        .as_any()
-                        .downcast_ref::<BooleanArray>()
-                        .ok_or_else(|| format!("{} is not Arrow bool", field.name()))?
-                        .iter()
-                        .collect::<Vec<_>>();
-                    Series::new(name, values)
-                }
-                other => {
-                    return Err(format!(
-                        "{} uses unsupported replay Arrow type: {other}",
-                        field.name()
-                    ))
-                }
-            };
-            Ok(series.into())
-        })
-        .collect::<Result<Vec<Column>, String>>()?;
-    DataFrame::new(batch.num_rows(), columns).map_err(|error| error.to_string())
-}
-
-fn empty_frame_for_table(spec: &TableSpec) -> Result<DataFrame, String> {
+fn empty_frame_for_table(spec: &TableSpec) -> Result<ArrowTable, String> {
     let columns = spec
         .ordered_fields
         .iter()
         .map(|field| {
             let data_type = match field.arrow_type.as_str() {
-                "utf8" => DataType::String,
+                "utf8" => DataType::Utf8,
                 "timestamp_ns_utc" => {
-                    DataType::Datetime(TimeUnit::Nanoseconds, Some(TimeZone::UTC))
+                    DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
                 }
                 "float64" => DataType::Float64,
                 "int64" => DataType::Int64,
                 "bool" => DataType::Boolean,
                 other => return Err(format!("unsupported empty table Arrow type: {other}")),
             };
-            Ok(Series::new_empty(field.name.clone().into(), &data_type).into())
+            Ok(ArrowColumn::from_array(&field.name, arrow_array::new_empty_array(&data_type)))
         })
-        .collect::<Result<Vec<Column>, String>>()?;
-    DataFrame::new(0, columns).map_err(|error| error.to_string())
+        .collect::<Result<Vec<ArrowColumn>, String>>()?;
+    ArrowTable::new(0, columns).map_err(|error| error.to_string())
 }
 
-fn string_values(frame: &DataFrame, name: &str) -> Result<Vec<String>, String> {
+fn string_values(frame: &ArrowTable, name: &str) -> Result<Vec<String>, String> {
     let values = frame
         .column(name)
         .map_err(|error| error.to_string())?
-        .cast(&DataType::String)
+        .cast(&DataType::Utf8)
         .map_err(|error| error.to_string())?;
     values
         .str()
@@ -1887,11 +1796,11 @@ fn string_values(frame: &DataFrame, name: &str) -> Result<Vec<String>, String> {
 
 // Keep the cast owner alive while downstream iterators borrow its buffers.
 // Casting retains the existing transport conversion contract.
-fn reference_string_column(frame: &DataFrame, name: &str) -> Result<Column, String> {
+fn reference_string_column(frame: &ArrowTable, name: &str) -> Result<ArrowColumn, String> {
     let column = frame
         .column(name)
         .map_err(|error| error.to_string())?
-        .cast(&DataType::String)
+        .cast(&DataType::Utf8)
         .map_err(|error| error.to_string())?;
     let values = column.str().map_err(|error| error.to_string())?;
     if values.null_count() != 0 {
@@ -1900,10 +1809,10 @@ fn reference_string_column(frame: &DataFrame, name: &str) -> Result<Column, Stri
     Ok(column)
 }
 
-fn reference_timestamp_column(frame: &DataFrame, name: &str) -> Result<Column, String> {
+fn reference_timestamp_column(frame: &ArrowTable, name: &str) -> Result<ArrowColumn, String> {
     let source = frame.column(name).map_err(|error| error.to_string())?;
-    if !matches!(source.dtype(), DataType::Datetime(TimeUnit::Nanoseconds, timezone)
-        if TimeZone::eq_none_as_utc(timezone.as_ref(), Some(&TimeZone::UTC)))
+    if !matches!(source.dtype(), DataType::Timestamp(TimeUnit::Nanosecond, timezone)
+        if timezone.as_deref().is_none_or(|zone| zone == "UTC"))
     {
         return Err(format!(
             "{name} must use timestamp[ns, UTC] in the sealed v3 table, found {:?}",
@@ -1929,14 +1838,11 @@ fn reference_timestamp_column(frame: &DataFrame, name: &str) -> Result<Column, S
     Ok(column)
 }
 
-fn timestamp_strings(frame: &DataFrame, name: &str) -> Result<Vec<String>, String> {
+fn timestamp_strings(frame: &ArrowTable, name: &str) -> Result<Vec<String>, String> {
     let column = frame.column(name).map_err(|error| error.to_string())?;
     let valid = match column.dtype() {
-        DataType::Datetime(TimeUnit::Nanoseconds, timezone) => {
-            // The Arrow replay immediately before this read requires UTC.
-            // Polars without its timezone feature materializes UTC as `None`,
-            // which is explicitly UTC-equivalent in the Polars type contract.
-            TimeZone::eq_none_as_utc(timezone.as_ref(), Some(&TimeZone::UTC))
+        DataType::Timestamp(TimeUnit::Nanosecond, timezone) => {
+            timezone.as_deref().is_none_or(|zone| zone == "UTC")
         }
         _ => false,
     };
@@ -1961,7 +1867,7 @@ fn timestamp_strings(frame: &DataFrame, name: &str) -> Result<Vec<String>, Strin
 }
 
 #[cfg(test)]
-fn float_values(frame: &DataFrame, name: &str) -> Result<Vec<f64>, String> {
+fn float_values(frame: &ArrowTable, name: &str) -> Result<Vec<f64>, String> {
     frame
         .column(name)
         .map_err(|error| error.to_string())?
@@ -1978,7 +1884,7 @@ fn float_values(frame: &DataFrame, name: &str) -> Result<Vec<f64>, String> {
         .collect()
 }
 
-fn backed_float_values(frame: &DataFrame, name: &str) -> Result<StoredField, String> {
+fn backed_float_values(frame: &ArrowTable, name: &str) -> Result<StoredField, String> {
     let column = frame
         .column(name)
         .map_err(|error| error.to_string())?
@@ -1994,7 +1900,7 @@ fn backed_float_values(frame: &DataFrame, name: &str) -> Result<StoredField, Str
     Ok(StoredField::new(history))
 }
 
-fn session_windows_from_frame(frame: &DataFrame) -> Result<Vec<MarketDataSessionWindowV2>, String> {
+fn session_windows_from_frame(frame: &ArrowTable) -> Result<Vec<MarketDataSessionWindowV2>, String> {
     if frame
         .estimated_size()
         .saturating_add(frame.height().saturating_mul(512))
@@ -2102,7 +2008,7 @@ mod common_available_runtime_windows_tests {
 
 #[cfg(test)]
 fn build_execution_frames(
-    source: &DataFrame,
+    source: &ArrowTable,
     symbols: &[String],
     execution: &MarketDataExecutionStreamV2,
     sessions: &[MarketDataSessionWindowV2],
@@ -2111,7 +2017,7 @@ fn build_execution_frames(
 }
 
 fn build_execution_frames_controlled(
-    source: &DataFrame,
+    source: &ArrowTable,
     symbols: &[String],
     execution: &MarketDataExecutionStreamV2,
     sessions: &[MarketDataSessionWindowV2],
@@ -2155,12 +2061,12 @@ fn build_execution_frames_controlled(
     let events = NumericChunks::new(
         event_values
             .downcast_iter()
-            .map(|chunk| chunk.values().as_slice()),
+            .map(|chunk| chunk.values().as_ref()),
     );
     let available = NumericChunks::new(
         available_values
             .downcast_iter()
-            .map(|chunk| chunk.values().as_slice()),
+            .map(|chunk| chunk.values().as_ref()),
     );
     let ordered_rows = if source.height().saturating_mul(128) > execution_index_heap_budget() {
         disk_execution_order(
@@ -2262,13 +2168,13 @@ fn build_execution_frames_controlled(
         let block_end = (block_start + block_rows).min(row_count);
         let block_len = block_end - block_start;
         let mut timeline_open = (!event_is_open)
-            .then(|| StringChunkedBuilder::new("bar_open_timestamp".into(), block_len));
+            .then(|| StringBuilder::with_capacity(block_len, block_len.saturating_mul(30)));
         let mut timeline_close = event_is_open
-            .then(|| StringChunkedBuilder::new("bar_close_timestamp".into(), block_len));
+            .then(|| StringBuilder::with_capacity(block_len, block_len.saturating_mul(30)));
         let mut timeline_available = (!available_is_event)
-            .then(|| StringChunkedBuilder::new("available_timestamp".into(), block_len));
-        let mut timeline_labels = StringChunkedBuilder::new("session_label".into(), block_len);
-        let mut event_text = StringChunkedBuilder::new("event_timestamp".into(), block_len);
+            .then(|| StringBuilder::with_capacity(block_len, block_len.saturating_mul(30)));
+        let mut timeline_labels = StringBuilder::with_capacity(block_len, block_len.saturating_mul(30));
+        let mut event_text = StringBuilder::with_capacity(block_len, block_len.saturating_mul(30));
         for (position, &first) in first_rows[block_start..block_end].iter().enumerate() {
             let event = events.at(first);
             let available_time = available.at(first);
@@ -2313,13 +2219,13 @@ fn build_execution_frames_controlled(
             timeline_labels.append_value(label);
             event_text.append_value(&event);
         }
-        let renamed = |column: &Column, name: &str| {
+        let renamed = |column: &ArrowColumn, name: &str| {
             let mut shared = column.clone();
-            shared.rename(name.into());
+            shared.rename(name);
             shared
         };
-        let event_column: Column = event_text.finish().into_series().into();
-        let label_column: Column = timeline_labels.finish().into_series().into();
+        let event_column = ArrowColumn::from_array("event_timestamp", Arc::new(event_text.finish()));
+        let label_column = ArrowColumn::from_array("session_label", Arc::new(timeline_labels.finish()));
         let time_column = renamed(
             if execution.row_key_kind == MarketDataIndexKind::SessionLabel {
                 &label_column
@@ -2329,23 +2235,22 @@ fn build_execution_frames_controlled(
             "Time",
         );
         let open_column = timeline_open
-            .map(|builder| builder.finish().into_series().into())
+            .map(|mut builder| ArrowColumn::from_array("bar_open_timestamp", Arc::new(builder.finish())))
             .unwrap_or_else(|| renamed(&event_column, "bar_open_timestamp"));
         let close_column = timeline_close
-            .map(|builder| builder.finish().into_series().into())
+            .map(|mut builder| ArrowColumn::from_array("bar_close_timestamp", Arc::new(builder.finish())))
             .unwrap_or_else(|| renamed(&event_column, "bar_close_timestamp"));
         let available_column = timeline_available
-            .map(|builder| builder.finish().into_series().into())
+            .map(|mut builder| ArrowColumn::from_array("available_timestamp", Arc::new(builder.finish())))
             .unwrap_or_else(|| renamed(&event_column, "available_timestamp"));
-        let mut timeline = DataFrame::new(
+        let mut timeline = ArrowTable::new(
             block_len,
             vec![
                 time_column.clone(),
-                Series::new(
-                    "external_execution_sequence".into(),
+                ArrowColumn::from_values(
+                    "external_execution_sequence",
                     (block_start as u64..block_end as u64).collect::<Vec<_>>(),
-                )
-                .into(),
+                ),
                 open_column,
                 close_column,
                 available_column,
@@ -2359,7 +2264,7 @@ fn build_execution_frames_controlled(
                 let clocks: Vec<Option<i64>> = rows.iter().map(|&row| {
                     if row == usize::MAX { None } else { available_values.get(row) }
                 }).collect();
-                timeline.with_column(Series::new(format!("available_ns:{symbol}").into(), clocks).into())
+                timeline.with_column(ArrowColumn::from_values(&format!("available_ns:{symbol}"), clocks))
                     .map_err(|err| err.to_string())?;
             }
         }
@@ -2392,20 +2297,19 @@ fn build_execution_frames_controlled(
         let values = NumericChunks::new(
             values
                 .downcast_iter()
-                .map(|chunk| chunk.values().as_slice()),
+                .map(|chunk| chunk.values().as_ref()),
         );
         if contiguous_spans.len() == symbols.len() {
             let mut columns = vec![time_column.clone()];
             for symbol in symbols {
-                let offset = i64::try_from(contiguous_spans[symbol.as_str()])
-                    .map_err(|_| "v3 runtime price slice offset exceeds i64".to_string())?;
+                let offset = contiguous_spans[symbol.as_str()];
                 let mut shared = column.slice(offset, row_count);
-                shared.rename(symbol.into());
+                shared.rename(symbol);
                 columns.push(shared);
             }
             tables.insert(
                 name,
-                DataFrame::new(row_count, columns).map_err(|error| error.to_string())?,
+                ArrowTable::new(row_count, columns).map_err(|error| error.to_string())?,
             );
             continue;
         }
@@ -2419,13 +2323,12 @@ fn build_execution_frames_controlled(
             execution_index_checkpoint(control, start_row)?;
             let end_row = (start_row + price_block_rows).min(row_count);
             let length = end_row - start_row;
-            let mut columns: Vec<Column> = Vec::with_capacity(symbols.len());
+            let mut columns: Vec<ArrowColumn> = Vec::with_capacity(symbols.len());
             for symbol in symbols {
                 if let Some(&start) = contiguous_spans.get(symbol.as_str()) {
-                    let offset = i64::try_from(start + start_row)
-                        .map_err(|_| "v3 runtime price slice offset exceeds i64".to_string())?;
+                    let offset = start + start_row;
                     let mut shared = column.slice(offset, length);
-                    shared.rename(symbol.into());
+                    shared.rename(symbol);
                     columns.push(shared);
                     continue;
                 }
@@ -2436,16 +2339,16 @@ fn build_execution_frames_controlled(
                     .iter()
                     .map(|&index| if index == usize::MAX { f64::NAN } else { values.at(index) })
                     .collect::<Vec<_>>();
-                columns.push(Series::new(symbol.into(), values_for_symbol).into());
+                columns.push(ArrowColumn::from_values(symbol, values_for_symbol));
             }
-            price_sink.push(DataFrame::new(length, columns).map_err(|error| error.to_string())?)?;
+            price_sink.push(ArrowTable::new(length, columns).map_err(|error| error.to_string())?)?;
         }
         let frame = price_sink.finish()?;
         let mut columns = vec![time_column.clone()];
         columns.extend(frame.columns().iter().cloned());
         tables.insert(
             name,
-            DataFrame::new(row_count, columns).map_err(|error| error.to_string())?,
+            ArrowTable::new(row_count, columns).map_err(|error| error.to_string())?,
         );
     }
 
@@ -2454,9 +2357,9 @@ fn build_execution_frames_controlled(
 
 #[derive(Clone)]
 struct ExecutionCoverageSourceColumns {
-    row_ids: Column,
-    events: Column,
-    available: Column,
+    row_ids: ArrowColumn,
+    events: ArrowColumn,
+    available: ArrowColumn,
 }
 
 #[derive(Default)]
@@ -2543,8 +2446,8 @@ impl ExecutionCoverageFacts {
 
 #[cfg(test)]
 fn build_execution_coverage_facts(
-    source: &DataFrame,
-    timeline: &DataFrame,
+    source: &ArrowTable,
+    timeline: &ArrowTable,
     symbols: &[String],
     execution: &MarketDataExecutionStreamV2,
     sessions: &[MarketDataSessionWindowV2],
@@ -2555,8 +2458,8 @@ fn build_execution_coverage_facts(
 }
 
 fn build_execution_coverage_facts_controlled(
-    source: &DataFrame,
-    timeline: &DataFrame,
+    source: &ArrowTable,
+    timeline: &ArrowTable,
     symbols: &[String],
     execution: &MarketDataExecutionStreamV2,
     sessions: &[MarketDataSessionWindowV2],
@@ -2757,19 +2660,19 @@ struct ReferenceRowIndex<'data> {
     feature_id: &'data str,
     positions: HashMap<&'data str, usize>,
     disk_positions: Option<DiskSourcePositions>,
-    source_ids: &'data StringChunked,
-    sessions: &'data StringChunked,
-    events: &'data Int64Chunked,
-    available: &'data Int64Chunked,
+    source_ids: &'data StringColumn,
+    sessions: &'data StringColumn,
+    events: &'data IntColumn,
+    available: &'data IntColumn,
 }
 
 impl<'data> ReferenceRowIndex<'data> {
     fn new(
         feature_id: &'data str,
-        source_ids: &'data StringChunked,
-        sessions: &'data StringChunked,
-        events: &'data Int64Chunked,
-        available: &'data Int64Chunked,
+        source_ids: &'data StringColumn,
+        sessions: &'data StringColumn,
+        events: &'data IntColumn,
+        available: &'data IntColumn,
     ) -> Result<Self, String> {
         Self::new_with_position_budget(
             feature_id,
@@ -2783,10 +2686,10 @@ impl<'data> ReferenceRowIndex<'data> {
 
     fn new_with_position_budget(
         feature_id: &'data str,
-        source_ids: &'data StringChunked,
-        sessions: &'data StringChunked,
-        events: &'data Int64Chunked,
-        available: &'data Int64Chunked,
+        source_ids: &'data StringColumn,
+        sessions: &'data StringColumn,
+        events: &'data IntColumn,
+        available: &'data IntColumn,
         budget: usize,
     ) -> Result<Self, String> {
         if [sessions.len(), events.len(), available.len()]
@@ -3040,7 +2943,7 @@ impl ProjectionOperationObserver for ProjectionOperationCounts {
 }
 
 fn index_destination_sessions_with_observer<O: ProjectionOperationObserver>(
-    session_labels: &StringChunked,
+    session_labels: &StringColumn,
     observer: &mut O,
 ) -> Result<DestinationSessionIndex, String> {
     observer.destination_index_built();
@@ -3162,11 +3065,11 @@ fn select_reference_evidence<'data>(
     select_reference_evidence_with_observer(indices, raw_rows, cutoff_ns, &mut observer)
 }
 
-fn optional_string_values(frame: &DataFrame, name: &str) -> Result<Vec<Option<String>>, String> {
+fn optional_string_values(frame: &ArrowTable, name: &str) -> Result<Vec<Option<String>>, String> {
     let values = frame
         .column(name)
         .map_err(|error| error.to_string())?
-        .cast(&DataType::String)
+        .cast(&DataType::Utf8)
         .map_err(|error| error.to_string())?;
     Ok(values
         .str()
@@ -3176,7 +3079,7 @@ fn optional_string_values(frame: &DataFrame, name: &str) -> Result<Vec<Option<St
         .collect())
 }
 
-fn bool_values(frame: &DataFrame, name: &str) -> Result<Vec<bool>, String> {
+fn bool_values(frame: &ArrowTable, name: &str) -> Result<Vec<bool>, String> {
     frame
         .column(name)
         .map_err(|error| error.to_string())?
@@ -3188,14 +3091,14 @@ fn bool_values(frame: &DataFrame, name: &str) -> Result<Vec<bool>, String> {
 }
 
 fn optional_timestamp_strings(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     name: &str,
 ) -> Result<Vec<Option<String>>, String> {
     let column = frame.column(name).map_err(|error| error.to_string())?;
     let valid = matches!(
         column.dtype(),
-        DataType::Datetime(TimeUnit::Nanoseconds, timezone)
-            if TimeZone::eq_none_as_utc(timezone.as_ref(), Some(&TimeZone::UTC))
+        DataType::Timestamp(TimeUnit::Nanosecond, timezone)
+            if timezone.as_deref().is_none_or(|zone| zone == "UTC")
     );
     if !valid {
         return Err(format!(
@@ -3214,18 +3117,18 @@ fn optional_timestamp_strings(
 }
 
 fn optional_coverage_timestamp_strings(
-    frame: &DataFrame,
+    frame: &ArrowTable,
     name: &str,
 ) -> Result<Vec<Option<String>>, String> {
     let column = frame.column(name).map_err(|error| error.to_string())?;
     if matches!(
         column.dtype(),
-        DataType::Datetime(TimeUnit::Nanoseconds, timezone)
-            if TimeZone::eq_none_as_utc(timezone.as_ref(), Some(&TimeZone::UTC))
+        DataType::Timestamp(TimeUnit::Nanosecond, timezone)
+            if timezone.as_deref().is_none_or(|zone| zone == "UTC")
     ) {
         return optional_timestamp_strings(frame, name);
     }
-    if matches!(column.dtype(), DataType::String) {
+    if matches!(column.dtype(), DataType::Utf8) {
         return optional_string_values(frame, name);
     }
     Err(format!(
@@ -3250,7 +3153,7 @@ struct EligibilityMappingEvidence {
 #[derive(Clone)]
 struct ReferenceProjectionContext {
     spill_storage: Option<Arc<ReplaySpillStorage>>,
-    execution_times: Column,
+    execution_times: ArrowColumn,
     first_execution_session: Option<String>,
     destination_row_indices: DestinationSessionIndex,
     sessions: HashMap<String, MarketDataSessionWindowV2>,
@@ -3259,8 +3162,8 @@ struct ReferenceProjectionContext {
 }
 
 fn build_reference_projection_context_with_observer<O: ProjectionOperationObserver>(
-    eligibility_mapping: &DataFrame,
-    execution_timeline: &DataFrame,
+    eligibility_mapping: &ArrowTable,
+    execution_timeline: &ArrowTable,
     session_windows: &[MarketDataSessionWindowV2],
     observer: &mut O,
 ) -> Result<ReferenceProjectionContext, String> {
@@ -3274,7 +3177,7 @@ fn build_reference_projection_context_with_observer<O: ProjectionOperationObserv
     let execution_times = execution_timeline
         .column("Time")
         .map_err(|error| error.to_string())?
-        .cast(&DataType::String)
+        .cast(&DataType::Utf8)
         .map_err(|error| error.to_string())?;
     let execution_session_column = execution_timeline
         .column("session_label")
@@ -3370,8 +3273,8 @@ fn build_reference_projection_context_with_observer<O: ProjectionOperationObserv
 }
 
 fn build_reference_projection_context(
-    eligibility_mapping: &DataFrame,
-    execution_timeline: &DataFrame,
+    eligibility_mapping: &ArrowTable,
+    execution_timeline: &ArrowTable,
     session_windows: &[MarketDataSessionWindowV2],
 ) -> Result<ReferenceProjectionContext, String> {
     let mut observer = NoopProjectionOperationObserver;
@@ -3446,7 +3349,7 @@ fn validated_asof_destination_label(
 #[cfg(test)]
 fn source_domain_computation_values<'data>(
     source_values: &'data [f64],
-    available_timestamps: &Int64Chunked,
+    available_timestamps: &IntColumn,
     context: &ReferenceProjectionContext,
     seed_context: Option<&EvaluationSeedContext>,
 ) -> Result<Cow<'data, [f64]>, String> {
@@ -3489,7 +3392,7 @@ fn source_domain_computation_values<'data>(
 
 fn backed_source_domain_values(
     source_values: &StoredField,
-    available_timestamps: &Int64Chunked,
+    available_timestamps: &IntColumn,
     context: &ReferenceProjectionContext,
     seed_context: Option<&EvaluationSeedContext>,
 ) -> Result<StoredField, String> {
@@ -3546,7 +3449,7 @@ fn compute_reference_source_fields(
     reference: &crate::market_data_kernel::ReferenceStream,
     source_values: &StoredField,
     computation_values: &StoredField,
-    source_session_labels: &StringChunked,
+    source_session_labels: &StringColumn,
     specs: &[ComputedFieldSpec],
 ) -> Result<BTreeMap<String, StoredField>, String> {
     for spec in specs {
@@ -3650,7 +3553,7 @@ fn project_validated_reference_selections(
     projected_eligible: Vec<bool>,
     selections: &[ValidatedReferenceSelection<'_>],
     _observer: &mut impl ProjectionOperationObserver,
-) -> Result<BTreeMap<String, DataFrame>, String> {
+) -> Result<BTreeMap<String, ArrowTable>, String> {
     #[cfg(test)]
     _observer.projection_output_allocating();
     let length = context.execution_times.len();
@@ -3681,36 +3584,32 @@ fn project_validated_reference_selections(
                 .get(selected_rows[row])
                 .map(|selection| selection.mapping)
         });
-        let ids: Column = Series::new(
-            "source_row_id".into(),
+        let ids: ArrowColumn = ArrowColumn::from_values(
+            "source_row_id",
             evidence
                 .clone()
                 .map(|mapping| mapping.map(|mapping| mapping.source_row_id.as_str()))
                 .collect::<Vec<_>>(),
-        )
-        .into();
-        let events: Column = Series::new(
-            "event_timestamp".into(),
+        );
+        let events: ArrowColumn = ArrowColumn::from_values(
+            "event_timestamp",
             evidence
                 .clone()
                 .map(|mapping| mapping.map(|mapping| mapping.selected_event_timestamp.as_str()))
                 .collect::<Vec<_>>(),
-        )
-        .into();
-        let available: Column = Series::new(
-            "available_timestamp".into(),
+        );
+        let available: ArrowColumn = ArrowColumn::from_values(
+            "available_timestamp",
             evidence
                 .map(|mapping| mapping.map(|mapping| mapping.selected_available_timestamp.as_str()))
                 .collect::<Vec<_>>(),
-        )
-        .into();
-        let eligible: Column = Series::new(
-            eligibility_scratch_name.clone().into(),
+        );
+        let eligible: ArrowColumn = ArrowColumn::from_values(
+            &eligibility_scratch_name,
             projected_eligible[start..end].to_vec(),
-        )
-        .into();
+        );
         let mut columns = vec![
-            context.execution_times.slice(start as i64, end - start),
+            context.execution_times.slice(start, end - start),
             eligible,
             ids,
             events,
@@ -3724,20 +3623,20 @@ fn project_validated_reference_selections(
                         .map(|selection| values[selection.source_index])
                 })
                 .collect::<Vec<_>>();
-            columns.push(Series::new(name.clone().into(), output).into());
+            columns.push(ArrowColumn::from_values(name, output));
         }
-        sink.push(DataFrame::new(end - start, columns).map_err(|error| error.to_string())?)?;
+        sink.push(ArrowTable::new(end - start, columns).map_err(|error| error.to_string())?)?;
     }
     drop(source_fields);
     let combined = sink.finish()?;
     let mut output = BTreeMap::new();
-    for name in combined.get_column_names().iter().skip(5) {
+    for name in combined.get_column_names().skip(5) {
         let mut eligible = combined
             .column(&eligibility_scratch_name)
             .map_err(|error| error.to_string())?
             .clone();
-        eligible.rename(format!("{name}__eligible").into());
-        let frame = DataFrame::new(
+        eligible.rename(&format!("{name}__eligible"));
+        let frame = ArrowTable::new(
             length,
             vec![
                 context.execution_times.clone(),
@@ -3772,7 +3671,7 @@ fn build_asof_reference_frames(
     source_fields: BTreeMap<String, StoredField>,
     raw_rows: ReferenceRowIndex<'_>,
     observer: &mut impl ProjectionOperationObserver,
-) -> Result<BTreeMap<String, DataFrame>, String> {
+) -> Result<BTreeMap<String, ArrowTable>, String> {
     let previous_session = reference.feature_identity.alignment.uses_previous_source_session();
     // Calendar selections have already been recomputed from the sealed tables by replay.
     let indexed = if !previous_session && raw_rows.disk_positions.is_none() {
@@ -3936,13 +3835,13 @@ fn build_asof_reference_frames(
 }
 
 fn build_reference_frames_from_context_with_observer<O: ProjectionOperationObserver>(
-    source: &DataFrame,
+    source: &ArrowTable,
     reference: &crate::market_data_kernel::ReferenceStream,
     context: &ReferenceProjectionContext,
     specs: &[ComputedFieldSpec],
     seed_context: Option<&EvaluationSeedContext>,
     observer: &mut O,
-) -> Result<BTreeMap<String, DataFrame>, String> {
+) -> Result<BTreeMap<String, ArrowTable>, String> {
     let feature_column = reference_string_column(source, "feature_id")?;
     let id_column = reference_string_column(source, "source_row_id")?;
     let session_column = reference_string_column(source, "source_session_label")?;
@@ -4215,11 +4114,11 @@ fn build_reference_frames_from_context_with_observer<O: ProjectionOperationObser
 
 #[cfg(test)]
 fn build_reference_frame_from_context_with_observer<O: ProjectionOperationObserver>(
-    source: &DataFrame,
+    source: &ArrowTable,
     reference: &crate::market_data_kernel::ReferenceStream,
     context: &ReferenceProjectionContext,
     observer: &mut O,
-) -> Result<DataFrame, String> {
+) -> Result<ArrowTable, String> {
     build_reference_frames_from_context_with_observer(
         source,
         reference,
@@ -4234,22 +4133,22 @@ fn build_reference_frame_from_context_with_observer<O: ProjectionOperationObserv
 
 #[cfg(test)]
 fn build_reference_frame_from_context(
-    source: &DataFrame,
+    source: &ArrowTable,
     reference: &crate::market_data_kernel::ReferenceStream,
     context: &ReferenceProjectionContext,
-) -> Result<DataFrame, String> {
+) -> Result<ArrowTable, String> {
     let mut observer = NoopProjectionOperationObserver;
     build_reference_frame_from_context_with_observer(source, reference, context, &mut observer)
 }
 
 #[cfg(test)]
 fn build_reference_frame(
-    source: &DataFrame,
-    eligibility_mapping: &DataFrame,
+    source: &ArrowTable,
+    eligibility_mapping: &ArrowTable,
     reference: &crate::market_data_kernel::ReferenceStream,
-    execution_timeline: &DataFrame,
+    execution_timeline: &ArrowTable,
     session_windows: &[MarketDataSessionWindowV2],
-) -> Result<DataFrame, String> {
+) -> Result<ArrowTable, String> {
     let context = build_reference_projection_context(
         eligibility_mapping,
         execution_timeline,
@@ -4918,24 +4817,22 @@ mod tests {
         (output, sealed, bundle_root)
     }
 
-    fn timestamp_column(name: &str, values: &[i64]) -> Column {
-        Series::new(name.into(), values)
-            .cast(&DataType::Datetime(
-                TimeUnit::Nanoseconds,
-                Some(TimeZone::UTC),
+    fn timestamp_column(name: &str, values: &[i64]) -> ArrowColumn {
+        ArrowColumn::from_values(name, values)
+            .cast(&DataType::Timestamp(
+                TimeUnit::Nanosecond,
+                Some("UTC".into()),
             ))
             .unwrap()
-            .into()
     }
 
-    fn optional_timestamp_column(name: &str, values: &[Option<i64>]) -> Column {
-        Series::new(name.into(), values)
-            .cast(&DataType::Datetime(
-                TimeUnit::Nanoseconds,
-                Some(TimeZone::UTC),
+    fn optional_timestamp_column(name: &str, values: &[Option<i64>]) -> ArrowColumn {
+        ArrowColumn::from_values(name, values)
+            .cast(&DataType::Timestamp(
+                TimeUnit::Nanosecond,
+                Some("UTC".into()),
             ))
             .unwrap()
-            .into()
     }
 
     #[test]
@@ -4963,7 +4860,7 @@ mod tests {
         ];
         let batch = RecordBatch::try_new(schema, arrays).unwrap();
 
-        let frame = validated_record_batch_to_frame(&batch).unwrap();
+        let frame = ArrowTable::from_batch(&batch);
 
         assert_eq!(frame.height(), 2);
         assert_eq!(
@@ -4972,8 +4869,8 @@ mod tests {
         );
         assert!(matches!(
             frame.column("timestamp").unwrap().dtype(),
-            DataType::Datetime(TimeUnit::Nanoseconds, timezone)
-                if TimeZone::eq_none_as_utc(timezone.as_ref(), Some(&TimeZone::UTC))
+            DataType::Timestamp(TimeUnit::Nanosecond, timezone)
+                if timezone.as_deref().is_none_or(|zone| zone == "UTC")
         ));
         assert_eq!(
             frame
@@ -5208,61 +5105,57 @@ mod tests {
         }
     }
 
-    fn reference_rows() -> DataFrame {
+    fn reference_rows() -> ArrowTable {
         let first_event = parse_utc_nanos("2024-03-08T06:30:00Z").unwrap();
         let first_available = parse_utc_nanos("2024-03-08T06:30:01Z").unwrap();
         let second_event = parse_utc_nanos("2024-03-08T14:29:59Z").unwrap();
         let second_available = parse_utc_nanos("2024-03-08T14:30:00Z").unwrap();
         let third_event = parse_utc_nanos("2024-03-11T13:29:59Z").unwrap();
         let third_available = parse_utc_nanos("2024-03-11T13:30:00Z").unwrap();
-        DataFrame::new(
+        ArrowTable::new(
             3,
             vec![
-                Series::new("feature_id".into(), vec!["reference_market_direction"; 3]).into(),
-                Series::new("symbol".into(), vec!["KOSPI"; 3]).into(),
-                Series::new("value".into(), vec![-1.0, 99.0, 1.0]).into(),
+                ArrowColumn::from_values("feature_id", vec!["reference_market_direction"; 3]),
+                ArrowColumn::from_values("symbol", vec!["KOSPI"; 3]),
+                ArrowColumn::from_values("value", vec![-1.0, 99.0, 1.0]),
                 timestamp_column("event_timestamp", &[first_event, second_event, third_event]),
                 timestamp_column(
                     "available_timestamp",
                     &[first_available, second_available, third_available],
                 ),
-                Series::new(
-                    "source_session_label".into(),
+                ArrowColumn::from_values(
+                    "source_session_label",
                     vec!["2024-03-08", "2024-03-08", "2024-03-11"],
-                )
-                .into(),
-                Series::new(
-                    "source_row_id".into(),
+                ),
+                ArrowColumn::from_values(
+                    "source_row_id",
                     vec!["kospi-1", "kospi-2", "kospi-3"],
-                )
-                .into(),
+                ),
             ],
         )
         .unwrap()
     }
 
-    fn eligibility_rows() -> DataFrame {
+    fn eligibility_rows() -> ArrowTable {
         let first_event = parse_utc_nanos("2024-03-08T06:30:00Z").unwrap();
         let first_available = parse_utc_nanos("2024-03-08T06:30:01Z").unwrap();
         let third_event = parse_utc_nanos("2024-03-11T13:29:59Z").unwrap();
         let third_available = parse_utc_nanos("2024-03-11T13:30:00Z").unwrap();
         let first_open = parse_utc_nanos("2024-03-08T14:30:00Z").unwrap();
         let second_open = parse_utc_nanos("2024-03-11T13:30:00Z").unwrap();
-        DataFrame::new(
+        ArrowTable::new(
             2,
             vec![
-                Series::new("feature_id".into(), vec!["reference_market_direction"; 2]).into(),
-                Series::new("source_row_id".into(), vec!["kospi-1", "kospi-3"]).into(),
-                Series::new(
-                    "source_session_label".into(),
+                ArrowColumn::from_values("feature_id", vec!["reference_market_direction"; 2]),
+                ArrowColumn::from_values("source_row_id", vec!["kospi-1", "kospi-3"]),
+                ArrowColumn::from_values(
+                    "source_session_label",
                     vec!["2024-03-08", "2024-03-11"],
-                )
-                .into(),
-                Series::new(
-                    "destination_session_label".into(),
+                ),
+                ArrowColumn::from_values(
+                    "destination_session_label",
                     vec![Some("2024-03-08"), Some("2024-03-11")],
-                )
-                .into(),
+                ),
                 optional_timestamp_column(
                     "order_cutoff_timestamp",
                     &[
@@ -5279,35 +5172,32 @@ mod tests {
                     "selected_available_timestamp",
                     &[first_available, third_available],
                 ),
-                Series::new("eligible".into(), vec![true, false]).into(),
-                Series::new(
-                    "reason".into(),
+                ArrowColumn::from_values("eligible", vec![true, false]),
+                ArrowColumn::from_values(
+                    "reason",
                     vec!["eligible_available_by_cutoff", "available_after_cutoff"],
-                )
-                .into(),
+                ),
             ],
         )
         .unwrap()
     }
 
-    fn reference_execution_timeline() -> DataFrame {
-        DataFrame::new(
+    fn reference_execution_timeline() -> ArrowTable {
+        ArrowTable::new(
             3,
             vec![
-                Series::new(
-                    "Time".into(),
+                ArrowColumn::from_values(
+                    "Time",
                     vec![
                         "2024-03-08T14:30:00Z",
                         "2024-03-08T14:31:00Z",
                         "2024-03-11T13:30:00Z",
                     ],
-                )
-                .into(),
-                Series::new(
-                    "session_label".into(),
+                ),
+                ArrowColumn::from_values(
+                    "session_label",
                     vec!["2024-03-08", "2024-03-08", "2024-03-11"],
-                )
-                .into(),
+                ),
             ],
         )
         .unwrap()
@@ -5328,20 +5218,20 @@ mod tests {
         ]
     }
 
-    fn execution_frame(symbols: &[&str], events: &[i64], available: &[i64]) -> DataFrame {
+    fn execution_frame(symbols: &[&str], events: &[i64], available: &[i64]) -> ArrowTable {
         let height = symbols.len();
-        DataFrame::new(
+        ArrowTable::new(
             height,
             vec![
-                Series::new("symbol".into(), symbols).into(),
-                Series::new("session_label".into(), vec!["2024-03-08"; height]).into(),
+                ArrowColumn::from_values("symbol", symbols),
+                ArrowColumn::from_values("session_label", vec!["2024-03-08"; height]),
                 timestamp_column("event_timestamp", events),
                 timestamp_column("available_timestamp", available),
-                Series::new("open".into(), vec![100.0; height]).into(),
-                Series::new("high".into(), vec![101.0; height]).into(),
-                Series::new("low".into(), vec![99.0; height]).into(),
-                Series::new("close".into(), vec![100.5; height]).into(),
-                Series::new("volume".into(), vec![10.0; height]).into(),
+                ArrowColumn::from_values("open", vec![100.0; height]),
+                ArrowColumn::from_values("high", vec![101.0; height]),
+                ArrowColumn::from_values("low", vec![99.0; height]),
+                ArrowColumn::from_values("close", vec![100.5; height]),
+                ArrowColumn::from_values("volume", vec![10.0; height]),
             ],
         )
         .unwrap()
@@ -5371,16 +5261,16 @@ mod tests {
             .collect::<Vec<_>>();
         let mut source = execution_frame(&symbols, &events, &available);
         source
-            .with_column(Series::new("source_row_id".into(), ids).into())
+            .with_column(ArrowColumn::from_values("source_row_id", ids))
             .unwrap();
         let times = (0..8)
             .map(|i| format_timestamp(base + i * 60_000_000_000).unwrap())
             .collect::<Vec<_>>();
-        let timeline = DataFrame::new(
+        let timeline = ArrowTable::new(
             8,
             vec![
-                Series::new("Time".into(), times).into(),
-                Series::new("session_label".into(), vec!["2024-03-08"; 8]).into(),
+                ArrowColumn::from_values("Time", times),
+                ArrowColumn::from_values("session_label", vec!["2024-03-08"; 8]),
             ],
         )
         .unwrap();
@@ -5398,16 +5288,11 @@ mod tests {
             ("event_timestamp", &stored.events),
             ("available_timestamp", &stored.available),
         ] {
-            assert!(
-                std::ptr::eq(
-                    source
-                        .column(original_name)
-                        .unwrap()
-                        .as_materialized_series()
-                        .chunks()[0]
-                        .as_ref(),
-                    column.as_materialized_series().chunks()[0].as_ref()
-                ),
+            let source_array = &source.column(original_name).unwrap().chunks()[0];
+            let projected = &column.chunks()[0];
+            assert_eq!(
+                source_array.to_data().buffers()[0].as_ptr(),
+                projected.to_data().buffers()[0].as_ptr(),
                 "coverage copied an immutable source buffer"
             );
         }
@@ -5446,7 +5331,7 @@ mod tests {
             .map(|i| if i == 0 { None } else { Some("present") })
             .collect::<Vec<_>>();
         null_id_source
-            .with_column(Series::new("source_row_id".into(), ids).into())
+            .with_column(ArrowColumn::from_values("source_row_id", ids))
             .unwrap();
         let error = build_execution_coverage_facts(
             &null_id_source,
@@ -5464,13 +5349,13 @@ mod tests {
             .enumerate()
             .map(|(i, value)| if i == 0 { None } else { Some(*value) })
             .collect::<Vec<_>>();
-        let times = Series::new("available_timestamp".into(), values)
-            .cast(&DataType::Datetime(
-                TimeUnit::Nanoseconds,
-                Some(TimeZone::UTC),
+        let times = ArrowColumn::from_values("available_timestamp", values)
+            .cast(&DataType::Timestamp(
+                TimeUnit::Nanosecond,
+                Some("UTC".into()),
             ))
             .unwrap();
-        null_time_source.with_column(times.into()).unwrap();
+        null_time_source.with_column(times).unwrap();
         let error = build_execution_coverage_facts(
             &null_time_source,
             &timeline,
@@ -5483,7 +5368,7 @@ mod tests {
         assert_eq!(error, "available_timestamp contains null");
         let mut missing_timeline = timeline.clone();
         missing_timeline
-            .with_column(Series::new("Time".into(), vec!["absent"; 8]).into())
+            .with_column(ArrowColumn::from_values("Time", vec!["absent"; 8]))
             .unwrap();
         let error = build_execution_coverage_facts(
             &source,
@@ -5498,7 +5383,7 @@ mod tests {
         let mut noncanonical = timeline.clone();
         noncanonical
             .with_column(
-                Series::new("Time".into(), vec!["2024-03-08T14:30:00.000000000Z"; 8]).into(),
+                ArrowColumn::from_values("Time", vec!["2024-03-08T14:30:00.000000000Z"; 8]),
             )
             .unwrap();
         let error = build_execution_coverage_facts(
@@ -5519,11 +5404,11 @@ mod tests {
         chunked.vstack_mut(&source).unwrap();
         let mut session_stream = execution_stream(BarTimestampConventionV1::BarClose);
         session_stream.row_key_kind = MarketDataIndexKind::SessionLabel;
-        let session_timeline = DataFrame::new(
+        let session_timeline = ArrowTable::new(
             1,
             vec![
-                Series::new("Time".into(), ["2024-03-08"]).into(),
-                Series::new("session_label".into(), ["2024-03-08"]).into(),
+                ArrowColumn::from_values("Time", ["2024-03-08"]),
+                ArrowColumn::from_values("session_label", ["2024-03-08"]),
             ],
         )
         .unwrap();
@@ -5585,12 +5470,12 @@ mod tests {
     #[test]
     fn reference_native_columns_preserve_null_type_and_canonical_clock_contracts() {
         let ticks = [i64::MIN, -1, 0, 1, i64::MAX];
-        let mut clocks = DataFrame::new(3, vec![timestamp_column("clock", &ticks[..3])]).unwrap();
+        let mut clocks = ArrowTable::new(3, vec![timestamp_column("clock", &ticks[..3])]).unwrap();
         clocks
-            .vstack_mut(&DataFrame::new(2, vec![timestamp_column("clock", &ticks[3..])]).unwrap())
+            .vstack_mut(&ArrowTable::new(2, vec![timestamp_column("clock", &ticks[3..])]).unwrap())
             .unwrap();
         let native = reference_timestamp_column(&clocks, "clock").unwrap();
-        assert!(native.as_materialized_series().chunks().len() > 1);
+        assert!(native.chunks().len() > 1);
         let actual = native
             .i64()
             .unwrap()
@@ -5599,18 +5484,18 @@ mod tests {
             .map(|ns| format_timestamp(ns).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(actual, timestamp_strings(&clocks, "clock").unwrap());
-        let nullable = Series::new("clock".into(), [Some(0i64), None])
-            .cast(&DataType::Datetime(TimeUnit::Nanoseconds, None))
+        let nullable = ArrowColumn::from_values("clock", [Some(0i64), None])
+            .cast(&DataType::Timestamp(TimeUnit::Nanosecond, None))
             .unwrap();
-        let nullable = DataFrame::new(2, vec![nullable.into()]).unwrap();
+        let nullable = ArrowTable::new(2, vec![nullable]).unwrap();
         assert_eq!(
             reference_timestamp_column(&nullable, "clock").unwrap_err(),
             timestamp_strings(&nullable, "clock").unwrap_err()
         );
-        let wrong_unit = Series::new("clock".into(), [0i64])
-            .cast(&DataType::Datetime(TimeUnit::Milliseconds, None))
+        let wrong_unit = ArrowColumn::from_values("clock", [0i64])
+            .cast(&DataType::Timestamp(TimeUnit::Millisecond, None))
             .unwrap();
-        let wrong_unit = DataFrame::new(1, vec![wrong_unit.into()]).unwrap();
+        let wrong_unit = ArrowTable::new(1, vec![wrong_unit]).unwrap();
         assert_eq!(
             reference_timestamp_column(&wrong_unit, "clock").unwrap_err(),
             timestamp_strings(&wrong_unit, "clock").unwrap_err()
@@ -5679,19 +5564,19 @@ mod tests {
             .cast(&DataType::Int64)
             .unwrap();
         assert_eq!(
-            events.i64().unwrap().cont_slice().unwrap().as_ptr(),
-            physical.i64().unwrap().cont_slice().unwrap().as_ptr(),
+            events.i64().unwrap().downcast_iter().next().unwrap().values().as_ptr(),
+            physical.i64().unwrap().downcast_iter().next().unwrap().values().as_ptr(),
             "native clock buffer copied"
         );
         for name in ["feature_id", "source_row_id", "source_session_label"] {
             let view = reference_string_column(&frame, name).unwrap();
             assert!(
                 std::ptr::eq(
-                    view.as_materialized_series().chunks()[0].as_ref(),
+                    view.chunks()[0].as_ref(),
                     frame
                         .column(name)
                         .unwrap()
-                        .as_materialized_series()
+
                         .chunks()[0]
                         .as_ref()
                 ),
@@ -5705,7 +5590,7 @@ mod tests {
         );
     }
 
-    fn compact_reference_fixture(rows: &[(&str, &str, i64, i64)]) -> DataFrame {
+    fn compact_reference_fixture(rows: &[(&str, &str, i64, i64)]) -> ArrowTable {
         df!("id" => rows.iter().map(|row| row.0).collect::<Vec<_>>(),
             "session" => rows.iter().map(|row| row.1).collect::<Vec<_>>(),
             "event" => rows.iter().map(|row| row.2).collect::<Vec<_>>(),
@@ -5715,7 +5600,7 @@ mod tests {
 
     fn compact_reference_index<'a>(
         feature: &'a str,
-        frame: &'a DataFrame,
+        frame: &'a ArrowTable,
     ) -> ReferenceRowIndex<'a> {
         let mut rows = ReferenceRowIndex::new_with_position_budget(
             feature,
@@ -6070,12 +5955,24 @@ mod tests {
         for number in 0..20 {
             let array: arrow_array::ArrayRef =
                 Arc::new(Float64Array::from(vec![number as f64; 8192]));
-            let batch = RecordBatch::try_new(schema.clone(), vec![array; 64]).unwrap();
+            let mut batch = RecordBatch::try_new(schema.clone(), vec![array; 64]).unwrap();
+            if number == 0 {
+                let mut bytes = Vec::new();
+                {
+                    let mut writer = arrow_ipc::writer::FileWriter::try_new(&mut bytes, &schema).unwrap();
+                    writer.write(&batch).unwrap();
+                    writer.finish().unwrap();
+                }
+                // IPC readers may back every column with the same allocation.
+                let mut reader = arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(bytes), None).unwrap();
+                batch = reader.next().unwrap().unwrap();
+            }
             collector.consume_validated_batch(&spec, &batch).unwrap();
             let heap_bytes = collector
                 .frames
                 .values()
-                .map(DataFrame::estimated_size)
+                .flatten()
+                .map(ArrowTable::estimated_size)
                 .sum::<usize>();
             assert!(
                 heap_bytes <= 64 * 1024 * 1024,
@@ -6104,17 +6001,16 @@ mod tests {
         let mut collector = RuntimeReplayFrameCollector::new(BTreeSet::from(["mixed".into()]));
         collector.retained_byte_budget = 0;
         let nan = f64::from_bits(0x7ff8_0000_0000_0042);
-        let expected = DataFrame::new(
+        let expected = ArrowTable::new(
             3,
             vec![
-                Series::new("number".into(), [Some(-0.0), Some(nan), None]).into(),
-                Series::new(
-                    "text".into(),
+                ArrowColumn::from_values("number", [Some(-0.0), Some(nan), None]),
+                ArrowColumn::from_values(
+                    "text",
                     [Some("第一個長來源識別包含真實UTF8文字"), None, Some("last")],
-                )
-                .into(),
+                ),
                 timestamp_column("clock", &[-1, 1, 123_456_789]),
-                Series::new("flag".into(), [Some(true), None, Some(false)]).into(),
+                ArrowColumn::from_values("flag", [Some(true), None, Some(false)]),
             ],
         )
         .unwrap();
@@ -6125,19 +6021,9 @@ mod tests {
         let path = collector.spill_files["mixed"][0].clone();
         let actual = collector.take("mixed").unwrap();
         assert_eq!(actual.schema(), expected.schema());
-        assert_eq!(
-            string_values(
-                &actual.fill_null(FillNullStrategy::Forward(None)).unwrap(),
-                "text"
-            )
-            .unwrap(),
-            vec![
-                "第一個長來源識別包含真實UTF8文字",
-                "第一個長來源識別包含真實UTF8文字",
-                "last"
-            ]
-        );
-        assert_eq!(actual.column("text").unwrap().str().unwrap().get(1), None);
+        let expected_text = expected.column("text").unwrap().str().unwrap();
+        let actual_text = actual.column("text").unwrap().str().unwrap();
+        assert!(actual_text.iter().eq(expected_text.iter()));
         let values = actual.column("number").unwrap().f64().unwrap();
         assert_eq!(values.get(0).unwrap().to_bits(), (-0.0f64).to_bits());
         assert_eq!(values.get(1).unwrap().to_bits(), nan.to_bits());
@@ -6171,7 +6057,7 @@ mod tests {
     #[test]
     fn timestamp_columns_are_rendered_as_canonical_utc_rfc3339() {
         let nanos = parse_utc_nanos("2024-03-08T14:30:00.123456789Z").unwrap();
-        let frame = DataFrame::new(1, vec![timestamp_column("event_timestamp", &[nanos])]).unwrap();
+        let frame = ArrowTable::new(1, vec![timestamp_column("event_timestamp", &[nanos])]).unwrap();
 
         assert_eq!(
             timestamp_strings(&frame, "event_timestamp").unwrap(),
@@ -6184,7 +6070,7 @@ mod tests {
         let before = parse_utc_nanos("2024-03-07T21:00:00Z").unwrap();
         let current = parse_utc_nanos("2024-03-08T21:00:00Z").unwrap();
         let mut source = execution_frame(&["AAA", "AAA", "BBB"], &[before, current, current], &[before, current, current]);
-        source.with_column(Series::new("session_label".into(), &["2024-03-07", "2024-03-08", "2024-03-08"]).into()).unwrap();
+        source.with_column(ArrowColumn::from_values("session_label", &["2024-03-07", "2024-03-08", "2024-03-08"])).unwrap();
         let symbols = vec!["AAA".into(), "BBB".into()];
         let mut stream = execution_stream(BarTimestampConventionV1::BarClose);
         stream.bar_spec.unit = ContractBarUnitV1::Day;
@@ -6223,12 +6109,12 @@ mod tests {
             build_execution_frames(&source, &symbols, &stream, &session_window()).unwrap();
         let expected = vec!["2024-03-08T14:31:00Z", "2024-03-08T14:30:00Z"];
         if let Ok(root) = std::env::var("LO2CIN4BT_EXECUTION_FRAME_BASELINE") {
-            let snapshot = |frame: &DataFrame| {
+            let snapshot = |frame: &ArrowTable| {
                 serde_json::Value::Array(
                 frame.columns().iter().map(|column| serde_json::json!({
-                    "name": column.name().as_str(), "dtype": format!("{:?}", column.dtype()),
+                    "name": column.name(), "dtype": format!("{:?}", column.dtype()),
                     "values": (0..frame.height()).map(|row|
-                        column.get(row).unwrap().to_string()).collect::<Vec<_>>()
+                        column.value_text(row)).collect::<Vec<_>>()
                 })).collect())
             };
             let value = serde_json::json!({"timeline": snapshot(&timeline),
@@ -6250,7 +6136,7 @@ mod tests {
         let shared_chunk = timeline
             .column("Time")
             .unwrap()
-            .as_materialized_series()
+
             .chunks()[0]
             .as_ref();
         for (name, expected_price) in [
@@ -6271,7 +6157,7 @@ mod tests {
             let chunk = frame
                 .column("Time")
                 .unwrap()
-                .as_materialized_series()
+
                 .chunks()[0]
                 .as_ref();
             assert!(
@@ -6411,15 +6297,15 @@ mod tests {
 
     #[test]
     fn execution_column_views_share_buffers_and_cross_uneven_chunks() {
-        let mut strings = Series::new("symbol".into(), ["AAA", "BBB"]);
+        let mut strings = ArrowColumn::from_values("symbol", ["AAA", "BBB"]);
         strings
-            .append(&Series::new("symbol".into(), ["CCC"]))
+            .append(&ArrowColumn::from_values("symbol", ["CCC"]))
             .unwrap();
-        let mut numbers = Series::new("open".into(), [100.0]);
+        let mut numbers = ArrowColumn::from_values("open", [100.0]);
         numbers
-            .append(&Series::new("open".into(), [101.0, 102.0]))
+            .append(&ArrowColumn::from_values("open", [101.0, 102.0]))
             .unwrap();
-        let frame = DataFrame::new(3, vec![strings.into(), numbers.into()]).unwrap();
+        let frame = ArrowTable::new(3, vec![strings, numbers]).unwrap();
         let shared = reference_string_column(&frame, "symbol").unwrap();
         let shared = StringChunks::new(shared.str().unwrap());
         let source = frame.column("symbol").unwrap().str().unwrap();
@@ -6437,16 +6323,16 @@ mod tests {
         let indexed = NumericChunks::new(
             numbers
                 .downcast_iter()
-                .map(|chunk| chunk.values().as_slice()),
+                .map(|chunk| chunk.values().as_ref()),
         );
         assert_eq!(
             [indexed.at(2), indexed.at(0), indexed.at(1)],
             [102.0, 100.0, 101.0]
         );
         for bad in [None, Some(f64::NAN), Some(f64::INFINITY)] {
-            let frame = DataFrame::new(
+            let frame = ArrowTable::new(
                 3,
-                vec![Series::new("open".into(), [Some(100.0), Some(101.0), bad]).into()],
+                vec![ArrowColumn::from_values("open", [Some(100.0), Some(101.0), bad])],
             )
             .unwrap();
             assert_eq!(
@@ -6477,7 +6363,7 @@ mod tests {
                     .map(|(i, s)| format!("{s}-{i}"))
                     .collect::<Vec<_>>();
                 source
-                    .with_column(Series::new("source_row_id".into(), ids).into())
+                    .with_column(ArrowColumn::from_values("source_row_id", ids))
                     .unwrap();
                 for (field, delta) in [
                     ("open", 0.0),
@@ -6490,7 +6376,7 @@ mod tests {
                         .map(|i| 100.0 + i as f64 + delta)
                         .collect::<Vec<_>>();
                     source
-                        .with_column(Series::new(field.into(), prices).into())
+                        .with_column(ArrowColumn::from_values(field, prices))
                         .unwrap();
                 }
                 if chunked_layout {
@@ -6515,7 +6401,7 @@ mod tests {
                     let ranges = original
                         .downcast_iter()
                         .map(|chunk| {
-                            let values = chunk.values().as_slice();
+                            let values = chunk.values().as_ref();
                             let start = values.as_ptr() as usize;
                             (start, start + std::mem::size_of_val(values))
                         })
@@ -6527,7 +6413,7 @@ mod tests {
                             original_values[block * 4..block * 4 + 4]
                         );
                         for chunk in actual.downcast_iter() {
-                            let values = chunk.values().as_slice();
+                            let values = chunk.values().as_ref();
                             let start = values.as_ptr() as usize;
                             let end = start + std::mem::size_of_val(values);
                             assert!(
@@ -6549,7 +6435,7 @@ mod tests {
                 .unwrap();
                 let expected_facts = facts.materialize().unwrap();
                 let raw_symbol_owner =
-                    Arc::downgrade(&source.column("symbol").unwrap().as_materialized_series().0);
+                    Arc::downgrade(&source.column("symbol").unwrap().chunks()[0]);
                 drop(source);
                 assert!(
                     raw_symbol_owner.upgrade().is_none(),
@@ -6583,7 +6469,7 @@ mod tests {
             ],
         );
         frame
-            .with_column(Series::new("open".into(), [200.0, 100.0, 101.0, 201.0]).into())
+            .with_column(ArrowColumn::from_values("open", [200.0, 100.0, 101.0, 201.0]))
             .unwrap();
         let mut chunked = frame.slice(0, 1);
         chunked.vstack_mut(&frame.slice(1, 2)).unwrap();
@@ -6609,7 +6495,7 @@ mod tests {
                     assert_eq!(old.name(), new.name());
                     assert_eq!(old.dtype(), new.dtype());
                     for row in 0..original.height() {
-                        assert_eq!(old.get(row).unwrap(), new.get(row).unwrap());
+                        assert_eq!(old.value_text(row), new.value_text(row));
                     }
                 }
             }
@@ -6741,10 +6627,10 @@ mod tests {
                     .columns()
                     .iter()
                     .map(|column| {
-                        serde_json::json!({"name": column.name().as_str(),
+                        serde_json::json!({"name": column.name(),
                     "dtype": format!("{:?}", column.dtype()),
                     "values": (0..frame.height()).map(|row|
-                        column.get(row).unwrap().to_string()).collect::<Vec<_>>()})
+                        column.value_text(row)).collect::<Vec<_>>()})
                     })
                     .collect(),
             );
@@ -6840,11 +6726,11 @@ mod tests {
                 timeline_sessions.push(label.clone());
             }
         }
-        let timeline = DataFrame::new(
+        let timeline = ArrowTable::new(
             execution_rows,
             vec![
-                Series::new("Time".into(), timeline_times).into(),
-                Series::new("session_label".into(), timeline_sessions).into(),
+                ArrowColumn::from_values("Time", timeline_times),
+                ArrowColumn::from_values("session_label", timeline_sessions),
             ],
         )
         .unwrap();
@@ -6872,16 +6758,16 @@ mod tests {
                     format!("{feature_id}-{session:04}-late"),
                 ]);
             }
-            DataFrame::new(
+            ArrowTable::new(
                 raw_count,
                 vec![
-                    Series::new("feature_id".into(), features).into(),
-                    Series::new("symbol".into(), symbols).into(),
-                    Series::new("value".into(), values).into(),
+                    ArrowColumn::from_values("feature_id", features),
+                    ArrowColumn::from_values("symbol", symbols),
+                    ArrowColumn::from_values("value", values),
                     timestamp_column("event_timestamp", &events),
                     timestamp_column("available_timestamp", &available),
-                    Series::new("source_session_label".into(), labels).into(),
-                    Series::new("source_row_id".into(), row_ids).into(),
+                    ArrowColumn::from_values("source_session_label", labels),
+                    ArrowColumn::from_values("source_row_id", row_ids),
                 ],
             )
             .unwrap()
@@ -6911,23 +6797,22 @@ mod tests {
             }
         }
         let mapping_count = mapping_features.len();
-        let mapping = DataFrame::new(
+        let mapping = ArrowTable::new(
             mapping_count,
             vec![
-                Series::new("feature_id".into(), mapping_features).into(),
-                Series::new("source_row_id".into(), mapping_row_ids).into(),
-                Series::new("source_session_label".into(), mapping_source_sessions).into(),
-                Series::new("destination_session_label".into(), mapping_destinations).into(),
+                ArrowColumn::from_values("feature_id", mapping_features),
+                ArrowColumn::from_values("source_row_id", mapping_row_ids),
+                ArrowColumn::from_values("source_session_label", mapping_source_sessions),
+                ArrowColumn::from_values("destination_session_label", mapping_destinations),
                 optional_timestamp_column("order_cutoff_timestamp", &mapping_cutoffs),
                 optional_timestamp_column("destination_open_timestamp", &mapping_opens),
                 timestamp_column("selected_event_timestamp", &mapping_events),
                 timestamp_column("selected_available_timestamp", &mapping_available),
-                Series::new("eligible".into(), vec![true; mapping_count]).into(),
-                Series::new(
-                    "reason".into(),
+                ArrowColumn::from_values("eligible", vec![true; mapping_count]),
+                ArrowColumn::from_values(
+                    "reason",
                     vec!["eligible_available_by_cutoff"; mapping_count],
-                )
-                .into(),
+                ),
             ],
         )
         .unwrap();
@@ -7023,7 +6908,7 @@ mod tests {
 
         let mut wrong_selection = mapping.clone();
         wrong_selection
-            .with_column(Series::new("source_row_id".into(), vec!["kospi-2", "kospi-3"]).into())
+            .with_column(ArrowColumn::from_values("source_row_id", vec!["kospi-2", "kospi-3"]))
             .unwrap();
         wrong_selection
             .with_column(timestamp_column(
@@ -7098,9 +6983,9 @@ mod tests {
             execution_rows_per_session: usize,
         ) -> (
             ReferenceStream,
-            DataFrame,
-            DataFrame,
-            DataFrame,
+            ArrowTable,
+            ArrowTable,
+            ArrowTable,
             Vec<MarketDataSessionWindowV2>,
         ) {
             // Artificially consistent session table for projection-unit evidence only;
@@ -7163,55 +7048,53 @@ mod tests {
                 }
             }
 
-            let source = DataFrame::new(
+            let source = ArrowTable::new(
                 source_count,
                 vec![
-                    Series::new(
-                        "feature_id".into(),
+                    ArrowColumn::from_values(
+                        "feature_id",
                         vec![reference.feature_id.clone(); source_count],
-                    )
-                    .into(),
-                    Series::new("symbol".into(), vec!["FIXTURE"; source_count]).into(),
-                    Series::new("value".into(), source_values).into(),
+                    ),
+                    ArrowColumn::from_values("symbol", vec!["FIXTURE"; source_count]),
+                    ArrowColumn::from_values("value", source_values),
                     timestamp_column("event_timestamp", &source_events),
                     timestamp_column("available_timestamp", &source_available),
-                    Series::new("source_session_label".into(), source_labels).into(),
-                    Series::new("source_row_id".into(), source_row_ids).into(),
+                    ArrowColumn::from_values("source_session_label", source_labels),
+                    ArrowColumn::from_values("source_row_id", source_row_ids),
                 ],
             )
             .unwrap();
-            let mapping = DataFrame::new(
+            let mapping = ArrowTable::new(
                 source_count,
                 vec![
-                    Series::new("feature_id".into(), mapping_features).into(),
-                    Series::new("source_row_id".into(), mapping_row_ids).into(),
-                    Series::new("source_session_label".into(), mapping_source_labels).into(),
-                    Series::new("destination_session_label".into(), mapping_dest_labels).into(),
+                    ArrowColumn::from_values("feature_id", mapping_features),
+                    ArrowColumn::from_values("source_row_id", mapping_row_ids),
+                    ArrowColumn::from_values("source_session_label", mapping_source_labels),
+                    ArrowColumn::from_values("destination_session_label", mapping_dest_labels),
                     optional_timestamp_column("order_cutoff_timestamp", &mapping_cutoffs),
                     optional_timestamp_column("destination_open_timestamp", &mapping_opens),
                     timestamp_column("selected_event_timestamp", &mapping_events),
                     timestamp_column("selected_available_timestamp", &mapping_available),
-                    Series::new("eligible".into(), vec![true; source_count]).into(),
-                    Series::new(
-                        "reason".into(),
+                    ArrowColumn::from_values("eligible", vec![true; source_count]),
+                    ArrowColumn::from_values(
+                        "reason",
                         vec!["eligible_available_by_cutoff"; source_count],
-                    )
-                    .into(),
+                    ),
                 ],
             )
             .unwrap();
-            let timeline = DataFrame::new(
+            let timeline = ArrowTable::new(
                 execution_times.len(),
                 vec![
-                    Series::new("Time".into(), execution_times).into(),
-                    Series::new("session_label".into(), execution_labels).into(),
+                    ArrowColumn::from_values("Time", execution_times),
+                    ArrowColumn::from_values("session_label", execution_labels),
                 ],
             )
             .unwrap();
             (reference, source, mapping, timeline, session_windows)
         }
 
-        fn projected_values(frame: &DataFrame) -> Vec<Option<f64>> {
+        fn projected_values(frame: &ArrowTable) -> Vec<Option<f64>> {
             frame
                 .column("reference_zscore")
                 .unwrap()
@@ -7327,20 +7210,20 @@ mod tests {
                         .next()
                         .unwrap();
                     assert_eq!(
-                        left.values().as_slice().0.as_ptr(),
-                        right.values().as_slice().0.as_ptr()
+                        left.values().values().as_ptr(),
+                        right.values().values().as_ptr()
                     );
                 } else {
                     let original = base
                         .column(&base_name)
                         .unwrap()
-                        .as_materialized_series()
+
                         .chunks()[0]
                         .as_ref();
                     let reused = derived
                         .column(&derived_name)
                         .unwrap()
-                        .as_materialized_series()
+
                         .chunks()[0]
                         .as_ref();
                     assert!(
@@ -7397,7 +7280,7 @@ mod tests {
                 .collect::<Vec<_>>();
             mutated_values[250] = -1000.0;
             mutated_source
-                .with_column(Series::new("value".into(), mutated_values).into())
+                .with_column(ArrowColumn::from_values("value", mutated_values))
                 .unwrap();
             let mut mutated_projection_observer = ProjectionOperationCounts::default();
             let mutated_frames = build_reference_frames_from_context_with_observer(
@@ -7473,7 +7356,7 @@ mod tests {
                 .unwrap();
             let mut after_cutoff_mapping = eligibility_rows();
             after_cutoff_mapping
-                .with_column(Series::new("source_row_id".into(), vec!["kospi-2", "kospi-3"]).into())
+                .with_column(ArrowColumn::from_values("source_row_id", vec!["kospi-2", "kospi-3"]))
                 .unwrap();
             after_cutoff_mapping
                 .with_column(timestamp_column(
@@ -7485,15 +7368,14 @@ mod tests {
                 ))
                 .unwrap();
             after_cutoff_mapping
-                .with_column(Series::new("eligible".into(), vec![false, false]).into())
+                .with_column(ArrowColumn::from_values("eligible", vec![false, false]))
                 .unwrap();
             after_cutoff_mapping
                 .with_column(
-                    Series::new(
-                        "reason".into(),
+                    ArrowColumn::from_values(
+                        "reason",
                         vec!["available_after_cutoff", "available_after_cutoff"],
-                    )
-                    .into(),
+                    ),
                 )
                 .unwrap();
             after_cutoff_mapping
@@ -7813,13 +7695,13 @@ mod tests {
             let original = timeline
                 .column("Time")
                 .unwrap()
-                .as_materialized_series()
+
                 .chunks()[0]
                 .as_ref();
             let projected = projected
                 .column("Time")
                 .unwrap()
-                .as_materialized_series()
+
                 .chunks()[0]
                 .as_ref();
             assert!(
@@ -9103,30 +8985,27 @@ mod tests {
             let first_available = parse_utc_nanos("2024-03-08T06:30:01Z").unwrap();
             let second_event = parse_utc_nanos("2024-03-11T13:29:59Z").unwrap();
             let second_available = parse_utc_nanos("2024-03-11T13:29:59Z").unwrap();
-            let mapping = DataFrame::new(
+            let mapping = ArrowTable::new(
                 4,
                 vec![
-                    Series::new("feature_id".into(), vec!["reference_market_direction"; 4]).into(),
-                    Series::new(
-                        "source_row_id".into(),
+                    ArrowColumn::from_values("feature_id", vec!["reference_market_direction"; 4]),
+                    ArrowColumn::from_values(
+                        "source_row_id",
                         vec!["kospi-1", "kospi-3", "kospi-3", "kospi-3"],
-                    )
-                    .into(),
-                    Series::new(
-                        "source_session_label".into(),
+                    ),
+                    ArrowColumn::from_values(
+                        "source_session_label",
                         vec!["2024-03-08", "2024-03-11", "2024-03-11", "2024-03-11"],
-                    )
-                    .into(),
-                    Series::new(
-                        "destination_session_label".into(),
+                    ),
+                    ArrowColumn::from_values(
+                        "destination_session_label",
                         vec![
                             Some("2024-03-08"),
                             Some("2024-03-11"),
                             Some("2024-03-12"),
                             Some("2024-03-12-expired"),
                         ],
-                    )
-                    .into(),
+                    ),
                     optional_timestamp_column(
                         "order_cutoff_timestamp",
                         &[
@@ -9158,43 +9037,40 @@ mod tests {
                             second_available,
                         ],
                     ),
-                    Series::new("eligible".into(), vec![true, true, true, false]).into(),
-                    Series::new(
-                        "reason".into(),
+                    ArrowColumn::from_values("eligible", vec![true, true, true, false]),
+                    ArrowColumn::from_values(
+                        "reason",
                         vec![
                             "eligible_available_by_cutoff",
                             "eligible_available_by_cutoff",
                             "eligible_available_by_cutoff",
                             "stale_by_max_age",
                         ],
-                    )
-                    .into(),
+                    ),
                 ],
             )
             .expect("as-of source reuse mapping");
-            let timeline = DataFrame::new(
+            let timeline = ArrowTable::new(
                 4,
                 vec![
-                    Series::new(
-                        "Time".into(),
+                    ArrowColumn::from_values(
+                        "Time",
                         vec![
                             "2024-03-08T14:30:00Z",
                             "2024-03-11T13:30:00Z",
                             "2024-03-12T20:29:58Z",
                             "2024-03-12T20:29:58.000000001Z",
                         ],
-                    )
-                    .into(),
-                    Series::new(
-                        "session_label".into(),
+                    ),
+                    ArrowColumn::from_values(
+                        "session_label",
                         vec![
                             "2024-03-08",
                             "2024-03-11",
                             "2024-03-12",
                             "2024-03-12-expired",
                         ],
-                    )
-                    .into(),
+                    ),
                 ],
             )
             .expect("as-of destination timeline");
@@ -9353,31 +9229,30 @@ mod tests {
             reference.feature_identity.alignment.session_relation =
                 "latest_available_at_destination_cutoff".to_string();
             reference.feature_identity.alignment.carry_policy = "bounded_by_max_age".to_string();
-            let empty_mapping = DataFrame::new(
+            let empty_mapping = ArrowTable::new(
                 0,
                 vec![
-                    Series::new("feature_id".into(), Vec::<&str>::new()).into(),
-                    Series::new("source_row_id".into(), Vec::<&str>::new()).into(),
-                    Series::new("source_session_label".into(), Vec::<&str>::new()).into(),
-                    Series::new(
-                        "destination_session_label".into(),
+                    ArrowColumn::from_values("feature_id", Vec::<&str>::new()),
+                    ArrowColumn::from_values("source_row_id", Vec::<&str>::new()),
+                    ArrowColumn::from_values("source_session_label", Vec::<&str>::new()),
+                    ArrowColumn::from_values(
+                        "destination_session_label",
                         Vec::<Option<&str>>::new(),
-                    )
-                    .into(),
+                    ),
                     optional_timestamp_column("order_cutoff_timestamp", &[]),
                     optional_timestamp_column("destination_open_timestamp", &[]),
                     timestamp_column("selected_event_timestamp", &[]),
                     timestamp_column("selected_available_timestamp", &[]),
-                    Series::new("eligible".into(), Vec::<bool>::new()).into(),
-                    Series::new("reason".into(), Vec::<&str>::new()).into(),
+                    ArrowColumn::from_values("eligible", Vec::<bool>::new()),
+                    ArrowColumn::from_values("reason", Vec::<&str>::new()),
                 ],
             )
             .expect("empty sparse mapping frame");
-            let timeline = DataFrame::new(
+            let timeline = ArrowTable::new(
                 1,
                 vec![
-                    Series::new("Time".into(), vec!["2024-03-01T14:30:00Z"]).into(),
-                    Series::new("session_label".into(), vec!["2024-03-01"]).into(),
+                    ArrowColumn::from_values("Time", vec!["2024-03-01T14:30:00Z"]),
+                    ArrowColumn::from_values("session_label", vec!["2024-03-01"]),
                 ],
             )
             .expect("before-first timeline");
@@ -9425,7 +9300,7 @@ mod tests {
 
             let mut wrong_source_session = eligibility_rows().slice(0, 1);
             wrong_source_session
-                .with_column(Series::new("source_session_label".into(), vec!["2024-03-09"]).into())
+                .with_column(ArrowColumn::from_values("source_session_label", vec!["2024-03-09"]))
                 .expect("tamper source session label");
             let error = build_reference_frame(
                 &reference_rows(),
@@ -9454,8 +9329,7 @@ mod tests {
             let mut orphan_destination = eligibility_rows().slice(0, 1);
             orphan_destination
                 .with_column(
-                    Series::new("destination_session_label".into(), vec![Some("2024-03-12")])
-                        .into(),
+                    ArrowColumn::from_values("destination_session_label", vec![Some("2024-03-12")]),
                 )
                 .expect("tamper orphan destination label");
             let error = build_reference_frame(
@@ -9616,7 +9490,7 @@ mod tests {
         let context = ReferenceProjectionContext {
             source_sessions: HashMap::new(),
             spill_storage: None,
-            execution_times: Series::new("Time".into(), Vec::<String>::new()).into(),
+            execution_times: ArrowColumn::from_values("Time", Vec::<String>::new()),
             first_execution_session: None,
             destination_row_indices: DestinationSessionIndex {
                 rows_by_session: HashMap::new(),
@@ -9634,7 +9508,7 @@ mod tests {
         };
         let input = vec![10.0, 20.0, 30.0];
         let backed = StoredField::new(NumericHistory::from_slice(&input).unwrap());
-        let available = Series::new("available".into(), [1_i64, 2, 3]);
+        let available = ArrowColumn::from_values("available", [1_i64, 2, 3]);
         for seed in [None, Some(&seed)] {
             let retained =
                 backed_source_domain_values(&backed, available.i64().unwrap(), &context, seed)
@@ -9702,11 +9576,10 @@ mod tests {
         let context = ReferenceProjectionContext {
             source_sessions: HashMap::new(),
             spill_storage: None,
-            execution_times: Series::new(
-                "Time".into(),
+            execution_times: ArrowColumn::from_values(
+                "Time",
                 vec!["2024-01-02T21:00:00Z", "2024-01-03T21:00:00Z"],
-            )
-            .into(),
+            ),
             first_execution_session: Some(scoring_start.to_string()),
             destination_row_indices: DestinationSessionIndex {
                 rows_by_session: HashMap::new(),
@@ -9732,8 +9605,8 @@ mod tests {
         let input = [10.0, 20.0, 30.0];
         let values = source_domain_computation_values(
             &input,
-            Series::new(
-                "available".into(),
+            ArrowColumn::from_values(
+                "available",
                 [
                     parse_utc_nanos("2024-01-01T21:00:00Z").unwrap(),
                     parse_utc_nanos("2024-01-02T14:30:00Z").unwrap(),
@@ -9748,8 +9621,8 @@ mod tests {
         .expect("cold source seed view");
         assert!(values[0].is_nan());
         assert_eq!(values[1..], [20.0, 30.0]);
-        let available = Series::new(
-            "available".into(),
+        let available = ArrowColumn::from_values(
+            "available",
             [
                 parse_utc_nanos("2024-01-01T21:00:00Z").unwrap(),
                 parse_utc_nanos("2024-01-02T14:30:00Z").unwrap(),
@@ -9777,7 +9650,7 @@ mod tests {
         let context = ReferenceProjectionContext {
             source_sessions: HashMap::new(),
             spill_storage: None,
-            execution_times: Series::new("Time".into(), Vec::<String>::new()).into(),
+            execution_times: ArrowColumn::from_values("Time", Vec::<String>::new()),
             first_execution_session: Some("2024-01-02".to_string()),
             destination_row_indices: DestinationSessionIndex {
                 rows_by_session: HashMap::new(),
@@ -9796,8 +9669,8 @@ mod tests {
         let input = [10.0, 20.0];
         let values = source_domain_computation_values(
             &input,
-            Series::new(
-                "available".into(),
+            ArrowColumn::from_values(
+                "available",
                 [
                     parse_utc_nanos("2024-01-01T21:00:00Z").unwrap(),
                     parse_utc_nanos("2024-01-02T14:30:00Z").unwrap(),

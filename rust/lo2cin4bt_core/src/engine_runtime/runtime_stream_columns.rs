@@ -4,15 +4,15 @@ use super::*;
 pub(super) struct ColumnarSourceBars<'a> {
     pub stream_id: &'a str,
     pub sequence: &'a [u64],
-    pub open_timestamps: &'a StringChunked,
-    pub close_timestamps: &'a StringChunked,
-    pub available_timestamps: &'a StringChunked,
-    pub session_labels: &'a StringChunked,
-    pub open: Column,
-    pub high: Column,
-    pub low: Column,
-    pub close: Column,
-    pub volume: Column,
+    pub open_timestamps: &'a StringColumn,
+    pub close_timestamps: &'a StringColumn,
+    pub available_timestamps: &'a StringColumn,
+    pub session_labels: &'a StringColumn,
+    pub open: ArrowColumn,
+    pub high: ArrowColumn,
+    pub low: ArrowColumn,
+    pub close: ArrowColumn,
+    pub volume: ArrowColumn,
 }
 
 impl ColumnarSourceBars<'_> {

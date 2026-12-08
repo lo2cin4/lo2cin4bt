@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::arrow_table::{read_parquet as read_arrow_parquet};
 use super::*;
 use crate::simulation::{
     execute_target_weight_orders, SimulatedAccountConfig, SimulatedAccountType,
@@ -525,8 +527,7 @@ fn persisted_empty_ledger_still_requires_a_proof_summary() {
 #[test]
 fn shared_parquet_roundtrip_has_declared_types_even_for_empty_first_candidate() {
     use crate::artifact_tables::SharedResultTableWriter;
-    use polars::prelude::*;
-    use std::fs::File;
+        use std::fs::File;
     let directory = tempfile::tempdir().unwrap();
     let t = published_fixture();
     for (name, rows) in [
@@ -538,8 +539,7 @@ fn shared_parquet_roundtrip_has_declared_types_even_for_empty_first_candidate() 
         let mut writer = SharedResultTableWriter::create(&path, name, &[]).unwrap();
         writer.append(rows).unwrap();
         writer.finish().unwrap();
-        let df = ParquetReader::new(File::open(path).unwrap())
-            .finish()
+        let df = read_arrow_parquet(File::open(path).unwrap())
             .unwrap();
         assert_eq!(df.height(), rows.len());
         assert_eq!(
