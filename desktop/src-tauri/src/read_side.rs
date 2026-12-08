@@ -50,6 +50,15 @@ impl ReadSide {
             return None;
         }
         let route = Route::parse(uri)?;
+        if matches!(route, Route::RunList(View::Metrics)) {
+            if let Ok(registry) = self.registry.try_lock() {
+                if let Ok(repo) = root.canonicalize() {
+                    if let Some(body) = registry.warm_metrics_bytes(&repo) {
+                        return Some(native_response(StatusCode::OK, body));
+                    }
+                }
+            }
+        }
         let catalog = Arc::clone(&self.catalog);
         let reviews = Arc::clone(&self.reviews);
         let overviews = Arc::clone(&self.overviews);
@@ -68,6 +77,7 @@ impl ReadSide {
                     return series.lock().ok()?.get(&root, &run, query)
                 }
                 Route::WfaDashboard(run) => dashboards.lock().ok()?.get(&root, &run),
+                Route::RunList(View::Metrics) => registry.lock().ok()?.metrics_bytes(&repo),
                 Route::RunList(kind) => {
                     let value = registry.lock().ok()?.get(&repo, kind)?;
                     Some(Bytes::from(serde_json::to_vec(&value).ok()?))
@@ -167,7 +177,7 @@ impl Route {
     }
 }
 
-fn valid_run_id(run: &str) -> bool {
+pub(crate) fn valid_run_id(run: &str) -> bool {
     let device = run.split('.').next().unwrap_or("").to_ascii_uppercase();
     !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         && !((device.starts_with("COM") || device.starts_with("LPT"))
@@ -184,7 +194,7 @@ fn valid_run_id(run: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
 }
 
-fn relative_path(path: &str) -> bool {
+pub(crate) fn relative_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', ':', '\0'])
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))

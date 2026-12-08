@@ -1,3 +1,5 @@
+mod authoring;
+mod benchmark_catalog;
 mod catalog;
 mod copilot;
 mod gateway;

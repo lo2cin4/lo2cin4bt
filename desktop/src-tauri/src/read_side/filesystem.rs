@@ -272,3 +272,95 @@ pub(super) fn read(root: &Path, path: &Path, expected: Generation) -> Option<Vec
         && path.canonicalize().ok()? == path)
         .then_some(bytes)
 }
+
+// The portable generation scan stays available if the host filesystem cannot
+// register a watch. Windows watches changes to the tree and replacements of
+// its ancestors, so a clean warm read can skip traversing the same directories.
+pub(super) struct DirectoryChanges {
+    #[cfg(windows)]
+    handles: Vec<ChangeNotification>,
+}
+
+impl DirectoryChanges {
+    #[cfg(windows)]
+    pub(super) fn watch(repo: &Path) -> Option<Self> {
+        // Selector evidence can also reference configs in workspace or
+        // backtester, so a watch limited to outputs would miss edits.
+        Some(Self {
+            handles: vec![
+                ChangeNotification::watch(repo, true)?,
+                ChangeNotification::watch(repo.parent()?, false)?,
+            ],
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn watch(_root: &Path) -> Option<Self> {
+        None
+    }
+
+    #[cfg(windows)]
+    pub(super) fn clean(&self) -> bool {
+        self.handles.iter().all(ChangeNotification::clean)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn clean(&self) -> bool {
+        false
+    }
+}
+
+// A notification is waitable from any thread. Keep exclusive ownership and
+// close it with FindCloseChangeNotification, not CloseHandle.
+#[cfg(windows)]
+struct ChangeNotification(isize);
+
+#[cfg(windows)]
+impl ChangeNotification {
+    fn watch(path: &Path, subtree: bool) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FindFirstChangeNotificationW, FILE_NOTIFY_CHANGE_ATTRIBUTES,
+            FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY, FILE_NOTIFY_CHANGE_SIZE,
+        };
+        let path: Vec<_> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let filter = FILE_NOTIFY_CHANGE_DIR_NAME
+            | if subtree {
+                FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_ATTRIBUTES
+                    | FILE_NOTIFY_CHANGE_CREATION
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE
+                    | FILE_NOTIFY_CHANGE_SECURITY
+                    | FILE_NOTIFY_CHANGE_SIZE
+            } else {
+                0
+            };
+        // The UTF-16 path is terminated and remains live for the call.
+        let handle =
+            unsafe { FindFirstChangeNotificationW(path.as_ptr(), i32::from(subtree), filter) };
+        (handle != INVALID_HANDLE_VALUE && !handle.is_null()).then(|| Self(handle as isize))
+    }
+
+    fn clean(&self) -> bool {
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+        };
+        // A signaled or invalid handle requires a new generation scan.
+        unsafe { WaitForSingleObject(self.0 as _, 0) == WAIT_TIMEOUT }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ChangeNotification {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification;
+        // This is the live handle exclusively owned by this value.
+        unsafe { FindCloseChangeNotification(self.0 as _) };
+    }
+}

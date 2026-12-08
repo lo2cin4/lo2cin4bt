@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::{catalog, copilot, http_server, read_side};
+use crate::{authoring, catalog, copilot, http_server, read_side};
 
 const HEALTH: &str = "/api/app/health";
 const FOCUS: &str = "/api/app/ui/focus";
@@ -61,6 +61,7 @@ pub(crate) struct Gateway {
     events: broadcast::Sender<Arc<FocusEvent>>,
     copilot: copilot::Copilot,
     read_side: read_side::ReadSide,
+    authoring: authoring::Authoring,
 }
 
 enum Route {
@@ -141,6 +142,7 @@ impl Gateway {
             events: broadcast::channel(64).0,
             copilot: copilot::Copilot::default(),
             read_side: read_side::ReadSide::default(),
+            authoring: authoring::Authoring::default(),
         }
     }
 
@@ -166,7 +168,11 @@ impl Gateway {
         let path = request.uri().path();
         let no_store = path.starts_with("/api/") || path.starts_with("/assets/");
         let mut response = if let Err(response) = validate_headers(&request) {
-            *response
+            if authoring::Action::parse(request.method(), path).is_some() {
+                authoring::security_error(response.status())
+            } else {
+                *response
+            }
         } else {
             self.route(request).await
         };
@@ -205,6 +211,9 @@ impl Gateway {
                 response
             }
             Route::Proxy => {
+                if let Some(action) = authoring::Action::parse(request.method(), request.uri().path()) {
+                    return self.authoring.handle(action, request, self, &self.root).await;
+                }
                 if request.method() == Method::GET && request.uri().path() == "/api/app/command-center" {
                     if let Some(host) = request.headers().get(header::HOST).cloned() {
                         if let Some(response) = self.native_command_center(host).await {

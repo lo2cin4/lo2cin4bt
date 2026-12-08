@@ -16,11 +16,14 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 from threading import Thread
 from unittest.mock import patch
 from urllib.parse import urlencode, urljoin
 
 import pytest
+
+from tests.test_composition_benchmark_import import mock_ingress as mock_ingress
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
@@ -435,6 +438,182 @@ def _assert_live_read_parity(
         assert (headers.get(READ_SIDE_HEADER) == "native") == native, path
 
 
+STRATEGY_CONFIG = "/api/app/run-center/strategy-config"
+TEMPLATES = "/api/app/parameter-review/templates"
+BENCHMARK_CATALOG = "/api/app/compositions/benchmarks/catalog"
+METRICS_RUNS = "/api/app/metrics/runs"
+
+
+@pytest.mark.parametrize(
+    ("config_path", "status"),
+    [
+        (
+            "backtester/contracts/strategy/examples/"
+            "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
+            200,
+        ),
+        ("workspace/runs/../../pyproject.toml", 400),
+        ("workspace/runs/mission13-missing-config.json", 400),
+    ],
+)
+def test_strategy_authoring_read_matches_fastapi(
+    gateway: Gateway, config_path: str, status: int
+) -> None:
+    path = STRATEGY_CONFIG + "?" + urlencode({"config_path": config_path})
+    _wait_for_worker(gateway)
+    _assert_live_read_parity(gateway, path, native=True, expected_status=status)
+
+
+@pytest.mark.parametrize("path", [TEMPLATES, BENCHMARK_CATALOG])
+def test_authoring_catalog_matches_fastapi(gateway: Gateway, path: str) -> None:
+    _wait_for_worker(gateway)
+    _assert_live_read_parity(gateway, path, native=True)
+
+
+@pytest.mark.usefixtures("mock_ingress")
+def test_certified_benchmark_catalog_matches_fastapi(tmp_path: Path) -> None:
+    from app.runtime.composition_benchmark_import import BenchmarkImportStore
+    from tests.test_composition_benchmark_import import retained_certificate
+
+    root = tmp_path / "repo"
+    app_root = root / "outputs" / "app"
+    package, certificate = retained_certificate(app_root)
+    _write_isolated_worker(root)
+    selection = BenchmarkImportStore(app_root).import_package(package)
+
+    with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        _assert_live_read_parity(gateway, BENCHMARK_CATALOG, native=True)
+        assert json.loads(_request(gateway.port, BENCHMARK_CATALOG)[2])["items"] == [selection]
+        (certificate / "lineage.json").write_bytes(b"changed after import")
+        _assert_live_read_parity(gateway, BENCHMARK_CATALOG, native=True)
+        assert json.loads(_request(gateway.port, BENCHMARK_CATALOG)[2])["items"] == []
+
+
+def test_metrics_runs_warm_latency_and_fastapi_parity(gateway: Gateway) -> None:
+    _wait_for_worker(gateway)
+    _assert_live_read_parity(gateway, METRICS_RUNS, native=True)
+    expected = json.dumps(json.loads(_request(gateway.worker_port, METRICS_RUNS)[2]), sort_keys=True)
+
+    def sample(port: int, *, native: bool) -> tuple[float, float]:
+        connection = http.client.HTTPConnection(HOST, port, timeout=60)
+        dial_start = time.perf_counter()
+        try:
+            # Windows loopback connection setup can take an entire scheduler
+            # tick even for /health. Measure the GET after establishing TCP.
+            connection.connect()
+            request_start = time.perf_counter()
+            connection.request("GET", METRICS_RUNS)
+            with connection.getresponse() as reply:
+                body = reply.read()
+                end = time.perf_counter()
+                assert reply.status == 200
+                assert (reply.getheader(READ_SIDE_HEADER) == "native") == native
+        finally:
+            connection.close()
+        assert json.dumps(json.loads(body), sort_keys=True) == expected
+        return (end - request_start) * 1000, (end - dial_start) * 1000
+
+    rust_samples = [sample(gateway.port, native=True) for _ in range(31)]
+    python_samples = [sample(gateway.worker_port, native=False) for _ in range(11)]
+    rust = median(request for request, _ in rust_samples)
+    python = median(request for request, _ in python_samples)
+    rust_total = median(total for _, total in rust_samples)
+    python_total = median(total for _, total in python_samples)
+    print(
+        f"metrics/runs median warm GET: Rust {rust:.2f} ms, Python {python:.2f} ms "
+        f"(with TCP connect: Rust {rust_total:.2f} ms, Python {python_total:.2f} ms)"
+    )
+    assert rust < 15, (rust, python)
+
+
+def test_strategy_authoring_save_errors_match_fastapi(tmp_path: Path) -> None:
+    from hashlib import sha256
+
+    root = tmp_path / "repo"
+    target = root / "workspace" / "runs" / "strategy.json"
+    target.parent.mkdir(parents=True)
+    original = b"{}\n"
+    target.write_bytes(original)
+    _write_isolated_worker(root)
+    with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        for opened_hash, content in (
+            ("", "{}"),
+            ("0" * 64, "{}"),
+            (sha256(original).hexdigest(), "{broken"),
+            (sha256(original).hexdigest(), "{}"),
+        ):
+            payload = {
+                "config_path": str(target),
+                "content": content,
+                "expected_current_sha256": opened_hash,
+            }
+            headers: dict[str, str] = {}
+            path = STRATEGY_CONFIG + "/save"
+            status, _, body = _request(
+                gateway.port, path, method="POST", payload=payload, response_headers=headers
+            )
+            worker_status, _, worker_body = _request(
+                gateway.worker_port, path, method="POST", payload=payload
+            )
+            assert status == worker_status == 400
+            assert json.loads(body) == json.loads(worker_body)
+            assert headers.get(READ_SIDE_HEADER) == "native"
+            assert target.read_bytes() == original
+            assert list(target.parent.iterdir()) == [target]
+
+        example = next(
+            REPO_ROOT.glob("backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-*.json")
+        ).read_text(encoding="utf-8")
+        content = example + "\n"
+        payload = {
+            "config_path": str(target),
+            "content": content,
+            "expected_current_sha256": sha256(original).hexdigest(),
+        }
+        status, _, body = _request(
+            gateway.worker_port, STRATEGY_CONFIG + "/preflight", method="POST", payload=payload
+        )
+        assert status == 200, body
+        proof = json.loads(body)
+        status, _, body = _request(
+            gateway.port, STRATEGY_CONFIG + "/save", method="POST", payload=payload
+        )
+        assert status == 200, body
+        saved = json.loads(body)
+        backup = Path(saved.pop("backup_path"))
+        assert backup.parent == target.parent and backup.read_bytes() == original
+        proof["status"] = "saved_static_preflight_passed_data_pending"
+        assert saved == proof
+        assert target.read_bytes() == content.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "status"),
+    [
+        (TEMPLATES, {"name": " "}, 400),
+        (TEMPLATES, {"name": "sample", "ranking": []}, 422),
+        ("/api/app/workspace/open", {"target": "outputs"}, 400),
+        ("/api/app/folders/open", {"target": "not-a-folder-key"}, 400),
+        ("/api/app/folders/open", {"target": "../../workspace"}, 422),
+    ],
+)
+def test_authoring_validation_errors_match_fastapi(
+    gateway: Gateway, path: str, payload: Mapping[str, object], status: int
+) -> None:
+    _wait_for_worker(gateway)
+    headers: dict[str, str] = {}
+    actual = _request(
+        gateway.port, path, method="POST", payload=payload, response_headers=headers
+    )
+    expected = _request(gateway.worker_port, path, method="POST", payload=payload)
+    assert actual[:2] == expected[:2]
+    assert actual[0] == status
+    assert json.loads(actual[2]) == json.loads(expected[2])
+    assert headers.get(READ_SIDE_HEADER) == "native"
+
+
 @pytest.mark.parametrize(
     "params",
     [
@@ -491,6 +670,39 @@ def test_materialized_workbench_route_matches_live_worker(gateway: Gateway, path
     _assert_live_read_parity(gateway, path, native=True)
 
 
+def _write_isolated_worker(root: Path) -> None:
+    # The gateway launches its normal worker against the private output root.
+    # Reuse the test interpreter and the installed application's modules.
+    interpreter = Path(sys.executable)
+    launcher = root / ".venv" / (
+        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    )
+    launcher.parent.mkdir(parents=True)
+    if sys.platform == "win32":
+        shutil.copyfile(interpreter, launcher)
+        shutil.copyfile(interpreter.parent.parent / "pyvenv.cfg", launcher.parent.parent / "pyvenv.cfg")
+    else:
+        launcher.symlink_to(interpreter)
+    (root / "main.py").write_text(
+        "import argparse, sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.extend({sys.path!r})\n"
+        "import uvicorn\n"
+        "from unittest.mock import patch\n"
+        "from app.api.app import create_app\n"
+        "from app.api.service import AppAPIService\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('--host')\n"
+        "parser.add_argument('--port', type=int)\n"
+        "parser.add_argument('--no-browser', action='store_true')\n"
+        "args = parser.parse_args()\n"
+        "with patch.object(AppAPIService, '_prewarm_rust_batch_services', return_value={}):\n"
+        f"    app = create_app(Path(__file__).parent, product_root=Path({str(REPO_ROOT)!r}))\n"
+        "uvicorn.run(app, host=args.host, port=args.port)\n",
+        encoding="utf-8",
+    )
+
+
 @pytest.fixture(scope="module")
 def committed_metrics_gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Gateway, Path]]:
     from app.runtime.result_package import ResultPackageStore
@@ -533,36 +745,7 @@ def committed_metrics_gateway(tmp_path_factory: pytest.TempPathFactory) -> Itera
         }],
     )
 
-    # The gateway launches its normal worker against the private output root.
-    # Reuse the test interpreter and the installed application's modules.
-    interpreter = Path(sys.executable)
-    launcher = root / ".venv" / (
-        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
-    )
-    launcher.parent.mkdir(parents=True)
-    if sys.platform == "win32":
-        shutil.copyfile(interpreter, launcher)
-        shutil.copyfile(interpreter.parent.parent / "pyvenv.cfg", launcher.parent.parent / "pyvenv.cfg")
-    else:
-        launcher.symlink_to(interpreter)
-    (root / "main.py").write_text(
-        "import argparse, sys\n"
-        "from pathlib import Path\n"
-        f"sys.path.extend({sys.path!r})\n"
-        "import uvicorn\n"
-        "from unittest.mock import patch\n"
-        "from app.api.app import create_app\n"
-        "from app.api.service import AppAPIService\n"
-        "parser = argparse.ArgumentParser()\n"
-        "parser.add_argument('--host')\n"
-        "parser.add_argument('--port', type=int)\n"
-        "parser.add_argument('--no-browser', action='store_true')\n"
-        "args = parser.parse_args()\n"
-        "with patch.object(AppAPIService, '_prewarm_rust_batch_services', return_value={}):\n"
-        f"    app = create_app(Path(__file__).parent, product_root=Path({str(REPO_ROOT)!r}))\n"
-        "uvicorn.run(app, host=args.host, port=args.port)\n",
-        encoding="utf-8",
-    )
+    _write_isolated_worker(root)
     with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=root) as gateway:
         _wait_for_worker(gateway)
         yield gateway, app_root

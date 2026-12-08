@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-const BUILTINS: &[&str] = &[
+pub(crate) const BUILTINS: &[&str] = &[
     "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
     "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
     "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
@@ -174,7 +174,7 @@ fn json_names(directory: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-fn display_path(path: &Path) -> io::Result<std::path::PathBuf> {
+pub(crate) fn display_path(path: &Path) -> io::Result<std::path::PathBuf> {
     let path = path.canonicalize()?;
     #[cfg(windows)]
     if let Some(path) = path.to_str() {

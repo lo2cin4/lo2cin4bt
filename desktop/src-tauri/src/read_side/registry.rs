@@ -2,11 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
 
 use super::filesystem::{
-    directory, file_generation, ordered_directory, read, safe_directory, Generation,
+    directory, file_generation, ordered_directory, read, safe_directory, DirectoryChanges,
+    Generation,
 };
 use super::{decode, exact_json_numbers, relative_path, valid_run_id};
 
@@ -20,7 +22,7 @@ pub(super) enum View {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum Snapshot {
-    Metrics(Value),
+    Metrics(Arc<RawValue>),
     Wfa(Vec<Arc<RawValue>>),
     Command(CommandProjection),
 }
@@ -59,9 +61,55 @@ impl CommandProjection {
 pub(super) struct Registry {
     rows: HashMap<String, (Generation, Value)>,
     projections: ProjectionCache,
+    metrics: Option<MetricsCache>,
+}
+
+struct MetricsCache {
+    repo: PathBuf,
+    entries: Vec<(String, Generation)>,
+    watched: Vec<(PathBuf, Option<DirectoryEntries>)>,
+    value: Arc<RawValue>,
+    bytes: Bytes,
+    changes: Option<DirectoryChanges>,
+}
+
+fn directory_stamp(path: &Path) -> Option<Option<DirectoryEntries>> {
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Ok(_) => {
+            safe_directory(path)?;
+            Some(Some(directory(path)?))
+        }
+        Err(_) => None,
+    }
+}
+
+impl MetricsCache {
+    fn matches(&self, repo: &Path, entries: &[(String, Generation)]) -> bool {
+        self.repo == repo
+            && self.entries == entries
+            && read_parallel(&self.watched, &|batch| {
+                batch
+                    .iter()
+                    .all(|(path, stamp)| directory_stamp(path).as_ref() == Some(stamp))
+                    .then(Vec::<()>::new)
+            })
+            .is_some()
+    }
 }
 
 impl Registry {
+    pub(super) fn warm_metrics_bytes(&self, repo: &Path) -> Option<Bytes> {
+        let cached = self.metrics.as_ref()?;
+        (cached.repo == repo && cached.changes.as_ref().is_some_and(DirectoryChanges::clean))
+            .then(|| cached.bytes.clone())
+    }
+
+    pub(super) fn metrics_bytes(&mut self, repo: &Path) -> Option<Bytes> {
+        self.get(repo, View::Metrics)?;
+        Some(self.metrics.as_ref()?.bytes.clone())
+    }
+
     pub(super) fn get(&mut self, repo: &Path, kind: View) -> Option<Snapshot> {
         let root = repo.join("outputs/app");
         let registry = root.join("run_registry");
@@ -69,7 +117,30 @@ impl Registry {
         for path in [repo, root.parent()?, &root, &registry, &packages] {
             safe_directory(path)?;
         }
+        if matches!(kind, View::Metrics) {
+            if let Some(cached) = &self.metrics {
+                if cached.repo == repo
+                    && cached.changes.as_ref().is_some_and(DirectoryChanges::clean)
+                {
+                    return Some(Snapshot::Metrics(Arc::clone(&cached.value)));
+                }
+            }
+        }
+        // Arm before reading evidence so a concurrent update during refresh
+        // invalidates the new entry as well.
+        let changes = match kind {
+            View::Metrics => DirectoryChanges::watch(repo),
+            _ => None,
+        };
         let entries = registry_entries(&registry)?;
+        if matches!(kind, View::Metrics) {
+            if let Some(cached) = &self.metrics {
+                if cached.changes.is_none() && cached.matches(repo, &entries) {
+                    return Some(Snapshot::Metrics(Arc::clone(&cached.value)));
+                }
+            }
+            self.metrics = None;
+        }
         let names: HashSet<_> = entries.iter().map(|(name, _)| name).collect();
         self.rows.retain(|name, _| names.contains(name));
         let changed: Vec<_> = entries
@@ -145,20 +216,84 @@ impl Registry {
                 .iter()
                 .map(|job| reader.load(job, &packages))
                 .collect::<Option<Vec<_>>>()?;
-            Some(vec![(results, reader.refreshed)])
+            Some(vec![(results, reader.refreshed, reader.probe.directories)])
         })?;
         let mut selected = Vec::new();
-        for (results, refreshed) in completed {
+        let mut watched = HashMap::new();
+        for (results, refreshed, directories) in completed {
             selected.extend(results.into_iter().flatten());
             self.projections.extend(refreshed);
+            if matches!(kind, View::Metrics) {
+                for (path, stamp) in directories {
+                    if let Some(previous) = watched.insert(path, Some(stamp.clone())) {
+                        if previous.as_ref() != Some(&stamp) {
+                            return None;
+                        }
+                    }
+                }
+            }
         }
         let result = match kind {
-            View::Metrics => Snapshot::Metrics(group_metrics(
-                selected
-                    .iter()
-                    .map(|body| serde_json::from_str(body.get()).ok())
-                    .collect::<Option<Vec<_>>>()?,
-            )?),
+            View::Metrics => {
+                let value = group_metrics(
+                    selected
+                        .iter()
+                        .map(|body| serde_json::from_str(body.get()).ok())
+                        .collect::<Option<Vec<_>>>()?,
+                )?;
+                for path in [
+                    root.join("artifact_manifests"),
+                    root.join("run_snapshots"),
+                    root.join("read_side/metrics"),
+                    packages,
+                ] {
+                    if !watched.contains_key(&path) {
+                        watched.insert(
+                            path.clone(),
+                            match shared.get(&path) {
+                                Some(stamp) => Some(stamp.clone()),
+                                None => directory_stamp(&path)?,
+                            },
+                        );
+                    }
+                }
+                // Missing dependencies can later appear without touching their
+                // projection files. Track all of their parent directories too.
+                for job in &jobs {
+                    let projection = &self
+                        .projections
+                        .get(
+                            &root
+                                .join("read_side/metrics")
+                                .join(format!("{}.json", job.run)),
+                        )?
+                        .1;
+                    for (path, expected) in &projection.files {
+                        let parent = path.parent()?;
+                        if parent != registry && !watched.contains_key(parent) {
+                            let stamp = directory_stamp(parent)?;
+                            if stamp.is_some() || expected.is_some() {
+                                return None;
+                            }
+                            watched.insert(parent.to_owned(), stamp);
+                        }
+                    }
+                }
+                let value: Arc<RawValue> = Arc::from(serde_json::value::to_raw_value(&value).ok()?);
+                let bytes = Bytes::copy_from_slice(value.get().as_bytes());
+                if registry_entries(&registry)? != entries {
+                    return None;
+                }
+                self.metrics = Some(MetricsCache {
+                    repo: repo.to_owned(),
+                    entries,
+                    watched: watched.into_iter().collect(),
+                    value: Arc::clone(&value),
+                    bytes,
+                    changes,
+                });
+                return Some(Snapshot::Metrics(value));
+            }
             View::Wfa => Snapshot::Wfa(selected),
             View::Command => Snapshot::Command(command(&rows, selected)?),
         };
@@ -361,6 +496,7 @@ struct Probe<'a> {
 impl Probe<'_> {
     fn stamp(&mut self, repo: &Path, path: &Path) -> Option<Option<Generation>> {
         let parent = path.parent()?;
+        let mut verified = Vec::new();
         for part in parent.ancestors().take_while(|part| part.starts_with(repo)) {
             if self.safe_parents.contains(part) {
                 break;
@@ -376,8 +512,9 @@ impl Probe<'_> {
                 }
                 return None;
             }
-            self.safe_parents.insert(part.to_owned());
+            verified.push(part.to_owned());
         }
+        self.safe_parents.extend(verified);
         let files = match self.shared.get(parent) {
             Some(files) => files,
             None => {
@@ -560,6 +697,16 @@ mod tests {
                 json!(file_generation(&repo.join(path)).unwrap().unwrap().wire()),
             );
         }
+        if kind == "metrics" {
+            let path = "workspace/runs/strategy.json";
+            if !repo.join(path).exists() {
+                write(repo, path, json!({"strategy": 1}));
+            }
+            files.insert(
+                path.to_owned(),
+                json!(file_generation(&repo.join(path)).unwrap().unwrap().wire()),
+            );
+        }
         write(
             repo,
             &format!("outputs/app/read_side/{kind}/{run}.json"),
@@ -653,6 +800,32 @@ mod tests {
                 },
             })
         );
+        let warm = registry.metrics_bytes(&repo).unwrap();
+        assert_eq!(
+            registry.metrics_bytes(&repo).unwrap().as_ptr(),
+            warm.as_ptr()
+        );
+        #[cfg(windows)]
+        let snapshot = root.join("run_snapshots/latest/strategy_run.json");
+        write(&root, "run_snapshots/latest/strategy_run.json", json!({}));
+        let created = registry.metrics_bytes(&repo).unwrap();
+        assert_ne!(created.as_ptr(), warm.as_ptr());
+        #[cfg(windows)]
+        {
+            fs::remove_file(snapshot).unwrap();
+            assert_ne!(
+                registry.metrics_bytes(&repo).unwrap().as_ptr(),
+                created.as_ptr()
+            );
+        }
+        write(&root, "artifact_manifests/latest.json", json!({"first": 1}));
+        let manifest = registry.metrics_bytes(&repo).unwrap();
+        assert_ne!(manifest.as_ptr(), created.as_ptr());
+        write(&root, "artifact_manifests/latest.json", json!({"first": 2}));
+        assert_ne!(
+            registry.metrics_bytes(&repo).unwrap().as_ptr(),
+            manifest.as_ptr()
+        );
         write(
             &root,
             "result_packages/latest.json",
@@ -661,5 +834,35 @@ mod tests {
         assert!(registry.get(&repo, View::Metrics).is_none());
         assert!(registry.get(&repo, View::Command).is_none());
         assert!(registry.get(&repo, View::Wfa).is_some());
+    }
+
+    #[test]
+    fn metrics_cache_invalidates_when_config_evidence_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().canonicalize().unwrap();
+        write(
+            &repo,
+            "outputs/app/run_registry/run.json",
+            json!({
+                "run_id":"run","module":"autorunner","status":"completed","config_filename":"strategy.json",
+            }),
+        );
+        write(&repo, "outputs/app/result_packages/run.json", json!({}));
+        project(
+            &repo,
+            "run",
+            "metrics",
+            json!({
+                "run_id":"run","series_id":"series","strategy_summary":{},
+            }),
+        );
+        let mut registry = Registry::default();
+        assert!(registry.metrics_bytes(&repo).is_some());
+        write(
+            &repo,
+            "workspace/runs/strategy.json",
+            json!({"strategy": 2}),
+        );
+        assert!(registry.metrics_bytes(&repo).is_none());
     }
 }
