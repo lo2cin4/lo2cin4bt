@@ -1606,7 +1606,7 @@ function PortfolioMetricsOverview({
           </div>
         ) : null}
         {shownPortfolioIds.length > 0 && shownSeriesQuery.isPending ? (
-          <div className="plot-card" style={{ height: '420px' }} aria-busy="true">
+          <div className="plot-card" style={{ height: '360px' }} aria-busy="true">
             <p className="muted inline-loading" role="status">{language === 'zh-Hant' ? '正在載入曲線…' : 'Loading curves…'}</p>
           </div>
         ) : (
@@ -1627,7 +1627,7 @@ function PortfolioMetricsOverview({
             config={plotConfig}
             className="plot-card"
             useResizeHandler
-            style={{ width: '100%', height: '420px' }}
+            style={{ width: '100%', height: '360px' }}
           />
         )}
         {benchmarkStatus.status === 'unavailable' ? (

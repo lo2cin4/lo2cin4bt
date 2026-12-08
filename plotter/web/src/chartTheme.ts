@@ -20,13 +20,21 @@ export function makeChartLayout(options: {
   legend?: LayoutConfig
   [key: string]: unknown
 } = {}) {
-  const { xTitle, yTitle, xaxis = {}, yaxis = {}, margin, legend, ...rest } = options
+  const {
+    xTitle, yTitle, xaxis = {}, yaxis = {}, margin = { l: 64, r: 24, t: 24, b: 58 },
+    legend, ...rest
+  } = options
+  const horizontalLegend = legend?.orientation === 'h' && rest.showlegend !== false
   return {
     template: 'plotly_dark',
     paper_bgcolor: 'rgba(5, 7, 10, 0)',
     plot_bgcolor: 'rgba(11, 12, 16, 0.82)',
     font: { color: TEXT_MAIN, family: 'Inter, Noto Sans TC, Segoe UI, sans-serif' },
-    margin: margin || { l: 64, r: 24, t: 24, b: 58 },
+    margin: horizontalLegend
+      ? { ...margin, t: Math.max(margin.t ?? 0, 44), r: Math.max(margin.r ?? 0, 32) }
+      : margin,
+    // Keep chart controls clear of the legend when it wraps across the top.
+    ...(horizontalLegend && { modebar: { orientation: 'v' } }),
     hovermode: 'closest',
     hoverlabel: {
       bgcolor: 'rgba(13, 14, 18, 0.96)',
@@ -37,6 +45,8 @@ export function makeChartLayout(options: {
       font: { color: TEXT_DIM, size: 11 },
       bgcolor: 'rgba(0, 0, 0, 0)',
       ...legend,
+      // Anchor above the plot so Plotly can expand the top margin for wrapped rows.
+      ...(horizontalLegend && { x: 0, xanchor: 'left', y: 1.02, yanchor: 'bottom' }),
     },
     xaxis: {
       title: xTitle ? { text: xTitle, font: AXIS_TITLE_FONT, standoff: 10 } : undefined,

@@ -90,7 +90,7 @@ export function PerpetualPercentageAnalysis({report,language,onRendered,onError,
         <div data-testid="trade-percentage-acf"><Plot onInitialized={()=>onRendered('acf')} onUpdate={()=>onRendered('acf')} onError={onError}
           data={[{type:'bar',name:'ACF',x:p.acf.points.map(v=>v.lag),y:p.acf.points.map(v=>v.correlation),hovertemplate:'lag %{x}: %{y:.2f}<extra></extra>'},
             ...bandTraces]}
-          layout={makeChartLayout({autosize:true,xTitle:text('相隔交易筆數','Lag in closing order'),yTitle:text('相關係數','Correlation'),xaxis:{dtick:1},yaxis:{range:[-1,1]},margin:{l:60,r:20,t:45,b:50},legend:{orientation:'h',x:0,y:1.16}})}
+          layout={makeChartLayout({autosize:true,xTitle:text('相隔交易筆數','Lag in closing order'),yTitle:text('相關係數','Correlation'),xaxis:{dtick:1},yaxis:{range:[-1,1]},margin:{l:60,r:20,t:45,b:50},legend:{orientation:'h'}})}
           config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'340px'}} /></div>
       </> : <p data-testid="trade-percentage-acf-unavailable">{text('交易報酬關聯未提供：','Trade-return association unavailable: ')}{percentageReason(p.acf.reason,language)}</p>}
       </section>

@@ -2671,7 +2671,7 @@ export function BacktestsPage() {
           config={plotConfig}
           className="plot-card"
           useResizeHandler
-          style={{ width: '100%', height: '460px' }}
+          style={{ width: '100%', height: '370px' }}
         />
       </SectionCard>
 

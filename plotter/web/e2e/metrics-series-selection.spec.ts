@@ -16,6 +16,7 @@ const rows = Array.from({ length: CANDIDATE_COUNT }, (_, index) => ({
 }))
 
 test('select all confirms above ten curves and then loads every curve without a total cap', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   const requestedBatches: string[][] = []
 
   await page.route('**/api/app/metrics/runs', async (route) => {
@@ -81,9 +82,10 @@ test('select all confirms above ten curves and then loads every curve without a 
     })
   })
 
-  await page.goto('/metrics')
+  await page.goto('/metrics?runId=' + RUN_ID)
   await expect(page.locator('.page-loading')).toHaveCount(0, { timeout: 15_000 })
   await expect(page.locator('tbody tr')).toHaveCount(10)
+  await page.locator('.backtest-load-all-button').click()
 
   requestedBatches.length = 0
   await page.getByRole('button', { name: '全選', exact: true }).click()
@@ -106,5 +108,51 @@ test('select all confirms above ten curves and then loads every curve without a 
 
   await page.getByRole('button', { name: '下一頁', exact: true }).click()
   await expect(page.locator('tbody input[type="checkbox"]:checked')).toHaveCount(2)
-  await expect.poll(async () => page.locator('.js-plotly-plot').evaluate((element: any) => element.data.length)).toBe(CANDIDATE_COUNT)
+  const plot = page.locator('.js-plotly-plot')
+  await expect.poll(async () => plot.evaluate((element: any) => element.data.length)).toBe(CANDIDATE_COUNT)
+
+  const legendFitsAbovePlot = () => plot.evaluate(element => {
+    const legend = element.querySelector('.legend')?.getBoundingClientRect()
+    const title = element.querySelector('.g-xtitle text')?.getBoundingClientRect()
+    const area = element.querySelector('.nsewdrag')?.getBoundingClientRect()
+    const modebar = element.querySelector('.modebar')?.getBoundingClientRect()
+    const frame = element.getBoundingClientRect()
+    return Boolean(legend && title && area && modebar
+      && legend.top >= frame.top && legend.bottom <= area.top
+      && legend.right <= modebar.left
+      && title.top > area.bottom && title.bottom <= frame.bottom)
+  })
+  const axisTitle = plot.locator('.g-xtitle text')
+  const filtersFit = async () => {
+    const toggle = page.locator('[aria-controls="metrics-thresholds"]')
+    await toggle.click()
+    const thresholds = page.locator('#metrics-thresholds')
+    await expect(thresholds).toBeVisible()
+    expect(await thresholds.evaluate(element => {
+      const row = element.getBoundingClientRect()
+      return Array.from(element.querySelectorAll('input')).every(input => {
+        const bounds = input.getBoundingClientRect()
+        return bounds.left >= row.left && bounds.right <= row.right + 1
+      })
+    })).toBe(true)
+    await toggle.click()
+  }
+  await expect(axisTitle).toHaveText('日期')
+  await expect.poll(legendFitsAbovePlot).toBe(true)
+  const undockedWidth = await plot.locator('.main-svg').first().getAttribute('width')
+
+  await page.getByRole('button', { name: /AI Copilot/ }).click()
+  await expect(page.locator('.copilot-dock')).toBeVisible()
+  await expect(plot.locator('.main-svg').first()).not.toHaveAttribute('width', undockedWidth!)
+  await expect.poll(legendFitsAbovePlot).toBe(true)
+  await filtersFit()
+
+  await page.getByRole('button', { name: 'EN', exact: true }).click()
+  await expect(axisTitle).toHaveText('Date')
+  await page.setViewportSize({ width: 1120, height: 900 })
+  await expect.poll(() => plot.locator('.legend .traces').evaluateAll(items =>
+    new Set(items.map(item => item.getBoundingClientRect().top)).size,
+  )).toBeGreaterThan(1)
+  await expect.poll(legendFitsAbovePlot).toBe(true)
+  await filtersFit()
 })

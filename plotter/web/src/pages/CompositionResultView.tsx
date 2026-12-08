@@ -207,7 +207,7 @@ function EquityChart({ charts, result }: { charts: CompositionCharts; result: Co
   }, [charts, result, text])
   return <>
       <h3>{text('資金曲線', 'Equity curve')}</h3><p className="section-subtitle">{text('組合及來源由 100 起算。', 'Composition and sources start at 100.')}</p>
-      <Plot data={series} layout={makeChartLayout({ yTitle: text('資金指數', 'Equity index'), height: 420, showlegend: true })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 420 }} />
+      <Plot data={series} layout={makeChartLayout({ yTitle: text('資金指數', 'Equity index'), height: 360, showlegend: true })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 360 }} />
       <details><summary>{text('來源對照', 'Source key')}</summary>{result.sources.map((source, i) => <p key={source.identity.candidate_id}>{text(`來源 ${i + 1}`, `Source ${i + 1}`)}：{source.label}</p>)}</details>
       <details><summary>{text('圖表資料說明', 'Chart data')}</summary><small>{text('完整資料點', 'Full observations')} {charts.source_observations} · {text('圖上資料點', 'Chart observations')} {charts.display_observations}</small></details>
   </>

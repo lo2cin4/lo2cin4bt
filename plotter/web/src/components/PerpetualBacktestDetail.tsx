@@ -291,8 +291,8 @@ function MarketPriceReferenceCard({detail,runId,candidateId,language}: {detail:P
           {type:'scatter',mode:'lines+markers',marker:{size:4},name:text('策略資金','Strategy equity'),x:rows.map(p=>p.time),y:rows.map(p=>p.strategy),connectgaps:false,hovertemplate:hover},
           {type:'scatter',mode:'lines+markers',marker:{size:4},name:text('市場價格','Market prices'),x:rows.map(p=>p.time),y:rows.map(p=>p.market),connectgaps:false,hovertemplate:hover},
         ]} layout={makeChartLayout({autosize:true,xTitle:text('觀察時間（UTC）','Observation time (UTC)'),yTitle:text('起點 = 100','Starting value = 100'),
-          margin:{l:64,r:20,t:24,b:135},legend:{orientation:'h',x:0,y:-0.4,xanchor:'left',yanchor:'top',font:{size:10,color:'#94a3b8'}}})}
-          config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'380px'}} /></div>
+          margin:{l:64,r:20,b:58},legend:{orientation:'h',font:{size:10,color:'#94a3b8'}}})}
+          config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'360px'}} /></div>
         <details data-testid="market-reference-source"><summary>{text('來源與完整觀察範圍','Sources and full observation range')}</summary>
           <p>{report.provider} · {report.symbol} · {report.feature_id}</p>
           <p>{text('完整估值／參考／共同／缺值／展示點','Full valuations / reference rows / common / missing / display points')}: {report.valuation_row_count} / {report.reference_row_count} / {report.common_count} / {report.missing_count} / {report.display_points.length}</p>

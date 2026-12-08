@@ -13,7 +13,7 @@ export function SharedProfitCurve({points,language,onRendered,onError}:{points:A
           hovertemplate:'%{x:.2%}<br>%{y:.2%}<extra></extra>'},
           {type:'scatter',mode:'lines',name:text('平均分佈參考','Equality reference'),x:[0,1],y:[0,1],line:{dash:'dash'}}]}
         layout={makeChartLayout({autosize:true,xTitle:text('盈利交易累計比例','Cumulative winning trade share'),yTitle:text('正盈利累計比例','Cumulative positive profit share'),
-          xaxis:{range:[0,1],tickformat:'.0%'},yaxis:{range:[0,1],tickformat:'.0%'},margin:{l:62,r:20,t:45,b:55},legend:{orientation:'h',x:0,y:1.16}})}
+          xaxis:{range:[0,1],tickformat:'.0%'},yaxis:{range:[0,1],tickformat:'.0%'},margin:{l:62,r:20,t:45,b:55},legend:{orientation:'h'}})}
         config={plotConfig} className="trade-analysis-plot" useResizeHandler style={{width:'100%',height:'340px'}} />
 }
 
