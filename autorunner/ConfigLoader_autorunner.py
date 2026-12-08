@@ -253,13 +253,49 @@ class ConfigLoader:
         normalized = normalize_strategy_run_config(
             config_dict, source_path=Path(config_file)
         )
+        return self._strategy_runtime_shell(normalized, build_engine_request(normalized))
+
+    def prepare_native_strategy(
+        self, config_dict: Dict[str, Any], config_file: str
+    ) -> ConfigData | None:
+        """Prepare the same document the app read, with the Rust compiler."""
+        from backtester.ExecutionCapabilityPreflight_backtester import ExecutionCapabilityPreflightError
+        from runtime_transport.engine_service_client import EngineServiceError
+        from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+        try:
+            result = _ENGINE_SERVICE_CLIENT.request(
+                "compile_strategy_config", {"content": json.dumps(config_dict, ensure_ascii=False)}
+            )
+        except EngineServiceError as exc:
+            if exc.code == "unsupported_extension":
+                return None
+            diagnostics = exc.context.get("diagnostics") or []
+            if diagnostics:
+                details = dict(diagnostics[0])
+                details["diagnostics"] = diagnostics
+                field = details.get("field_path")
+                message = f"{field}: {exc.message}" if field else exc.message
+                raise ExecutionCapabilityPreflightError(exc.code, message, details=details) from exc
+            raise ValueError(exc.message) from exc
+        if not isinstance(result, dict) or result.get("valid") is not True:
+            raise RuntimeError("Native compiler returned no strategy preparation")
+        normalized = result["normalized_config"]
+        benchmark = config_dict["data"].get("tradable_benchmark")
+        if benchmark is not None:
+            normalized["data"]["tradable_benchmark"] = benchmark
+        shell = self._strategy_runtime_shell(normalized, result["engine_request"])
+        return ConfigData(shell, config_file)
+
+    def _strategy_runtime_shell(
+        self, normalized: Dict[str, Any], engine_request: Dict[str, Any]
+    ) -> Dict[str, Any]:
         platform = self._dict_section(normalized, "platform")
         mode = str(platform.get("strategy_mode_id") or "").strip().lower()
         workflow = str(platform.get("workflow_id") or "").strip().lower()
         data_cfg = self._dict_section(normalized, "data")
         universe = self._dict_section(normalized, "universe")
         dataloader = self._strategy_run_dataloader_config(normalized)
-        engine_request = build_engine_request(normalized)
         backtester = self._strategy_run_backtester_config(normalized)
         return {
             "schema_version": "strategy_run",

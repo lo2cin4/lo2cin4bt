@@ -314,7 +314,10 @@ class EngineServiceClient:
         response_queue: queue.Queue[Dict[str, Any]] = queue.Queue()
         self._register_pending(
             process, resolved_request_id, response_queue,
-            worker=command in {"execute", "execute_engine_request", "execute_engine_request_batch", "validate_engine_request", "prepare", "bind_sealed"},
+            worker=command in {
+                "execute", "execute_engine_request", "execute_engine_request_batch",
+                "validate_engine_request", "compile_strategy_config", "prepare", "bind_sealed",
+            },
         )
 
         envelope = {

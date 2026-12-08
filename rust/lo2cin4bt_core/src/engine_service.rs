@@ -71,6 +71,7 @@ pub enum EngineServiceCommand {
     Health,
     Capabilities,
     ValidateEngineRequest,
+    CompileStrategyConfig,
     Prepare,
     BindSealed,
     Execute,
@@ -520,8 +521,30 @@ where
                 "market_data_bundle_v3_coverage_probe",
                 "market_data_bundle_v3_atomic_ingress_seal"
             ],
-            "commands": ["health", "capabilities", "prepare", "bind_sealed", "validate_engine_request", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
+            "commands": ["health", "capabilities", "prepare", "bind_sealed", "validate_engine_request", "compile_strategy_config", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
         })),
+        EngineServiceCommand::CompileStrategyConfig => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                content: String,
+                #[serde(default)]
+                new_account_only: bool,
+            }
+            let input = match serde_json::from_value::<Input>(payload) {
+                Ok(input) => input,
+                Err(error) => return identity.failure("invalid_request", error.to_string()),
+            };
+            use crate::strategy_compiler::{compile, CompileError};
+            match compile(input.content.as_bytes(), input.new_account_only) {
+                Ok(result) => identity.success(result),
+                Err(CompileError::Preflight(error)) => identity.diagnostic(error),
+                Err(error @ CompileError::UnsupportedExtension(_)) => {
+                    identity.failure("unsupported_extension", error.to_string())
+                }
+                Err(error) => identity.failure("invalid_strategy_config", error.to_string()),
+            }
+        }
         EngineServiceCommand::Prepare | EngineServiceCommand::BindSealed => {
             match crate::preflight::command(command == EngineServiceCommand::BindSealed, payload, &should_cancel) {
                 Ok(value) => identity.success(value),

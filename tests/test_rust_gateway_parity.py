@@ -200,6 +200,17 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
         yield app
 
 
+@pytest.fixture
+def gateway_without_python(tmp_path: Path) -> Iterator[Gateway]:
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path, worker_blocked=True) as app:
+            assert json.loads(app.health_body)["python_worker_ready"] is False
+            yield app
+
+
 def test_cold_copilot_config_without_python(tmp_path: Path) -> None:
     # Reserve the worker port for the lifetime of this app, forcing the
     # supervisor to keep readiness false without launching a Python process.
@@ -527,6 +538,38 @@ def test_metrics_runs_warm_latency_and_fastapi_parity(gateway: Gateway) -> None:
     assert rust < 15, (rust, python)
 
 
+def test_strategy_preflight_matches_fastapi(gateway: Gateway) -> None:
+    _wait_for_worker(gateway)
+    target = REPO_ROOT / "workspace/runs/mission14-gateway-parity.json"
+    path = STRATEGY_CONFIG + "/preflight"
+    for example in sorted(REPO_ROOT.glob("backtester/contracts/strategy/examples/strategy-run-*.json")):
+        payload = {"config_path": str(target), "content": example.read_text(encoding="utf-8")}
+        headers: dict[str, str] = {}
+        status, _, response = _request(
+            gateway.port, path, method="POST", payload=payload, response_headers=headers
+        )
+        reference_status, _, expected = _request(gateway.worker_port, path, method="POST", payload=payload)
+        assert status == reference_status == 200, (example.name, response, expected)
+        assert headers.get(READ_SIDE_HEADER) == "native"
+        assert json.loads(response) == json.loads(expected), example.name
+
+
+def test_strategy_preflight_works_before_python_is_ready(gateway_without_python: Gateway) -> None:
+    example = next(REPO_ROOT.glob("backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-*.json"))
+    headers: dict[str, str] = {}
+    status, _, response = _request(
+        gateway_without_python.port, STRATEGY_CONFIG + "/preflight", method="POST",
+        payload={
+            "config_path": str(REPO_ROOT / "workspace/runs/mission14-cold-preflight.json"),
+            "content": example.read_text(encoding="utf-8"),
+        },
+        response_headers=headers,
+    )
+    assert status == 200, response
+    assert headers.get(READ_SIDE_HEADER) == "native"
+    assert json.loads(response)["status"] == "static_preflight_passed_data_pending"
+
+
 def test_strategy_authoring_save_errors_match_fastapi(tmp_path: Path) -> None:
     from hashlib import sha256
 
@@ -818,10 +861,9 @@ def test_committed_cash_series_matches_live_worker(gateway: Gateway, include_ben
     _assert_live_read_parity(gateway, f"/api/app/metrics/{run}/series?{query}", native=True)
 
 
-def test_copilot_chat_validates_through_private_worker(gateway: Gateway) -> None:
+def test_copilot_chat_validates_natively(gateway_without_python: Gateway, gateway: Gateway) -> None:
     from app.mcp.server import TOOLS_SCHEMA, _validate_strategy_config_locally
 
-    _wait_for_worker(gateway)
     config_path = "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json"
     expected = _validate_strategy_config_locally(config_path=config_path, repo_root=REPO_ROOT)
     assert expected["valid"] is True
@@ -859,14 +901,14 @@ def test_copilot_chat_validates_through_private_worker(gateway: Gateway) -> None
         service.start()
         try:
             status, _, body = _request(
-                gateway.port,
+                gateway_without_python.port,
                 COPILOT_CONFIG,
                 method="PUT",
                 payload={"provider_id": "custom", "base_url": f"http://{HOST}:{provider.server_port}/v1"},
             )
             assert status == 200, body
             status, _, body = _request(
-                gateway.port,
+                gateway_without_python.port,
                 "/api/app/copilot/chat",
                 method="POST",
                 payload={"messages": [{"role": "user", "content": "Validate the built-in strategy"}]},
@@ -898,6 +940,7 @@ def test_copilot_chat_validates_through_private_worker(gateway: Gateway) -> None
     assert isinstance(messages, list)
     assert messages[-1]["tool_call_id"] == "validate_1"
     assert json.loads(messages[-1]["content"]) == expected
+    _wait_for_worker(gateway)
     for path in ("/api/app/internal/copilot/validate-config", "/api/app/internal/%63opilot/validate-config"):
         assert _request(
             gateway.port,

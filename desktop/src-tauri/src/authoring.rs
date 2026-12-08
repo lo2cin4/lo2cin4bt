@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::catalog::{display_path, BUILTINS};
 use crate::gateway::{error, json_response, response, Gateway, GatewayBody, GatewayResponse};
+use crate::strategy_compiler::{self, Failure as CompilerFailure};
 
 const TARGET_ERROR: &str = "CONFIG target must be a JSON file directly in workspace/runs";
 const CONFLICT: &str = "CONFIG changed since it was opened; reload before saving";
@@ -31,6 +32,7 @@ static PACKAGE_ID: LazyLock<Regex> =
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     ReadConfig,
+    PreflightConfig,
     SaveConfig,
     ListTemplates,
     SaveTemplate,
@@ -45,6 +47,7 @@ impl Action {
     pub(crate) fn parse(method: &Method, path: &str) -> Option<Self> {
         Some(match (method, path.strip_prefix("/api/app/")?) {
             (&Method::GET, "run-center/strategy-config") => Self::ReadConfig,
+            (&Method::POST, "run-center/strategy-config/preflight") => Self::PreflightConfig,
             (&Method::POST, "run-center/strategy-config/save") => Self::SaveConfig,
             (&Method::GET, "parameter-review/templates") => Self::ListTemplates,
             (&Method::POST, "parameter-review/templates") => Self::SaveTemplate,
@@ -180,29 +183,7 @@ impl Authoring {
                 Ok(opened) => opened,
                 Err(failure) => return finish(Err(failure)),
             };
-            // The existing compiler applies account admission and historical
-            // compatibility before the transaction may persist these bytes.
-            let mut validation_request = Request::new(
-                Full::new(Bytes::from(
-                    json!({"config_path": opened.path, "content": payload["content"]}).to_string(),
-                ))
-                .map_err(|never| match never {})
-                .boxed_unsync(),
-            );
-            *validation_request.method_mut() = Method::POST;
-            *validation_request.uri_mut() =
-                Uri::from_static("/api/app/run-center/strategy-config/preflight");
-            let headers = validation_request.headers_mut();
-            for key in [header::HOST, header::ORIGIN] {
-                if let Some(value) = parts.headers.get(&key) {
-                    headers.insert(key, value.clone());
-                }
-            }
-            headers.insert(
-                header::CONTENT_TYPE,
-                header::HeaderValue::from_static("application/json"),
-            );
-            let validated = gateway.proxy(validation_request).await;
+            let validated = preflight(gateway, &root, &opened.path, &payload, &parts.headers).await;
             if validated.status() != StatusCode::OK {
                 return validated;
             }
@@ -213,15 +194,22 @@ impl Authoring {
                 .ok()
                 .and_then(|body| serde_json::from_slice(&body.to_bytes()).ok())
             else {
-                return error(
-                    StatusCode::BAD_GATEWAY,
-                    "Invalid strategy preflight response",
-                );
+                return error(StatusCode::BAD_GATEWAY, "Invalid strategy preflight response");
             };
             return blocking(move || {
                 opened.save(&root, string(&payload["content"]).as_bytes(), proof)
             })
             .await;
+        }
+        if matches!(action, Action::PreflightConfig) {
+            let path = match display_path(&root)
+                .map_err(|error| bad(error.to_string()))
+                .and_then(|root| workspace_target(&root, &root.join(string(&payload["config_path"]))))
+            {
+                Ok(path) => path,
+                Err(failure) => return finish(Err(failure)),
+            };
+            return preflight(gateway, &root, &path, &payload, &parts.headers).await;
         }
         blocking(move || match action {
             Action::OpenWorkspace | Action::OpenFolder => open_folder(
@@ -234,6 +222,77 @@ impl Authoring {
         })
         .await
     }
+}
+
+async fn preflight(
+    gateway: &Gateway,
+    root: &Path,
+    path: &Path,
+    payload: &Value,
+    headers: &header::HeaderMap,
+) -> GatewayResponse {
+    let selected = path.to_owned();
+    let root = root.to_owned();
+    let content = string(&payload["content"]).to_owned();
+    let result = tokio::task::spawn_blocking(move || preflight_content(&root, &selected, &content)).await;
+    match result {
+        Ok(Ok(proof)) => finish(proof),
+        Err(_) => finish(Err(internal())),
+        Ok(Err(CompilerFailure::Invalid(error))) => finish(Err(bad(string(&error["message"])))),
+        Ok(Err(CompilerFailure::Unavailable(message))) => error(StatusCode::BAD_GATEWAY, &message),
+        Ok(Err(CompilerFailure::UnsupportedExtension)) => {
+            let mut validation_request = Request::new(
+                Full::new(Bytes::from(
+                    json!({"config_path": path, "content": payload["content"]}).to_string(),
+                ))
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+            );
+            *validation_request.method_mut() = Method::POST;
+            *validation_request.uri_mut() =
+                Uri::from_static("/api/app/run-center/strategy-config/preflight");
+            let outgoing = validation_request.headers_mut();
+            for key in [header::HOST, header::ORIGIN] {
+                if let Some(value) = headers.get(&key) {
+                    outgoing.insert(key, value.clone());
+                }
+            }
+            outgoing.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/json"),
+            );
+            gateway.proxy(validation_request).await
+        }
+    }
+}
+
+fn preflight_content(root: &Path, path: &Path, content: &str) -> std::result::Result<Result<Value>, CompilerFailure> {
+    let old = if path.is_file() {
+        match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => return Ok(Err(bad(io_detail(path, error)))),
+        }
+    } else {
+        Vec::new()
+    };
+    let historical = serde_json::from_slice::<Value>(old.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&old))
+        .is_ok_and(|c| c["schema_version"] == "strategy_run"
+            && c["simulation"]["account"]["balance_mode"] == "normalized_equity"
+            && c["simulation"].get("cash_quantity_capability").is_none()
+            && c["simulation"].get("perpetual_execution_config").is_none());
+    let raw = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if let Err(error) = serde_json::from_str::<Value>(raw) {
+        let syntax = json_syntax(raw.as_bytes(), &error);
+        let position = syntax["loc"][1].as_u64().unwrap_or(0) as usize;
+        let prefix: String = raw.chars().take(position).collect();
+        let line = prefix.bytes().filter(|b| *b == b'\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        return Ok(Err(bad(format!("{}: line {line} column {column} (char {position})", string(&syntax["ctx"]["error"])))));
+    }
+    let compiled = strategy_compiler::compile(root, content, !historical)?;
+    Ok(Ok(json!({"status":"static_preflight_passed_data_pending","config_path":path,
+        "content_sha256":digest(content.as_bytes()),"request_hash":compiled["request_hash"],
+        "workflow":compiled["workflow_id"],"window":compiled["engine_request"]["workflow"]["window"]})))
 }
 
 async fn blocking(operation: impl FnOnce() -> Result<Value> + Send + 'static) -> GatewayResponse {
@@ -298,7 +357,7 @@ async fn parse_body(
     let object = value.as_object().ok_or_else(validation_error)?;
     let string_field = |field: &str| object.get(field).is_some_and(Value::is_string);
     let valid = match action {
-        Action::SaveConfig => {
+        Action::PreflightConfig | Action::SaveConfig => {
             string_field("config_path")
                 && string_field("content")
                 && object

@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 use tokio::time::{timeout, Instant};
 
 use crate::gateway::{Gateway, GatewayBody, GatewayResponse, WORKER_TOOL_HEADER, WORKER_VALIDATE};
+use crate::strategy_compiler::{self, Failure as CompilerFailure};
 
 type ToolResult = Result<Value, String>;
 const TERMINAL: &[&str] = &["completed", "failed", "canceled", "cancelled", "partial"];
@@ -145,19 +146,65 @@ pub(super) async fn execute(
             focus(gateway, payload).await
         }
         "lo2cin4bt_validate_config" => {
-            worker(
-                gateway,
-                host,
-                Method::POST,
-                WORKER_VALIDATE,
-                Some(fields(&args, &["config_path", "config_json"])),
-            )
-            .await
+            let input = args.clone();
+            let root = gateway.root().to_owned();
+            match tokio::task::spawn_blocking(move || validate_config(&root, &input))
+                .await.map_err(|e| e.to_string())??
+            {
+                Some(result) => Ok(result),
+                None => worker(gateway, host, Method::POST, WORKER_VALIDATE,
+                    Some(fields(&args, &["config_path", "config_json"]))).await,
+            }
         }
         "lo2cin4bt_list_runs" => list_runs(gateway, host, &args).await,
         "lo2cin4bt_get_run_summary" => run_summary(gateway, host, &args).await,
         "lo2cin4bt_run_backtest" => run_backtest(gateway, host, &args).await,
         _ => Err(format!("Unknown MCP tool: {name}")),
+    }
+}
+
+fn validate_config(root: &std::path::Path, args: &Value) -> Result<Option<Value>, String> {
+    let path = args["config_path"].as_str().filter(|s| !s.is_empty());
+    let inline = args.get("config_json").filter(|v| !v.is_null());
+    let (source, content) = match (path, inline) {
+        (Some(_), Some(_)) => return Err("Provide either config_path or config_json, not both.".into()),
+        (None, None) => return Err("Either config_path or config_json is required.".into()),
+        (None, Some(config)) => (None, config.to_string()),
+        (Some(path), None) => {
+            let path = root.join(path);
+            let source = crate::catalog::display_path(&path)
+                .map_err(|_| format!("Strategy config file not found: {}", path.display()))?;
+            let content = std::fs::read_to_string(&source).map_err(|e| e.to_string())?;
+            (Some(source), content)
+        }
+    };
+    match strategy_compiler::compile(root, &content, false) {
+        Ok(compiled) => {
+            let mut result = fields(&compiled, &["valid","strategy_id","workflow_id","profile_id",
+                "result_materialization","request_hash","symbols","provider"]);
+            result["source"] = json!(source);
+            Ok(Some(result))
+        }
+        Err(CompilerFailure::UnsupportedExtension) => Ok(None),
+        Err(CompilerFailure::Unavailable(message)) => Err(message),
+        Err(CompilerFailure::Invalid(error)) => {
+            let code = &error["code"];
+            let message = &error["message"];
+            let mut result = json!({"valid":false,"stage":"strategy_run_config","message":message,"source":source});
+            if code != "invalid_strategy_config" {
+                let diagnostics = &error["diagnostics"];
+                let mut details = diagnostics[0].as_object().cloned().unwrap_or_default();
+                let field = details.get("field_path").and_then(Value::as_str);
+                let prefix = field.map(|s| format!("{s}: ")).unwrap_or_default();
+                details.insert("diagnostics".into(), diagnostics.clone());
+                result["message"] = json!(format!("{}: {prefix}{}", code.as_str().unwrap_or("invalid_request"),
+                    message.as_str().unwrap_or("")));
+                result["error_code"] = code.clone();
+                result["stage"] = json!("execution_capability_preflight");
+                result["details"] = json!(details);
+            }
+            Ok(Some(result))
+        }
     }
 }
 

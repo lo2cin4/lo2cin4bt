@@ -127,6 +127,10 @@ struct FocusRequest {
 }
 
 impl Gateway {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub(crate) fn new(
         root: PathBuf,
         worker: SocketAddr,

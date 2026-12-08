@@ -8,7 +8,7 @@ use unicode_normalization::is_nfc;
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const BUILTIN_SPEC: &[u8] = include_bytes!("../../../../dataloader/contracts/binance-usdm-archived-contract-spec.v1.json");
-const BUILTIN_SHA256: &str = "c09db3c04632fed5d6be46b5f56457cc4214df9ae8991a0ddd52d36690dc819b";
+pub(crate) const BUILTIN_SHA256: &str = "c09db3c04632fed5d6be46b5f56457cc4214df9ae8991a0ddd52d36690dc819b";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

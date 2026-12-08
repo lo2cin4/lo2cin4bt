@@ -218,6 +218,7 @@ fn consumes_worker_resources(command: EngineServiceCommand) -> bool {
             | EngineServiceCommand::Prepare
             | EngineServiceCommand::BindSealed
             | EngineServiceCommand::ValidateEngineRequest
+            | EngineServiceCommand::CompileStrategyConfig
     )
 }
 

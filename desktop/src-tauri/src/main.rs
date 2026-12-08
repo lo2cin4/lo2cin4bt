@@ -1,4 +1,5 @@
 mod authoring;
+mod strategy_compiler;
 mod benchmark_catalog;
 mod catalog;
 mod copilot;

@@ -738,8 +738,22 @@ class _RunOrchestrationMixin:
             message=f"Validating format | {self._config_run_profile(raw_config)}",
             subject=config_file.name,
         )
-        validator = _autorunner_config_validator_cls()()
-        validation_errors = validate_strategy_run_file(str(config_file), validator=validator)
+        loader = _autorunner_config_loader_cls()()
+        prepare_native = getattr(loader, "prepare_native_strategy", None)
+        config_data = None
+        capability_error = None
+        validation_errors = []
+        if callable(prepare_native):
+            try:
+                config_data = prepare_native(raw_config, str(config_file))
+            except ExecutionCapabilityPreflightError as exc:
+                capability_error = exc
+            except ValueError as exc:
+                validation_errors = [str(exc)]
+        native_prepared = config_data is not None or capability_error is not None
+        if not native_prepared and not validation_errors:
+            validator = _autorunner_config_validator_cls()()
+            validation_errors = validate_strategy_run_file(str(config_file), validator=validator)
         if validation_errors:
             message = (
                 f"Validation failed for {config_file.name}: "
@@ -773,9 +787,9 @@ class _RunOrchestrationMixin:
             message="Compiling EngineRequest",
             subject=config_file.name,
         )
-        loader = _autorunner_config_loader_cls()()
-        config_data = loader.load_config(str(config_file))
-        if config_data is None:
+        if not native_prepared:
+            config_data = loader.load_config(str(config_file))
+        if config_data is None and capability_error is None:
             cause = getattr(loader, "last_error", None)
             if cause is not None:
                 raise RuntimeError(f"Unable to compile {config_file.name}: {cause}") from cause
@@ -784,7 +798,7 @@ class _RunOrchestrationMixin:
         if not is_strategy_run:
             raise RuntimeError("Autorunner only accepts canonical strategy_run configs")
         engine_request = getattr(config_data, "engine_request", None)
-        if not isinstance(engine_request, dict):
+        if not isinstance(engine_request, dict) and capability_error is None:
             raise RuntimeError("Canonical config did not compile an EngineRequest")
         progress(
             major_stage="config_validation",
@@ -805,7 +819,10 @@ class _RunOrchestrationMixin:
             subject=config_file.name,
         )
         try:
-            preflight_loaded_strategy(config_data)
+            if capability_error is not None:
+                raise capability_error
+            if not native_prepared:
+                preflight_loaded_strategy(config_data)
         except ExecutionCapabilityPreflightError as exc:
             progress(
                 major_stage="config_validation",
@@ -826,6 +843,7 @@ class _RunOrchestrationMixin:
                 message=str(exc),
                 failure=exc.to_payload(),
             )
+        assert config_data is not None and isinstance(engine_request, dict)
         progress(
             major_stage="config_validation",
             substep="execution_capability_preflight",

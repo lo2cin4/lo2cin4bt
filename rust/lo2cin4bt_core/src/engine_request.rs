@@ -321,14 +321,20 @@ impl EngineRequestV2 {
             )?;
         }
 
-        let computed_hash = self.computed_hash()?;
+        let payload = self.hash_payload()?;
+        let computed_hash = Self::hash_encoded(&payload)?;
         ensure(
-            self.request_hash == computed_hash,
+            self.request_hash == computed_hash
+                || self.request_hash == crate::strategy_compiler::hash(&payload, false),
             "request_hash does not match canonical request content",
         )
     }
 
     pub fn computed_hash(&self) -> Result<String, ConfigError> {
+        Self::hash_encoded(&self.hash_payload()?)
+    }
+
+    fn hash_payload(&self) -> Result<Value, ConfigError> {
         let mut value = serde_json::to_value(self)
             .map_err(|error| ConfigError::EngineRequestSerialization(error.to_string()))?;
         let Value::Object(ref mut fields) = value else {
@@ -337,7 +343,11 @@ impl EngineRequestV2 {
             ));
         };
         fields.remove("request_hash");
-        let encoded = serde_json::to_vec(&value)
+        Ok(value)
+    }
+
+    fn hash_encoded(value: &Value) -> Result<String, ConfigError> {
+        let encoded = serde_json::to_vec(value)
             .map_err(|error| ConfigError::EngineRequestSerialization(error.to_string()))?;
         Ok(format!("{:x}", Sha256::digest(encoded)))
     }
