@@ -7,6 +7,8 @@
 - **輸入來源**：標準化 DataFrame（含行情、因子、收益率等欄位）
 - **輸出目標**：統計分析結果 dict、標準化報告（txt/csv/excel），供策略開發、因子篩選、回測流程參考
 
+執行統計分析前，請用 `uv sync --locked --extra statanalyser` 安裝選用相依套件。開發與測試用的 `dev` 群組已包含這些套件。
+
 ---
 
 ## 開發目標（Development Goals）

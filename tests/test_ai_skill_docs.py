@@ -314,6 +314,9 @@ def test_public_user_facing_brand_uses_lowercase_lo2cin4bt() -> None:
     allowed_machine_tokens = {"LO2CIN4BT"}
     for path in _iter_public_brand_scan_files():
         text = path.read_text(encoding="utf-8", errors="ignore")
+        if path.suffix == ".py":
+            # The public MCP class name is a Python identifier, not display copy.
+            text = re.sub(r"\bLo2cin4btMcpServer\b", "", text)
         for match in re.finditer(r"lo2cin4bt", text, flags=re.IGNORECASE):
             token = match.group(0)
             if token != "lo2cin4bt" and token not in allowed_machine_tokens:

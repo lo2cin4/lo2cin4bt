@@ -2,17 +2,9 @@
 @font-face {
   font-family: "Shippori Mincho";
   font-style: normal;
-  font-weight: 400;
+  font-weight: 400 600;
   font-display: swap;
   src: url("/fonts/shippori-mincho/ShipporiMincho-Regular.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Shippori Mincho";
-  font-style: normal;
-  font-weight: 500 600;
-  font-display: swap;
-  src: url("/fonts/shippori-mincho/ShipporiMincho-Medium.woff2") format("woff2");
 }
 
 @font-face {

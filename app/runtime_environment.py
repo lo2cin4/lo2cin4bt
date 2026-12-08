@@ -14,10 +14,8 @@ REQUIRED_RUNTIME_MODULES = {
     "numpy": "numpy",
     "orjson": "orjson",
     "pandas": "pandas",
-    "plotly": "plotly",
     "pyarrow": "pyarrow",
     "rich": "rich",
-    "scikit-learn": "sklearn",
     "uvicorn": "uvicorn",
     "yfinance": "yfinance",
 }

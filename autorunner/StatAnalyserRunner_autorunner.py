@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from functools import cached_property
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple
@@ -12,13 +13,9 @@ import json
 import numpy as np
 import pandas as pd
 
-from statanalyser.AutocorrelationTest_statanalyser import AutocorrelationTest
-from statanalyser.CorrelationTest_statanalyser import CorrelationTest
-from statanalyser.DistributionTest_statanalyser import DistributionTest
+from statanalyser import require_statanalyser_dependencies
 from statanalyser.Base_statanalyser import BaseStatAnalyser
 from statanalyser.ReportGenerator_statanalyser import ReportGenerator
-from statanalyser.SeasonalAnalysis_statanalyser import SeasonalAnalysis
-from statanalyser.StationarityTest_statanalyser import StationarityTest
 from runtime_contracts.timeframe_contracts import validate_bar_time_contract
 
 
@@ -33,13 +30,6 @@ class StatAnalyserRunnerAutorunner:
         "seasonality",
     ]
 
-    TEST_CLASS_MAP = {
-        "stationarity": StationarityTest,
-        "correlation": CorrelationTest,
-        "autocorrelation": AutocorrelationTest,
-        "distribution": DistributionTest,
-        "seasonality": SeasonalAnalysis,
-    }
 
     DEFAULT_OUTPUTS = {
         "stationarity": ["summary", "decision", "pvalue", "critical_values"],
@@ -53,6 +43,23 @@ class StatAnalyserRunnerAutorunner:
         self.logger = logger or logging.getLogger("lo2cin4bt.autorunner.statanalyser")
         self.summary: Dict[str, Any] = {}
 
+    @cached_property
+    def _test_classes(self) -> dict[str, type[BaseStatAnalyser]]:
+        require_statanalyser_dependencies()
+        from statanalyser.AutocorrelationTest_statanalyser import AutocorrelationTest
+        from statanalyser.CorrelationTest_statanalyser import CorrelationTest
+        from statanalyser.DistributionTest_statanalyser import DistributionTest
+        from statanalyser.SeasonalAnalysis_statanalyser import SeasonalAnalysis
+        from statanalyser.StationarityTest_statanalyser import StationarityTest
+
+        return {
+            "stationarity": StationarityTest,
+            "correlation": CorrelationTest,
+            "autocorrelation": AutocorrelationTest,
+            "distribution": DistributionTest,
+            "seasonality": SeasonalAnalysis,
+        }
+
     def run(
         self, data: pd.DataFrame, config: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
@@ -61,6 +68,7 @@ class StatAnalyserRunnerAutorunner:
             self.logger.info("Statanalyser disabled in config, skip.")
             return None
 
+        test_classes = self._test_classes
         target_config = stage_config.get("target", {})
         analysis_df, predictor_col, return_col = self._prepare_data(data, target_config)
         report_config = stage_config.get("report", {})
@@ -108,7 +116,7 @@ class StatAnalyserRunnerAutorunner:
             except Exception as exc:  # pragma: no cover - defensive
                 failure_count += 1
                 error = {"success": False, "error": str(exc)}
-                results[self.TEST_CLASS_MAP[test_name].__name__] = error
+                results[test_classes[test_name].__name__] = error
                 tasks.append(
                     {
                         "test": test_name,
@@ -156,7 +164,7 @@ class StatAnalyserRunnerAutorunner:
         data_config: Dict[str, Any],
         output_dir: Path,
     ):
-        analyzer_cls = self.TEST_CLASS_MAP[test_name]
+        analyzer_cls = self._test_classes[test_name]
         effective_test_config = dict(test_config)
         effective_test_config["output_dir"] = str(output_dir)
         effective_test_config["include_plots"] = self._as_bool(
