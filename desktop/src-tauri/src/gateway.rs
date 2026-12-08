@@ -267,7 +267,7 @@ impl Gateway {
                     let projected = if screenshots {
                         crate::screenshots::validate(&parts.headers, self.public_port, &body)
                     } else {
-                        self.read_side.review_preview(&parts.uri, &self.root, &body).await
+                        self.read_side.review_preview(&parts.uri, &parts.headers, &self.root, &body).await
                     };
                     if let Some(response) = projected {
                         return response;
@@ -277,7 +277,7 @@ impl Gateway {
                 }
                 request.headers_mut().remove(WORKER_TOOL_HEADER);
                 request.headers_mut().remove(READ_PROJECTION_HEADER);
-                if request.method() == Method::GET && read_side::publish_on_fallback(request.uri()) {
+                if read_side::publish_on_fallback(request.method(), request.uri()) {
                     request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("publish"));
                 }
                 let observe_legacy = request.method() == Method::POST

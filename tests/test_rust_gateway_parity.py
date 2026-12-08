@@ -1191,6 +1191,7 @@ def test_committed_metrics_overview_matches_live_worker(
 DETAIL_CASH_RUN = "20261208_122e164f6771"
 DETAIL_PERPETUAL_RUN = "20261205_5bf674956472"
 DETAIL_PORTFOLIO_RUN = "20261208_8e2cf154a723"
+RANKED_MATRIX_RUN = "20261205_ef8be586df03"
 
 
 def _committed_candidate(run_id: str) -> str:
@@ -1314,28 +1315,22 @@ def test_committed_indexed_backtest_initial_matches_worker(tmp_path: Path) -> No
         _compare_result_read(gateway, base + "?projection=summary", native=True)
 
 
-@pytest.mark.parametrize("suffix", ["", "?projection=summary", "/cash-analysis?view=summary", "/cash-price-chart?symbol=VOO"])
+@pytest.mark.parametrize("suffix", ["", "?projection=summary"])
 def test_cash_backtest_specialized_views_keep_worker_parity(gateway: Gateway, suffix: str) -> None:
     candidate = _committed_candidate(DETAIL_CASH_RUN)
     _wait_for_worker(gateway)
     _compare_result_read(
         gateway, f"/api/app/backtests/{DETAIL_CASH_RUN}/{candidate}{suffix}",
-        native=False, worker_timestamp=suffix.startswith("/cash-price-chart"),
+        native=False,
     )
 
 
-@pytest.mark.parametrize("suffix", [
-    "/perpetual-trade-report", "/perpetual-equity-report", "/account-benchmark-report",
-    "/perpetual-benchmark-report", "/market-price-reference", "/perpetual-price-chart",
-    "/sections/perpetual_fills?page_size=5", "/export.csv", "/export.raw",
-])
-def test_perpetual_backtest_reports_and_exports_keep_worker_parity(gateway: Gateway, suffix: str) -> None:
+def test_perpetual_backtest_live_section_keeps_worker_parity(gateway: Gateway) -> None:
     candidate = _committed_candidate(DETAIL_PERPETUAL_RUN)
     _wait_for_worker(gateway)
     _compare_result_read(
-        gateway, f"/api/app/backtests/{DETAIL_PERPETUAL_RUN}/{candidate}{suffix}",
-        native=False, binary=suffix.startswith("/export."),
-        worker_timestamp=suffix == "/perpetual-price-chart",
+        gateway, f"/api/app/backtests/{DETAIL_PERPETUAL_RUN}/{candidate}/sections/perpetual_fills?page_size=5",
+        native=False,
     )
 
 
@@ -1347,27 +1342,145 @@ def test_fixed_parameter_matrix_matches_live_worker(gateway: Gateway, query: str
     _compare_result_read(gateway, path, native=True, fresh_timestamp=True)
 
 
-@pytest.mark.parametrize("run_id,native", [(DETAIL_CASH_RUN, True), (DETAIL_PERPETUAL_RUN, False)])
 def test_parameter_review_preview_preserves_worker_scoring_authority(
-    gateway: Gateway, run_id: str, native: bool,
+    gateway: Gateway,
 ) -> None:
+    run_id = DETAIL_CASH_RUN
     _committed_candidate(run_id)
     _wait_for_worker(gateway)
     path = f"/api/app/metrics/{run_id}/parameter-matrix/review-preview"
     _compare_result_read(
-        gateway, path, native=native, fresh_timestamp=native, worker_timestamp=not native,
+        gateway, path, native=True, fresh_timestamp=True,
         payload={"acceptance": {"min_trade_count": 2}, "ranking": {"objective": "sharpe"}},
     )
 
 
-@pytest.mark.parametrize("suffix", ["/detail", "/detail/raw"])
-def test_matrix_candidate_detail_keeps_worker_parity(gateway: Gateway, suffix: str) -> None:
-    candidate = _committed_candidate(DETAIL_PERPETUAL_RUN)
+@pytest.mark.parametrize(("family", "run", "suffix", "payload"), [
+    *[("backtests", DETAIL_PERPETUAL_RUN, suffix, None) for suffix in (
+        "perpetual-trade-report", "perpetual-equity-report", "account-benchmark-report",
+        "perpetual-benchmark-report", "market-price-reference", "perpetual-price-chart", "export.csv",
+    )],
+    *[("backtests", DETAIL_CASH_RUN, suffix, None) for suffix in (
+        "cash-analysis", "cash-analysis?view=summary", "cash-price-chart?symbol=VOO", "export.raw",
+    )],
+    ("candidate", DETAIL_PORTFOLIO_RUN, "detail", None),
+    ("candidate", DETAIL_PORTFOLIO_RUN, "detail/raw", None),
+    ("matrix", RANKED_MATRIX_RUN, "", None),
+    ("matrix", RANKED_MATRIX_RUN, "?include_benchmark=false&projection=basic", None),
+    ("matrix", RANKED_MATRIX_RUN, "/review-preview",
+     {"acceptance": {"max_drawdown_floor": -1.0}, "ranking": {"profile": "performance_first"}}),
+    ("matrix", RANKED_MATRIX_RUN, "/review-preview",
+     {"acceptance": {"max_drawdown_floor": 0.0}, "ranking": {"profile": "drawdown_aware"}}),
+])
+def test_committed_result_response_matches_worker_and_serves_cold(
+    gateway: Gateway, tmp_path: Path, family: str, run: str, suffix: str,
+    payload: Mapping[str, object] | None,
+) -> None:
+    candidate = _committed_candidate(run)
     _wait_for_worker(gateway)
-    _compare_result_read(
-        gateway, f"/api/app/metrics/{DETAIL_PERPETUAL_RUN}/parameter-matrix/candidates/{candidate}{suffix}",
-        native=False, binary=suffix.endswith("/raw"),
+    method = "GET" if payload is None else "POST"
+    if family == "backtests":
+        path = f"/api/app/backtests/{run}/{candidate}/{suffix}"
+    else:
+        path = f"/api/app/metrics/{run}/parameter-matrix"
+        path += f"/candidates/{candidate}/{suffix}" if family == "candidate" else suffix
+
+    def read(port, headers=None):
+        return _request(port, path, method=method, payload=payload, response_headers=headers)
+
+    worker_headers: dict[str, str] = {}
+    expected = read(gateway.worker_port, worker_headers)
+    assert expected[0] == 200, (path, expected[2][:500])
+    stored_timestamp = False
+    if family == "matrix":
+        matrix = json.loads(expected[2])
+        assert matrix["availability"] == "available"
+        stored_timestamp = not suffix and (
+            datetime.fromisoformat(matrix["generated_at"]).timestamp() <= time.time() - 120
+        )
+        if "projection=basic" in suffix:
+            assert matrix["benchmark_verification"] == "deferred"
+        else:
+            assert any(row["robust_score"] is not None for row in matrix["rows"])
+        if payload is not None:
+            assert matrix["ranking_config"]["profile"] == payload["ranking"]["profile"]
+            floor = payload["acceptance"]["max_drawdown_floor"]
+            assert matrix["pre_review_acceptance_config"]["max_drawdown_floor"] == floor
+            assert {row["pre_review_status"] for row in matrix["rows"]} == {
+                "pre_review_pass" if floor == -1.0 else "pre_review_fail"
+            }
+    for _ in range(4):
+        headers: dict[str, str] = {}
+        actual = read(gateway.port, headers)
+        if headers.get(READ_SIDE_HEADER) == "native":
+            break
+        assert actual[0] == 200, (path, actual[2][:500])
+    assert headers.get(READ_SIDE_HEADER) == "native", path
+
+    dynamic_time = family == "matrix" or "price-chart" in suffix
+    wire_headers = (
+        "content-type", "content-length", "content-disposition", "accept-ranges",
+        "last-modified", "etag", "vary", "x-candidate-id", "x-request-id", "x-request-hash",
+        "x-artifact-content-hash", "x-artifact-byte-count", "transfer-encoding",
+        "cache-control", "pragma", "expires", "content-security-policy", "x-content-type-options",
+        "x-frame-options", "referrer-policy", "cross-origin-opener-policy",
     )
+
+    def comparable(value):
+        if not dynamic_time or stored_timestamp:
+            return value
+        match = re.search(rb'"generated_at":"([^"]+)"', value)
+        assert match
+        timestamp = datetime.fromisoformat(match[1].decode()).timestamp()
+        now = time.time()
+        # Windows Python and Rust can sample wall clocks at different resolutions.
+        assert now - 120 < timestamp <= now + 0.1
+        return value[:match.start(1)] + value[match.end(1):]
+
+    def assert_parity(reply, headers):
+        assert reply[:2] == expected[:2]
+        assert comparable(reply[2]) == comparable(expected[2])
+        assert headers.get(READ_SIDE_HEADER) == "native"
+        assert {key: headers.get(key) for key in wire_headers} == {
+            key: worker_headers.get(key) for key in wire_headers
+        }
+
+    assert_parity(actual, headers)
+    samples = {gateway.worker_port: [], gateway.port: []}
+    for _ in range(7):
+        for port, measurements in samples.items():
+            started = time.perf_counter()
+            sample_headers: dict[str, str] = {}
+            assert read(port, sample_headers)[0] == 200
+            measurements.append(1000 * (time.perf_counter() - started))
+            assert (sample_headers.get(READ_SIDE_HEADER) == "native") is (port == gateway.port)
+    worker_ms, rust_ms = (median(values) for values in samples.values())
+    print(f"Mission 19 {method} {path} {payload or ''} | {worker_ms:.3f} ms | {rust_ms:.3f} ms | {worker_ms / rust_ms:.2f}x")
+
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path, worker_blocked=True) as cold:
+            headers = {}
+            assert_parity(read(cold.port, headers), headers)
+            assert json.loads(_request(cold.port, HEALTH)[2])["python_worker_ready"] is False
+
+
+def test_result_download_range_and_unavailable_export_keep_worker_parity(gateway: Gateway) -> None:
+    candidate = _committed_candidate(DETAIL_CASH_RUN)
+    _wait_for_worker(gateway)
+    path = f"/api/app/backtests/{DETAIL_CASH_RUN}/{candidate}/export."
+    worker_headers: dict[str, str] = {}
+    rust_headers: dict[str, str] = {}
+    headers = {"Range": "bytes=0-15"}
+    worker = _request(gateway.worker_port, path + "raw", headers=headers, response_headers=worker_headers)
+    actual = _request(gateway.port, path + "raw", headers=headers, response_headers=rust_headers)
+    assert actual == worker
+    assert actual[0] == 206
+    assert rust_headers["content-range"] == worker_headers["content-range"]
+    assert READ_SIDE_HEADER not in rust_headers
+    _compare_result_read(gateway, path + "csv", native=False)
 
 
 def test_committed_portfolio_candidate_matches_live_worker(

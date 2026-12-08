@@ -2996,7 +2996,7 @@ class AppAPIService:
                 raise ResultPackageError("artifact_hash", str(path))
             return content
 
-        def response_file(suffix, emit):
+        def response_file(suffix, emit, source):
             directory = self.registry.app_paths["root"] / ".runtime-downloads"
             directory.mkdir(exist_ok=True)
             if directory.is_symlink() or directory.is_junction():
@@ -3006,6 +3006,8 @@ class AppAPIService:
             try:
                 with os.fdopen(fd, "wb") as handle:
                     emit(handle)
+                modified = os.stat(io_path(source)).st_mtime_ns
+                os.utime(path, ns=(modified, modified))
                 return path, f"{canonical_id}.detail" + (".bundle.zip" if suffix == ".zip" else ".json"), True
             except BaseException:
                 # Only this request's exclusive scratch file is disposable.
@@ -3032,13 +3034,17 @@ class AppAPIService:
                 # This reader validates committed index/table sources and identity.
                 payload = self.candidate_detail_contract.load(run_id, canonical_id, matrix)
                 content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                source = self.registry.resolve_run_paths(run_id)["chart_payload_dir"] / "parameter_heatmap_payload.json"
+                if not source.is_file():
+                    source, _ = self.payloads._load_portfolio_matrix_summary(run_id)
             else:
                 path, descriptor = self.candidate_detail_contract.resolve_download(run_id, canonical_id, matrix)
+                source = path
                 content = verified_bytes(path)
                 if (len(content) != descriptor["byte_count"]
                         or "sha256:" + hashlib.sha256(content).hexdigest() != descriptor["content_hash"]):
                     raise ValueError("candidate download snapshot does not match its descriptor")
-            return response_file(".json", lambda handle: handle.write(content))
+            return response_file(".json", lambda handle: handle.write(content), source)
 
         content = verified_bytes(detail_path)
         index = json.loads(content)
@@ -3052,7 +3058,7 @@ class AppAPIService:
         else:
             self.backtest_detail_contract._validate(index, run_id=run_id, backtest_id=canonical_id)
         if schema != "backtest_detail_index.v2":
-            return response_file(".json", lambda handle: handle.write(content))
+            return response_file(".json", lambda handle: handle.write(content), detail_path)
 
         if (not isinstance(index.get("shared_series_refs"), dict)
                 or not isinstance(index.get("section_refs"), dict)):
@@ -3071,7 +3077,11 @@ class AppAPIService:
 
         def write_bundle(handle):
             with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-                bundle.writestr("backtest_detail.index.json", content)
+                def write_member(name, data):
+                    # Committed downloads have stable bytes across requests.
+                    bundle.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+
+                write_member("backtest_detail.index.json", content)
                 for label, ref in refs:
                     sid, kind = ref.get("series_id"), ref.get("kind")
                     if (ref.get("schema_version") != "chart_shared_series_ref.v1"
@@ -3080,8 +3090,8 @@ class AppAPIService:
                     source = shared._path(run_id, sid)
                     snapshot = verified_bytes(source)
                     shared._validate_envelope(json.loads(snapshot), run_id=run_id, series_id=sid, kind=kind)
-                    bundle.writestr(f"sections/{label}-{sid}.json", snapshot)
-        return response_file(".zip", write_bundle)
+                    write_member(f"sections/{label}-{sid}.json", snapshot)
+        return response_file(".zip", write_bundle, detail_path)
 
     def backtest_detail_path(self, run_id: str, backtest_id: str) -> Path:
         backtest_id = self._canonical_backtest_id(run_id, backtest_id)

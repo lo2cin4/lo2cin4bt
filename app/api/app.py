@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -32,6 +32,7 @@ from runtime_contracts.candidate_detail_locator import CandidateDetailLocatorErr
 from runtime_transport.engine_service_client import EngineServiceError, EngineServiceTimeoutError
 from .backtest_detail_contract import BacktestDetailUnavailableError
 from .cash_financial_detail_contract import CashFinancialDetailError
+from .result_response_projection import CsvProjectionResponse, ResultProjectionRoute
 
 
 class _CopilotValidationRequest(BaseModel):
@@ -260,6 +261,7 @@ def create_app(
 
     app = FastAPI(title="lo2cin4bt App API", version="2.3.0", lifespan=lifespan)
     app.state.app_service = service
+    app.router.route_class = ResultProjectionRoute
     app.include_router(composition_router(service))
     app.include_router(composition_export_router(service))
     app.include_router(ui_focus_router())
@@ -942,9 +944,8 @@ def create_app(
 
         buffer = io.StringIO()
         frame.to_csv(buffer, index=False)
-        buffer.seek(0)
         headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-        return StreamingResponse(
+        return CsvProjectionResponse(
             buffer, media_type="text/csv; charset=utf-8", headers=headers
         )
 

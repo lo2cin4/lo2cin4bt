@@ -3,6 +3,8 @@ use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) fn directory(path: &Path) -> Option<HashMap<String, Option<Generation>>> {
@@ -271,6 +273,22 @@ pub(super) fn read(root: &Path, path: &Path, expected: Generation) -> Option<Vec
         && platform::stamp(&file)? == expected
         && path.canonicalize().ok()? == path)
         .then_some(bytes)
+}
+
+pub(super) fn hash(root: &Path, path: &Path, expected: Generation) -> Option<String> {
+    if !path.starts_with(root) || path.canonicalize().ok()? != path {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    if platform::stamp(&file)? != expected {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    let size = std::io::copy(&mut (&mut file).take(expected.size.checked_add(1)?), &mut digest).ok()?;
+    (size == expected.size
+        && platform::stamp(&file)? == expected
+        && path.canonicalize().ok()? == path)
+        .then(|| format!("sha256:{:x}", digest.finalize()))
 }
 
 // The portable generation scan stays available if the host filesystem cannot

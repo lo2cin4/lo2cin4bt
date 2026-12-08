@@ -76,7 +76,7 @@ def test_cash_postprocessing_does_not_require_shared_candidate_index(tmp_path, m
         raise AssertionError("cash must not load the perpetual shared candidate index")
     monkeypatch.setattr(service, "load_committed_candidate_index_metadata", wrong_index)
     from app.api.metrics_contract_payload import MetricsContractPayloadService
-    monkeypatch.setattr(MetricsContractPayloadService, "ensure", lambda *_: canonical)
+    monkeypatch.setattr(MetricsContractPayloadService, "ensure", lambda *_, publish: canonical)
     monkeypatch.setattr(service, "ensure_parameter_matrix_payload", lambda _: canonical)
     monkeypatch.setattr(service, "ensure_ai_readable_output", lambda *_, **__: canonical)
     assert service.ensure_run_payloads(RID)["metrics_overview"] == str(canonical)

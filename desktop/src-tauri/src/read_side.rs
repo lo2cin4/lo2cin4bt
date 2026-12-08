@@ -7,6 +7,7 @@ mod metrics;
 mod ordered_json;
 mod parameter_matrix;
 mod result_reads;
+mod result_responses;
 mod registry;
 mod selected_replay;
 mod series;
@@ -46,6 +47,7 @@ pub(crate) struct ReadSide {
     compositions: Arc<Mutex<compositions::Compositions>>,
     registry: Arc<Mutex<Registry>>,
     result_reads: Arc<Mutex<result_reads::ResultReads>>,
+    result_responses: Arc<Mutex<result_responses::Responses>>,
 }
 
 impl ReadSide {
@@ -58,6 +60,9 @@ impl ReadSide {
     ) -> Option<GatewayResponse> {
         if method != Method::GET {
             return None;
+        }
+        if let Some(reply) = self.projected_response(method, uri, headers, root, Bytes::new()).await {
+            return Some(reply);
         }
         let route = Route::parse(uri)?;
         if matches!(route, Route::Download(..)) && headers.contains_key(hyper::header::RANGE) {
@@ -131,12 +136,16 @@ impl ReadSide {
     pub(crate) async fn review_preview(
         &self,
         uri: &Uri,
+        headers: &hyper::HeaderMap,
         root: &Path,
-        body: &[u8],
+        body: &Bytes,
     ) -> Option<GatewayResponse> {
         let query = result_reads::Query::preview(uri.path())?;
         if !parameter_matrix::valid_preview(body) {
             return None;
+        }
+        if let Some(reply) = self.projected_response(&Method::POST, uri, headers, root, body.clone()).await {
+            return Some(reply);
         }
         let cache = Arc::clone(&self.result_reads);
         let root = root.to_owned();
@@ -144,6 +153,26 @@ impl ReadSide {
             cache.lock().ok()?.get(&root.canonicalize().ok()?, query)
         }).await.ok()??;
         Some(native_response(StatusCode::OK, reply))
+    }
+
+    async fn projected_response(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &hyper::HeaderMap,
+        root: &Path,
+        body: Bytes,
+    ) -> Option<GatewayResponse> {
+        let key = result_responses::RequestKey::parse(method, uri)?;
+        if !key.admits(headers) {
+            return None;
+        }
+        let cache = Arc::clone(&self.result_responses);
+        let root = root.to_owned();
+        let method = method.clone();
+        tokio::task::spawn_blocking(move || {
+            cache.lock().ok()?.get(&root.canonicalize().ok()?, &key, &method, &body)
+        }).await.ok()?
     }
 
     pub(crate) async fn command(&self, root: &Path) -> Option<CommandProjection> {
@@ -168,12 +197,13 @@ pub(crate) fn accepts_review_preview(uri: &Uri) -> bool {
     result_reads::Query::preview(uri.path()).is_some()
 }
 
-pub(crate) fn publish_on_fallback(uri: &Uri) -> bool {
-    uri.path() == "/api/app/command-center"
+pub(crate) fn publish_on_fallback(method: &Method, uri: &Uri) -> bool {
+    result_responses::RequestKey::parse(method, uri).is_some()
+        || *method == Method::GET && (uri.path() == "/api/app/command-center"
         || matches!(
             Route::parse(uri),
             Some(Route::RunList(_) | Route::WfaDashboard(_) | Route::StatRuns | Route::CompositionSource(_))
-        )
+        ))
 }
 
 pub(crate) fn native_response(status: StatusCode, body: Bytes) -> GatewayResponse {
