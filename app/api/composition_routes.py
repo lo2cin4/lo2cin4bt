@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from app.runtime.composition_benchmarks import CompositionBenchmarks, CompositionBenchmarkError
@@ -172,7 +174,21 @@ def composition_router(service) -> APIRouter:
         return read(lambda: views.table_page(run_id, role, page, page_size))
 
     @router.get("/{run_id}/tables/{role}/download")
-    def download(run_id: str, role: str):
+    def download(
+        run_id: str, role: str,
+        file_format: Literal["parquet", "csv"] = Query("parquet", alias="format"),
+    ):
+        if file_format == "csv":
+            def csv_response():
+                output = views.download_equity_csv(run_id, role)
+                return StreamingResponse(
+                    iter(lambda: output.read(64 * 1024), b""),
+                    media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{role}.csv"'},
+                    background=BackgroundTask(output.close),
+                )
+
+            return read(csv_response)
         return read(
             lambda: FileResponse(
                 views.download(run_id, role),

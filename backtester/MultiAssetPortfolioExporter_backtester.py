@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from runtime_contracts.windows_path_io import io_path
+
 from .BacktestResult_backtester import MultiAssetBacktestResult
 from .result_integrity import canonical_equity_summary
 
@@ -34,7 +36,7 @@ class MultiAssetPortfolioExporterBacktester:
             if output_dir
             else Path(__file__).resolve().parent.parent / "outputs" / "portfolio"
         )
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        Path(io_path(self.output_dir)).mkdir(parents=True, exist_ok=True)
 
     def export(self) -> List[str]:
         paths: List[str] = []
@@ -63,15 +65,15 @@ class MultiAssetPortfolioExporterBacktester:
             if not isinstance(frame, pd.DataFrame) or (frame.empty and name not in self.result.asset_ledger):
                 continue
             parquet_path = self.output_dir / f"{base}_{name}.parquet"
-            frame.to_parquet(parquet_path, index=False, compression="zstd")
+            frame.to_parquet(io_path(parquet_path), index=False, compression="zstd")
             paths.append(str(parquet_path))
             if self.export_csv:
                 csv_path = self.output_dir / f"{base}_{name}.csv"
-                frame.to_csv(csv_path, index=False)
+                frame.to_csv(io_path(csv_path), index=False)
                 paths.append(str(csv_path))
 
         metadata_path = self.output_dir / f"{base}_metadata.json"
-        metadata_path.write_text(
+        Path(io_path(metadata_path)).write_text(
             json.dumps(
                 self._metadata_payload(paths), ensure_ascii=False, indent=2, default=str
             ),
@@ -80,7 +82,7 @@ class MultiAssetPortfolioExporterBacktester:
         paths.append(str(metadata_path))
 
         validation_path = self.output_dir / f"{base}_run_validation_report.json"
-        validation_path.write_text(
+        Path(io_path(validation_path)).write_text(
             json.dumps(
                 self._validation_payload(paths),
                 ensure_ascii=False,
@@ -92,7 +94,7 @@ class MultiAssetPortfolioExporterBacktester:
         paths.append(str(validation_path))
 
         risk_summary_path = self.output_dir / f"{base}_risk_gate_summary.json"
-        risk_summary_path.write_text(
+        Path(io_path(risk_summary_path)).write_text(
             json.dumps(
                 self._risk_gate_summary_payload(),
                 ensure_ascii=False,

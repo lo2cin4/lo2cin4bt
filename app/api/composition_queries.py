@@ -10,9 +10,11 @@ import hashlib
 import json
 import threading
 from contextlib import contextmanager
+from tempfile import SpooledTemporaryFile
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.csv as arrow_csv
 import pyarrow.parquet as pq
 
 from app.runtime.composition_service import OUTPUT_ROLES
@@ -560,3 +562,18 @@ class CompositionQueries:
         record, path = self._record(run_id, role)
         self.packages.verify_artifact_path(run_id, path)
         return path
+
+    def download_equity_csv(self, run_id: str, role: str):
+        if role not in {"composition_equity", "composition_analysis_equity"}:
+            raise ValueError("CSV download requires a composition equity table")
+        output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
+        try:
+            with self._table(run_id, role) as (table, _):
+                with arrow_csv.CSVWriter(output, table.schema_arrow) as writer:
+                    for batch in table.iter_batches(batch_size=4096):
+                        writer.write_batch(batch)
+            output.seek(0)
+            return output
+        except BaseException:
+            output.close()
+            raise

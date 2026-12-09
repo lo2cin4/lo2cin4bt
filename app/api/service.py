@@ -3157,15 +3157,16 @@ class AppAPIService:
             if not records["Backtest_id"].eq(str(backtest_id)).all():
                 raise ResultPackageError("candidate_identity", "native CSV curve contains another candidate")
         else:
-            records = pd.read_parquet(
-                artifact_path,
-                filters=[("Backtest_id", "==", str(backtest_id))],
-            )
+            with open(io_path(artifact_path), "rb") as source:
+                records = pd.read_parquet(
+                    source, filters=[("Backtest_id", "==", str(backtest_id))]
+                )
 
         if records.empty:
             raise FileNotFoundError(f"Backtest {backtest_id} not found in run {run_id}")
 
-        label = str(self.backtest_detail(run_id, backtest_id).get("label", backtest_id))
+        detail = self.backtest_detail_initial(run_id, backtest_id, summary_only=True)
+        label = str(detail.get("label", backtest_id))
         safe_label = "".join(
             ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in label
         ).strip("_") or str(backtest_id)

@@ -108,18 +108,22 @@ def _formal_client(
     )
 
 
-def _write_csv_inputs(root: Path, periods: int = 240) -> tuple[dict, list[str]]:
+def _write_csv_inputs(
+    root: Path, periods: int = 240, *, close_prices: list[float] | None = None,
+) -> tuple[dict, list[str]]:
     source_root = root / "source-csv"
     source_root.mkdir()
-    dates = pd.date_range("2025-01-01", periods=periods, freq="D", tz="UTC")
-    close = [100.0 + index * 0.04 + 4.0 * math.sin(index / 7.0) for index in range(periods)]
+    close = close_prices if close_prices is not None else [
+        100.0 + index * 0.04 + 4.0 * math.sin(index / 7.0) for index in range(periods)
+    ]
+    dates = pd.date_range("2025-01-01", periods=len(close), freq="D", tz="UTC")
     open_values = [close[0], *close[:-1]]
     values = {
         "open": open_values,
         "high": [max(o, c) + 0.5 for o, c in zip(open_values, close)],
         "low": [min(o, c) - 0.5 for o, c in zip(open_values, close)],
         "close": close,
-        "volume": [1000.0 + index for index in range(periods)],
+        "volume": [1000.0 + index for index in range(len(close))],
     }
     field_paths = {}
     for field, field_values in values.items():
@@ -191,7 +195,9 @@ def _write_csv_inputs(root: Path, periods: int = 240) -> tuple[dict, list[str]]:
     }, [stamp.date().isoformat() for stamp in dates]
 
 
-def _fixture_config(root: Path, csv_spec: dict, dates: list[str]) -> tuple[dict, Path]:
+def _fixture_config(
+    root: Path, csv_spec: dict, dates: list[str], *, filename: str = "bounded-matrix-config.json",
+) -> tuple[dict, Path]:
     config = json.loads(BASE_CONFIG.read_text(encoding="utf-8"))
     config["universe"]["symbols"] = ["BTCUSDT"]
     config["parameter_domains"] = {
@@ -225,7 +231,7 @@ def _fixture_config(root: Path, csv_spec: dict, dates: list[str]) -> tuple[dict,
         "Deterministic test CSV; not historical market evidence.",
         "Replacement coverage for unavailable first-candidate and 2/20 row equality fixtures.",
     ]
-    path = root / "bounded-matrix-config.json"
+    path = root / filename
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     return config, path
 

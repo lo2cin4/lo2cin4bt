@@ -266,6 +266,10 @@ impl Route {
                 return None;
             }
             if let [run, "tables", role, "download"] = parts.as_slice() {
+                let params = query_params(uri.query().unwrap_or(""))?;
+                if params.get("format").is_some_and(|format| format != "parquet") {
+                    return None;
+                }
                 return Some(Self::Download((*run).into(), (*role).into()));
             }
             if let [run, "export"] = parts.as_slice() {
