@@ -377,6 +377,8 @@ class ResultPackageStore:
             "candidates": candidate_rows,
             "artifacts": final_artifacts,
         }
+        if "registry_commit_hash" in current:
+            payload["registry_commit_hash"] = current["registry_commit_hash"]
         self._validate_manifest(payload, run_id)
         self._atomic_commit(run_id, payload)
         return payload
@@ -682,7 +684,7 @@ class ResultPackageStore:
         scope = _read_scope_state.get()
         key = (self, self.app_root, run_id)
         cached = scope.get(key) if scope is not None else None
-        if cached is not None and cached["raw"] == raw:
+        if cached is not None and cached["raw"] == raw and "registry_commit_hash" not in cached["payload"]:
             return cached
         try:
             payload = json.loads(raw.decode("utf-8"))
@@ -691,6 +693,16 @@ class ResultPackageStore:
         except json.JSONDecodeError as exc:
             raise ResultPackageError("package_schema", run_id) from exc
         self._validate_manifest(payload, run_id)
+        if "registry_commit_hash" in payload:
+            registry = self.app_root / "run_registry" / f"{run_id}.json"
+            if io_is_symlink(registry) or not io_is_file(registry):
+                raise ResultPackageError("package_not_committed", run_id)
+            try:
+                digest = "sha256:" + hashlib.sha256(io_read_bytes(registry)).hexdigest()
+            except OSError as exc:
+                raise ResultPackageError("package_unavailable", run_id) from exc
+            if digest != payload["registry_commit_hash"]:
+                raise ResultPackageError("artifact_changed", str(registry))
         entry = {"raw": raw, "payload": payload,
                  "candidates": {row["candidate_id"]: row for row in payload["candidates"]},
                  "artifacts": {row["relative_path"]: row for row in payload["artifacts"]},

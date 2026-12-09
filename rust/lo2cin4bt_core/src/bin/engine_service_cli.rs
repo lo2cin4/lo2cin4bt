@@ -470,7 +470,7 @@ fn run_server_io<R: BufRead, W: Write + Send + 'static>(
                             // durable result-package commit. A late cancel cannot undo it.
                             let publication_completed = matches!(operation, Some(
                                 EngineOperation::DesktopCompositionRun | EngineOperation::DesktopSelectedReplay
-                                    | EngineOperation::DesktopMarketDataIngress
+                                    | EngineOperation::DesktopMarketDataIngress | EngineOperation::DesktopBacktestExecute
                             )) && response.status == EngineServiceStatus::Ok
                                 && response.result.as_ref().is_some_and(|result| result["status"] == "completed");
                             let final_response = if (was_canceled || deadline_expired) && !publication_completed {

@@ -9,7 +9,7 @@ use super::{decode, digest, exact_json_numbers, manifest, Package};
 
 #[derive(Default)]
 pub(super) struct Overviews {
-    rows: HashMap<String, ([Option<Generation>; 4], Bytes)>,
+    rows: HashMap<String, ([Option<Generation>; 5], Bytes)>,
 }
 
 impl Overviews {
@@ -34,12 +34,14 @@ impl Overviews {
         let index = chart.join("metrics_overview_payload.json");
         let canonical = snapshot.join("canonical_result_bundle.json");
         let backtests = snapshot.join("backtest_result_index.json");
+        let registry = root.join("run_registry").join(format!("{run}.json"));
         let read_stamps = || {
             Some([
                 Some(file_generation(&commit)??),
                 Some(file_generation(&index)??),
                 Some(file_generation(&canonical)??),
                 file_generation(&backtests)?,
+                file_generation(&registry)?,
             ])
         };
         let no_cash_ledger = || {
@@ -57,6 +59,7 @@ impl Overviews {
             }
         }
         let package = manifest(&read(root, &commit, stamp[0]?)?, run)?;
+        super::track_registry_commit(root, run, &package, &mut Vec::new())?;
         let canonical = verified_json(root, &canonical, stamp[2]?, &package)?;
         // Cash and ledger-only responses include additional live projections.
         if !matches!(

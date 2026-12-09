@@ -396,6 +396,7 @@ fn digest(bytes: &[u8]) -> String {
 
 struct Package {
     workflow: String,
+    registry_commit_hash: Option<String>,
     candidate_count: usize,
     // Keep only the artifact records used by these routes.
     records: Vec<Value>,
@@ -457,10 +458,28 @@ fn manifest(raw: &[u8], run: &str) -> Option<Package> {
     }
     Some(Package {
         workflow: value["workflow"].as_str()?.to_owned(),
+        registry_commit_hash: match value.get("registry_commit_hash") {
+            Some(hash) => Some(hash.as_str()?.to_owned()),
+            None => None,
+        },
         candidate_count: candidates.len(),
         records,
         candidate_refs,
     })
+}
+
+fn track_registry_commit(root: &Path, run: &str, package: &Package, evidence: &mut series::Evidence) -> Option<()> {
+    if let Some(hash) = &package.registry_commit_hash {
+        let path = root.join("run_registry").join(format!("{run}.json"));
+        let stamp = series::track(root, &path, evidence)?;
+        let raw = read(root, &path, stamp)?;
+        let row = decode(&raw)?;
+        if *hash != format!("sha256:{}", digest(&raw))
+            || row["run_id"] != run || row["status"] != "completed" {
+            return None;
+        }
+    }
+    Some(())
 }
 
 #[derive(Default)]
@@ -493,7 +512,13 @@ impl Reviews {
             }
         }
         let package = manifest(&read(root, &commit, stamp[0])?, run)?;
-        let entry = decode(&read(root, &registry, stamp[1])?)?;
+        let raw = read(root, &registry, stamp[1])?;
+        let entry = decode(&raw)?;
+        if package.registry_commit_hash.as_ref().is_some_and(|hash| {
+            *hash != format!("sha256:{}", digest(&raw)) || entry["status"] != "completed"
+        }) {
+            return None;
+        }
         let relative = format!("ai_review/{run}/ai_review_pack.json");
         let record = package
             .records

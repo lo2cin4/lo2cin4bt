@@ -312,7 +312,7 @@ impl Scheduler {
 }
 
 #[cfg(windows)]
-fn process_start() -> Option<f64> {
+pub(super) fn process_start() -> Option<f64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
     let (mut started, mut exited, mut kernel, mut user) = (
@@ -335,7 +335,7 @@ fn process_start() -> Option<f64> {
 }
 
 #[cfg(not(windows))]
-fn process_start() -> Option<f64> {
+pub(super) fn process_start() -> Option<f64> {
     None
 }
 

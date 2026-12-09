@@ -560,7 +560,9 @@ impl Scheduler {
         let work = match work {
             Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
             Work::Config { ref root, ref submission } => {
-                self.check_backtest_dispatch(id, root, submission).await?;
+                if self.check_backtest_dispatch(id, root, submission).await? {
+                    return Ok(());
+                }
                 work
             }
             Work::Replay { ref root, .. } => {

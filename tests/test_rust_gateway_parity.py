@@ -1874,7 +1874,7 @@ def test_unified_market_data_ingress_cli_matches_app_contracts(tmp_path: Path, p
 @pytest.mark.parametrize(
     ("feature", "code"),
     [("python_extension", "python_extension"), ("broker_sdk", "broker_sdk"),
-     ("app_publication", "app_publication_unverified")],
+     ("network", "provider_contract"), ("matrix", "workflow_contract")],
 )
 def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: str) -> None:
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
@@ -1883,15 +1883,149 @@ def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: s
         (REPO_ROOT / "tests/fixtures/perpetual/strategy-run-config-binding.json").read_bytes()
     )
     if feature == "python_extension":
+        config["data"]["provider"] = "csv"
         config["computed_fields"][0]["op"] = "extension.dual-threshold.confirm"
     elif feature == "broker_sdk":
         config["data"]["provider"] = "ibkr"
+    elif feature == "matrix":
+        config["data"]["provider"] = "csv"
+        config["platform"]["workflow_id"] = "parameter_matrix"
     result = _ENGINE_SERVICE_CLIENT.request(
         "execute", {"content": json.dumps(config)}, operation="desktop_backtest_execute",
     )
     assert result["status"] == "fallback_required"
     assert result["code"] == code
     assert result["reason"]
+
+
+def test_cold_native_single_csv_matches_python_autorunner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pyarrow.parquet as pq
+    from jsonschema import Draft202012Validator
+    from websockets.sync.client import connect
+
+    from app.runtime.result_package import ResultPackageStore
+    from app.runtime.runtime import AppRuntimeService
+    from tests.support.bounded_historical_candidate_fixture import _fixture_config, _write_csv_inputs
+
+    root = tmp_path / "native"
+    config_dir = root / "workspace/runs"
+    config_dir.mkdir(parents=True)
+    # The gateway recognizes a repository by main.py. Omit the configured
+    # interpreter and leave a marker if any launcher reaches this script.
+    marker = root / "python-started"
+    (root / "main.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n",
+        encoding="utf-8",
+    )
+    fields, dates = _write_csv_inputs(config_dir, periods=85)
+    config, path = _fixture_config(config_dir, fields, dates, filename="single.json")
+    config["platform"].update(workflow_id="single_backtest", run_type="test")
+    config.update(parameter_domains={}, combo_limits={})
+    for field, period in zip(config["computed_fields"], (2, 9), strict=True):
+        field["period"] = period
+    raw = json.dumps(config).encode()
+    path.write_bytes(raw)
+
+    core_target = REPO_ROOT.parent / ".cache/rust-target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(core_target))
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    assert (core_target / "release/engine_service_cli.exe").is_file()
+    assert not (root / ".venv").exists()
+    ports = _ephemeral_ports()
+    headers: dict[str, str] = {}
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as gateway:
+            assert json.loads(gateway.health_body)["python_worker_ready"] is False
+            started = time.perf_counter()
+            status, _, body = _request(
+                gateway.port, "/api/app/batches", method="POST",
+                payload={"module": "autorunner", "config_paths": [str(path)]},
+                response_headers=headers,
+            )
+            assert status == 200 and headers[READ_SIDE_HEADER] == "native", body
+            batch = json.loads(body)
+            origin = f"http://{HOST}:{gateway.port}"
+            stream_url = f"ws://{HOST}:{gateway.port}/api/app/batches/{batch['batch_id']}/stream"
+            events = []
+            deadline = time.monotonic() + 30
+            with connect(stream_url, origin=origin) as stream:
+                while time.monotonic() < deadline:
+                    event = json.loads(stream.recv(timeout=10))
+                    events.append(event)
+                    if event["type"] == "job_finished":
+                        break
+            native_seconds = time.perf_counter() - started
+            assert events[-1]["type"] == "job_finished", events
+            assert events[-1]["status"] == "completed", events
+            assert any(event.get("stage") == "backtester" for event in events), events
+            run = events[-1]["run_id"]
+            status, _, body = _request(gateway.port, f"/api/app/batches/{batch['batch_id']}")
+            assert status == 200, body
+            completed = json.loads(body)
+            assert completed["status"] == "completed" and completed["jobs"][0]["run_id"] == run
+            app_root = root / "outputs/app"
+            candidate = f"{config['metadata']['strategy_id']}:single_backtest:fixed"
+            backtest = quote(candidate, safe="")
+            outs = {}
+            for key, endpoint in {
+                "command": "/api/app/command-center",
+                "selector": "/api/app/metrics/runs",
+                "overview": f"/api/app/metrics/{run}/overview",
+                "series": f"/api/app/metrics/{run}/series?{urlencode({'candidate_ids': candidate})}",
+                "detail": f"/api/app/backtests/{run}/{backtest}",
+                "ai": f"/api/app/ai-readable/{run}",
+            }.items():
+                headers.clear()
+                status, _, body = _request(gateway.port, endpoint, response_headers=headers)
+                assert status == 200 and headers.get(READ_SIDE_HEADER) == "native", (endpoint, headers, body)
+                outs[key] = json.loads(body)
+            assert run in {row["run_id"] for row in outs["command"]["successful_runs"]}
+            assert run in {row["run_id"] for row in outs["selector"]}
+            assert outs["series"]["series"][0]["backtest_id"] == candidate
+            assert outs["detail"]["backtest_id"] == candidate
+            assert outs["ai"]["run_id"] == run
+            assert json.loads(_request(gateway.port, HEALTH)[2])["python_worker_ready"] is False
+            assert not marker.exists()
+
+    package = ResultPackageStore(app_root).load_committed(run)
+    assert [row["candidate_id"] for row in package["candidates"]] == [candidate]
+    canonical = json.loads(
+        (app_root / "run_snapshots" / run / "canonical_result_bundle.json").read_bytes(),
+    )
+    schema = REPO_ROOT / "backtester/contracts/runtime/canonical-result-bundle-v1.schema.json"
+    Draft202012Validator(json.loads(schema.read_bytes())).validate(canonical)
+
+    python_root = tmp_path / "python"
+    service = AppRuntimeService(python_root, product_root=REPO_ROOT)
+    python_path = service.workspace["runs"] / path.name
+    python_path.write_bytes(raw)
+    started = time.perf_counter()
+    baseline = service.run_autorunner_config(str(python_path), lambda *_: None)
+    python_seconds = time.perf_counter() - started
+    assert baseline["status"] == "completed", baseline
+    python_app = python_root / "outputs/app"
+    python_package = ResultPackageStore(python_app).load_committed(baseline["run_id"])
+
+    def artifact_path(app: Path, package: dict, kind: str) -> Path:
+        record, = [row for row in package["artifacts"] if row["artifact_type"] == kind]
+        return app / record["relative_path"]
+
+    key = "portfolio_matrix_summary_json"
+    keys = ("total_return", "cagr", "max_drawdown", "sharpe", "trade_count", "final_equity")
+    native_row, = json.loads(artifact_path(app_root, package, key).read_bytes())["rows"]
+    python_row, = json.loads(artifact_path(python_app, python_package, key).read_bytes())["rows"]
+    native_stats = {key: native_row[key] for key in keys}
+    assert native_stats == {key: python_row[key] for key in keys}
+    kind = "metricstracker_parquet"
+    native_table = pq.read_table(artifact_path(app_root, package, kind))
+    python_table = pq.read_table(artifact_path(python_app, python_package, kind))
+    assert native_table.equals(python_table)
+    print(f"single CSV: native={native_seconds:.6f}s python={python_seconds:.6f}s "
+          f"ws_events={len(events)} native_reads={len(outs)} metrics_rows={native_table.num_rows} {native_stats}")
 
 
 def test_selected_replay_native_admission_and_execution(

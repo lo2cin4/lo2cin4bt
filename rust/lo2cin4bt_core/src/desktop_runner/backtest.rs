@@ -1,6 +1,7 @@
-//! Admission for the desktop backtest pipeline.
+//! Admission and execution for the desktop backtest pipeline.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,10 +10,20 @@ use crate::candidate_identity::canonical_parameter_suffix;
 use crate::engine_request::EngineRequestV2;
 use crate::strategy_compiler::{self, CompileError};
 
+mod ingress;
+mod publication;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Submission {
     content: String,
+    repo_root: PathBuf,
+    run_id: String,
+    config_path: PathBuf,
+    config_filename: String,
+    server_session_id: String,
+    owner_pid: u32,
+    owner_process_started_at: Option<f64>,
 }
 
 fn fallback(code: &str, reason: impl AsRef<str>) -> Value {
@@ -36,10 +47,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
             "The configured broker data source requires its Python SDK",
         ));
     }
-    if !matches!(
-        provider,
-        Some("csv" | "parquet" | "file" | "yfinance" | "binance" | "coinbase")
-    ) {
+    if !matches!(provider, Some("csv" | "parquet" | "file")) {
         return Some(fallback(
             "provider_contract",
             "The configured data source has no verified desktop ingress",
@@ -47,7 +55,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     }
     if !matches!(
         raw["platform"]["workflow_id"].as_str(),
-        Some("single_backtest" | "parameter_matrix")
+        Some("single_backtest")
     ) {
         return Some(fallback(
             "workflow_contract",
@@ -55,7 +63,12 @@ fn application_boundary(raw: &Value) -> Option<Value> {
         ));
     }
     if raw["statanalyser"]["enabled"] == true
+        || raw["statanalyser"]["enable_statistics_analysis"] == true
         || raw["combo_limits"].get("allocation_search").is_some()
+        || raw["data"]["benchmark"].is_object()
+        || raw["data"]["tradable_benchmark"].is_object()
+        || raw["benchmark"].is_object()
+        || raw["metricstracker"]["enable_metrics_analysis"] == false
     {
         return Some(fallback(
             "workflow_extension",
@@ -68,8 +81,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
 fn prepared_plan(request: &Value) -> Result<Value, crate::preflight::Diagnostic> {
     crate::preflight::command(
         false,
-        json!({"request":request, "rules_version":crate::preflight::RULES_VERSION,
-               "options":{"new_account_only":true}}),
+        json!({"request":request, "rules_version":crate::preflight::RULES_VERSION}),
         &|| false,
     )
 }
@@ -126,62 +138,26 @@ fn resolve_candidate(base: &Value, parameters: &BTreeMap<String, Value>) -> Resu
     Ok(request)
 }
 
-fn candidate_parameters(compiled: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
-    let config = &compiled["normalized_config"];
-    if let Some(params) = config["resolved_params"]
-        .as_object()
-        .filter(|params| !params.is_empty())
-    {
-        return Ok(vec![params.clone().into_iter().collect()]);
-    }
-    if compiled["workflow_id"] != "parameter_matrix" {
-        return Ok(vec![BTreeMap::new()]);
-    }
-    if let Some(rows) = config["combo_limits"]["execution_selection"].as_array() {
-        return rows
-            .iter()
-            .map(|row| serde_json::from_value(row.clone()).map_err(|error| error.to_string()))
-            .collect();
-    }
-    let domains = config["parameter_domains"]
-        .as_object()
-        .ok_or("Missing parameter domains")?;
-    // A JSON Value sorts object keys. Implicit product order for multiple
-    // axes belongs to the source document and is observable in matrix rows.
-    let mut axes = domains.iter();
-    let Some((name, domain)) = axes.next() else {
-        return Ok(vec![BTreeMap::new()]);
-    };
-    if axes.next().is_some() {
-        return Err("Implicit matrix axis ordering requires the worker".into());
-    }
-    let (_, values) =
-        strategy_compiler::parameter_axis(domain).map_err(|error| error.to_string())?;
-    if values.is_empty() {
-        return Err("Unsupported parameter domain".into());
-    }
-    Ok(values
-        .into_iter()
-        .map(|value| BTreeMap::from([(name.clone(), value)]))
-        .collect())
-}
-
 pub(crate) fn run(
     payload: Value,
     canceled: &dyn Fn() -> bool,
-    _progress: &dyn Fn(Value),
+    progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
     if canceled() {
         return Err("Backtest canceled".into());
     }
-    let submission: Submission =
-        serde_json::from_value(payload).map_err(|error| error.to_string())?;
-    let content = submission.content.trim_start_matches('\u{feff}');
-    let raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
+    let content = payload["content"]
+        .as_str()
+        .ok_or("Missing strategy content")?
+        .trim_start_matches('\u{feff}');
+    let mut raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
     if let Some(outcome) = application_boundary(&raw) {
         return Ok(outcome);
     }
-    let compiled = match strategy_compiler::compile(content.as_bytes(), false) {
+    if let Err(reason) = ingress::resolve_file_provider(&mut raw) {
+        return Ok(fallback("file_ingress_contract", reason));
+    }
+    let compiled = match strategy_compiler::compile(raw.to_string().as_bytes(), false) {
         Ok(compiled) => compiled,
         Err(CompileError::UnsupportedExtension(op)) => {
             return Ok(fallback(
@@ -199,34 +175,25 @@ pub(crate) fn run(
     if let Some(outcome) = sidecar_boundary(request, &prepared) {
         return Ok(outcome);
     }
-    let parameters = match candidate_parameters(&compiled) {
-        Ok(parameters) => parameters,
-        Err(reason) => return Ok(fallback("parameter_contract", reason)),
+    let config = &compiled["normalized_config"];
+    let parameters = config["resolved_params"]
+        .as_object()
+        .map(|row| row.clone().into_iter().collect())
+        .unwrap_or_default();
+    let candidate = match resolve_candidate(request, &parameters) {
+        Ok(candidate) => candidate,
+        Err(reason) => return Ok(fallback("candidate_contract", reason)),
     };
-    let mut ids = BTreeSet::new();
-    for row in &parameters {
-        if canceled() {
-            return Err("Backtest canceled".into());
-        }
-        let candidate = match resolve_candidate(request, row) {
-            Ok(candidate) => candidate,
-            Err(reason) => return Ok(fallback("candidate_contract", reason)),
-        };
-        let id = candidate["request_id"].as_str().unwrap();
-        if !ids.insert(id.to_owned()) {
-            return Ok(fallback(
-                "candidate_contract",
-                "Matrix contains a duplicate candidate identity",
-            ));
-        }
-        if let Err(diagnostic) = prepared_plan(&candidate) {
-            return Ok(fallback(diagnostic.code, &diagnostic.message));
-        }
+    if let Err(diagnostic) = prepared_plan(&candidate) {
+        return Ok(fallback(diagnostic.code, &diagnostic.message));
     }
-    Ok(fallback(
-        "app_publication_unverified",
-        "The worker owns publication until the desktop backtest package contract is verified",
-    ))
+    let submission: Submission =
+        serde_json::from_value(payload).map_err(|error| error.to_string())?;
+    let ingress = match ingress::plan(&submission, &candidate) {
+        Ok(plan) => plan,
+        Err(reason) => return Ok(fallback("file_ingress_contract", reason)),
+    };
+    publication::execute(&submission, config, candidate, ingress, canceled, progress)
 }
 
 #[cfg(test)]

@@ -134,6 +134,7 @@ impl<'a> Source<'a> {
         let mut evidence = Vec::new();
         let stamp = track(root, &commit, &mut evidence)?;
         let package = manifest(&read(root, &commit, stamp)?, run)?;
+        super::track_registry_commit(root, run, &package, &mut evidence)?;
         Some(Self {
             run,
             root,

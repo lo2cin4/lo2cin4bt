@@ -483,7 +483,8 @@ impl ProjectedRows<'_> {
     fn load(&mut self, job: &ProjectionJob<'_>, packages: &Path) -> Option<Option<Arc<RawValue>>> {
         let run = job.run;
         match job.kind {
-            View::Metrics => Some(Some(self.get("metrics", run)?)),
+            View::Metrics => Some(Some(self.get("metrics", run)
+                .or_else(|| self.native_backtest("metrics", run, packages))?)),
             View::Wfa => {
                 if self
                     .probe
@@ -506,11 +507,37 @@ impl ProjectedRows<'_> {
                     }
                 }
                 let body = self.get("decorated", run).or_else(|| {
-                    self.composition_summary(run, job.composition?, packages)
+                    self.native_backtest("decorated", run, packages)
+                        .or_else(|| self.composition_summary(run, job.composition?, packages))
                 })?;
                 Some(Some(body))
             }
         }
+    }
+
+    fn native_backtest(&mut self, kind: &str, run: &str, packages: &Path) -> Option<Arc<RawValue>> {
+        let commit = packages.join(format!("{run}.json"));
+        let mut evidence = Vec::new();
+        let stamp = super::series::track(self.root, &commit, &mut evidence)?;
+        let package = super::manifest(&read(self.root, &commit, stamp)?, run)?;
+        package.registry_commit_hash.as_ref()?;
+        super::track_registry_commit(self.root, run, &package, &mut evidence)?;
+        let path = self.root.join("read_side").join(kind).join(format!("{run}.json"));
+        let stamp = super::series::track(self.root, &path, &mut evidence)?;
+        let value = super::metrics::verified_json(self.root, &path, stamp, &package)?;
+        if value["schema_version"] != "desktop_run_projection.v1" || value["run_id"] != run
+            || value["kind"] != kind || value["value"]["run_id"] != run
+            || value["evidence"] != "result_package"
+            || !super::series::unchanged(self.root, &evidence) {
+            return None;
+        }
+        let body = Arc::from(serde_json::value::to_raw_value(&value["value"]).ok()?);
+        let projection = Projection {
+            files: evidence.into_iter().map(|(path, stamp)| (path, stamp.map(Generation::wire))).collect(),
+            body: Arc::clone(&body),
+        };
+        self.refreshed.insert(path, (stamp, Arc::new(projection)));
+        Some(body)
     }
 
     fn composition_summary(

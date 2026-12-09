@@ -47,7 +47,12 @@ class ReadEvidence:
             directory = self.root / "outputs" / "app" / "read_side" / kind
             if directory.resolve() != directory:
                 return
-            SharedChartSeriesStore.write_json(directory / f"{run_id}.json", {
+            destination = directory / f"{run_id}.json"
+            if destination.is_file():
+                previous = SharedChartSeriesStore.read_json(destination)
+                if isinstance(previous, dict) and previous.get("evidence") == "result_package":
+                    return
+            SharedChartSeriesStore.write_json(destination, {
                 "schema_version": "desktop_run_projection.v1",
                 "run_id": run_id,
                 "kind": kind,

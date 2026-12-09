@@ -532,6 +532,14 @@ struct DetailSectionPage { section: String, page: usize, page_size: usize }
 /// The same detail operation accepts verified file references instead of JSON
 /// histories. The old JSON input and its complete response remain unchanged.
 pub(crate) fn project_columnar_backtest_detail(input: ColumnarDetailInput) -> Result<Value, String> {
+    project_columnar_detail(input, false)
+}
+
+pub(crate) fn project_columnar_backtest_detail_for_storage(input: ColumnarDetailInput) -> Result<Value, String> {
+    project_columnar_detail(input, true)
+}
+
+fn project_columnar_detail(input: ColumnarDetailInput, retain_sections: bool) -> Result<Value, String> {
     let ColumnarDetailInput { mut context, columnar_source: source, response_budget: budget } = input;
     if source.run_id != context.run_id || source.candidate_id != context.backtest_id
         || context.result_type != "portfolio" || budget.curve_limit != 2000
@@ -611,7 +619,8 @@ pub(crate) fn project_columnar_backtest_detail(input: ColumnarDetailInput) -> Re
     context.risk_gate_summary.insert("event_count".into(), serde_json::json!(context.risk_gate_rows.len()));
     context.risk_gate_summary.insert("enabled".into(), serde_json::json!(!context.risk_gate_rows.is_empty()));
     let attribution_assets = context.contribution_series.keys().cloned().collect::<Vec<_>>();
-    let mut bundle = project_detail_with_curve_limit(context, Some(budget.curve_limit)).map_err(|e| e.to_string())?;
+    let limit = (!retain_sections).then_some(budget.curve_limit);
+    let mut bundle = project_detail_with_curve_limit(context, limit).map_err(|e| e.to_string())?;
     let mut section_counts = BTreeMap::from([
         ("ohlc".to_string(), rows), ("equity_series".to_string(), rows),
         ("drawdown_series".to_string(), rows), ("benchmark_series".to_string(), bundle.benchmark_series.len()),
@@ -619,7 +628,9 @@ pub(crate) fn project_columnar_backtest_detail(input: ColumnarDetailInput) -> Re
     let allocation_timeline = bounded_allocation_timeline(&bundle.holding_rows)?;
     macro_rules! bound_rows { ($($field:ident),+) => { $(
         section_counts.insert(stringify!($field).to_string(), bundle.$field.len());
-        bundle.$field = bounded_detail_rows(bundle.$field, stringify!($field), &budget)?;
+        if !retain_sections {
+            bundle.$field = bounded_detail_rows(bundle.$field, stringify!($field), &budget)?;
+        }
     )+ }; }
     bound_rows!(holding_rows, rebalance_rows, allocation_change_rows, risk_gate_rows, trade_rows, closed_trade_rows);
     let mut result = serde_json::to_value(bundle).map_err(|e| e.to_string())?;
@@ -736,7 +747,7 @@ fn detail_number(batch: &arrow_array::RecordBatch, column: &str, row: usize) -> 
     Ok(value)
 }
 
-fn detail_arrow_value(array: &dyn arrow_array::Array, row: usize) -> Result<Value, String> {
+pub(crate) fn detail_arrow_value(array: &dyn arrow_array::Array, row: usize) -> Result<Value, String> {
     use arrow_array::*;
     use arrow_schema::{DataType, TimeUnit};
     if array.is_null(row) { return Ok(Value::Null); }

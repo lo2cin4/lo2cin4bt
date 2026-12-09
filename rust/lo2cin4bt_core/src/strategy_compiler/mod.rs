@@ -3,7 +3,6 @@ mod normalize;
 mod plan;
 mod schema;
 
-pub(crate) use plan::axis as parameter_axis;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
@@ -569,7 +568,7 @@ pub(crate) fn hash(v: &Value, ascii: bool) -> String {
     format!("{:x}", Sha256::digest(encoded.as_bytes()))
 }
 
-fn encode(v: &Value, ascii: bool, out: &mut String) {
+pub(crate) fn encode(v: &Value, ascii: bool, out: &mut String) {
     match v {
         Value::Object(o) => {
             out.push('{');

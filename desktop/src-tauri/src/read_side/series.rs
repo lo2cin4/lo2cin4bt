@@ -78,6 +78,7 @@ impl Series {
         let mut evidence = Evidence::new();
         let stamp = track(root, &commit, &mut evidence)?;
         let package = manifest(&read(root, &commit, stamp)?, run)?;
+        super::track_registry_commit(root, run, &package, &mut evidence)?;
         let stamp = track(root, &canonical, &mut evidence)?;
         let canonical = verified_json(root, &canonical, stamp, &package)?;
         if !matches!(

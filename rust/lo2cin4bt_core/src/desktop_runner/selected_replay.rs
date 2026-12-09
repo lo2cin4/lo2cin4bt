@@ -33,7 +33,7 @@ fn string(value: &Value) -> Result<&str, String> {
         .ok_or_else(|| "Missing replay identity or path".into())
 }
 
-fn fenced(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+pub(super) fn fenced(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     let mut path = root.to_owned();
     for component in relative.components() {
         let Component::Normal(name) = component else {
@@ -63,7 +63,7 @@ fn fenced(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn display(path: &Path) -> String {
+pub(super) fn display(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
@@ -77,7 +77,7 @@ fn display(path: &Path) -> String {
     text.into_owned()
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+pub(super) fn read_json(path: &Path) -> Result<Value, String> {
     let bytes = fs::read(path).map_err(err)?;
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(err)
 }
@@ -423,7 +423,7 @@ fn parquet_count(path: &Path) -> Result<u64, String> {
     u64::try_from(reader.metadata().file_metadata().num_rows()).map_err(err)
 }
 
-fn artifact(
+pub(super) fn artifact(
     root: &Path,
     path: &Path,
     kind: &str,
@@ -545,7 +545,7 @@ fn index_string(ty: &DataType, value: &str) -> Result<ArrayRef, String> {
     }
 }
 
-fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+pub(super) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     let mut file = File::create_new(path).map_err(err)?;
     serde_json::to_writer(&mut file, value).map_err(err)?;
     file.sync_all().map_err(err)
