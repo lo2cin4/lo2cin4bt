@@ -463,7 +463,7 @@ def _perpetual_bundle(request, root):
                            archived_contract_spec_sha256=options["archived_contract_spec_sha256"],
                        ))
     seal = json.loads(json.dumps(_atomic_seal_request_from_artifacts(artifact, []), default=dict))
-    for feature in spec["external_features"]:
+    for feature in spec.get("external_features", ()):
         source = feature["source"]
         if (source["symbol"] != symbol or source["provider_id"] != requirements["provider"]
                 or feature["calendar_id"] != calendar or feature["bar_spec"]["unit"] != unit

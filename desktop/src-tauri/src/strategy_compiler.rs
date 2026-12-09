@@ -175,7 +175,7 @@ fn decode(response: Value) -> Result<Value, Failure> {
     }
 }
 
-fn executable(root: &Path) -> Option<PathBuf> {
+pub(crate) fn executable(root: &Path) -> Option<PathBuf> {
     let name = format!("engine_service_cli{}", std::env::consts::EXE_SUFFIX);
     let profile = match std::env::var("LO2CIN4BT_RUST_PROFILE").as_deref() {
         Ok("debug") => "debug",

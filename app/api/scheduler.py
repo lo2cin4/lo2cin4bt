@@ -167,7 +167,9 @@ class AppBatchScheduler:
         rows.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return rows
 
-    def submit_selected_replay(self, run_id: str, candidate_id: str) -> Dict[str, Any]:
+    def submit_selected_replay(
+        self, run_id: str, candidate_id: str, *, batch_id: str | None = None
+    ) -> Dict[str, Any]:
         from app.runtime.selected_replay import SelectedReplayService, _read_json, _write_json
         service = SelectedReplayService(self.registry)
         with self._condition:
@@ -175,7 +177,9 @@ class AppBatchScheduler:
             record = _read_json(plan.stage_dir / 'request.json')
             if record.get('batch_id') in self._batches:
                 return self._public_batch(self._batches[record['batch_id']], include_events=True)
-            batch_id = self._new_batch_id()
+            if batch_id is not None and record.get('batch_id') != batch_id:
+                raise ValueError("Desktop replay batch does not own the active attempt")
+            batch_id = batch_id or self._new_batch_id()
             now = self._now_iso()
             job = {'job_id':batch_id + '_01', 'module':'selected_replay', 'config_path':'',
                    'label':candidate_id, 'display_label':candidate_id, 'label_badges':[], 'weight':1,

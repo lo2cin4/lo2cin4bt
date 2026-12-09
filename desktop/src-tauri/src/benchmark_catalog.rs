@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use hyper::StatusCode;
@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::authoring::{digest, redirected};
 use crate::gateway::{json_response, response, GatewayResponse};
+
+mod import;
+pub(crate) use import::{handle as import, PATH as IMPORT_PATH};
 
 const CHANGED: &str = "composition_benchmark_source_changed";
 const UNAVAILABLE: &str = "composition_benchmark_attestation_unavailable";
@@ -112,25 +115,6 @@ fn io_reason(error: io::Error) -> &'static str {
     }
 }
 
-fn receipt(path: &Path, missing: &'static str) -> Checked<(Vec<u8>, Value)> {
-    let metadata = path.metadata().map_err(io_reason)?;
-    if !metadata.is_file() || metadata.len() > MAX_JSON_BYTES {
-        return Err(missing);
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(io_reason)?
-        .take(MAX_JSON_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_reason)?;
-    if bytes.len() as u64 > MAX_JSON_BYTES {
-        return Err(missing);
-    }
-    let raw = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let StrictValue(value) = serde_json::from_slice(raw).map_err(|_| CHANGED)?;
-    Ok((bytes, value))
-}
-
 fn is_hash(value: &Value) -> bool {
     value
         .as_str()
@@ -159,50 +143,6 @@ fn bounded_text(value: &Value) -> bool {
         .is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= 128)
 }
 
-fn validate_evidence(evidence: &Value, source_hash: &str) -> Checked<()> {
-    if !fields(
-        evidence,
-        &[
-            "schema_version",
-            "provenance_kind",
-            "series_semantics",
-            "valuation_currency",
-            "calendar_id",
-            "coverage_start_ms",
-            "coverage_end_ms",
-            "valid_until_by_row_id",
-            "source_content_hash",
-        ],
-    ) {
-        return Err(CHANGED);
-    }
-    if evidence["schema_version"] != "benchmark_certified_evidence.v1"
-        || evidence["provenance_kind"] != "certified_local_evidence"
-        || evidence["series_semantics"] != "passive_total_return"
-        || !bounded_text(&evidence["valuation_currency"])
-        || !bounded_text(&evidence["calendar_id"])
-    {
-        return Err(UNAVAILABLE);
-    }
-    let start = evidence["coverage_start_ms"].as_i64().ok_or(CHANGED)?;
-    let end = evidence["coverage_end_ms"].as_i64().ok_or(CHANGED)?;
-    let validity = evidence["valid_until_by_row_id"]
-        .as_object()
-        .ok_or(CHANGED)?;
-    if start > end
-        || !(1..=4096).contains(&validity.len())
-        || validity.iter().any(|(id, time)| {
-            id.is_empty()
-                || id.chars().count() > 128
-                || time.as_i64().is_none_or(|time| time < start)
-        })
-        || evidence["source_content_hash"] != source_hash
-    {
-        return Err(CHANGED);
-    }
-    Ok(())
-}
-
 fn verify_file(
     root: &Path,
     path: &Path,
@@ -226,135 +166,7 @@ fn verify_file(
 }
 
 fn selection(root: &Path, directory: &Path, id: &str) -> Checked<Value> {
-    if !crate::read_side::valid_run_id(id) {
-        return Err(INVALID);
-    }
-    let path = directory.join("attestation.json");
-    confined(root, &path)?;
-    let (raw, attestation) = receipt(&path, UNAVAILABLE)?;
-    let roles = [
-        ("source", "source.csv"),
-        ("evidence", "evidence.json"),
-        ("canonical", "canonical.parquet"),
-        ("ingress_receipt", "ingress-receipt.json"),
-    ];
-    let allowed = [
-        "schema_version",
-        "benchmark_id",
-        "evidence_content_hash",
-        "provenance_kind",
-        "files",
-        "label",
-        "certificate",
-    ];
-    if attestation
-        .as_object()
-        .is_none_or(|value| value.keys().any(|key| !allowed.contains(&key.as_str())))
-        || attestation["schema_version"] != "benchmark_source_attestation.v1"
-        || !matches!(
-            attestation["provenance_kind"].as_str(),
-            Some("certified_local_evidence" | "synthetic_test_vector")
-        )
-        || !fields(
-            &attestation["files"],
-            &["source", "evidence", "canonical", "ingress_receipt"],
-        )
-    {
-        return Err(CHANGED);
-    }
-    if attestation["provenance_kind"] == "synthetic_test_vector" {
-        return Err(UNAVAILABLE);
-    }
-    if attestation
-        .get("label")
-        .is_some_and(|label| !bounded_text(label))
-        || !fields(&attestation["certificate"], &["receipt_id", "content_hash"])
-        || !is_hash(&attestation["evidence_content_hash"])
-    {
-        return Err(CHANGED);
-    }
-    let directory_name = format!("benchmark_imports/{id}");
-    let files = &attestation["files"];
-    for (role, name) in roles {
-        let record = &files[role];
-        if !fields(
-            record,
-            &[
-                "relative_path",
-                "content_hash",
-                "size_bytes",
-                "row_count",
-                "selected_rows",
-            ],
-        ) || record["relative_path"] != format!("{directory_name}/{name}")
-            || !is_hash(&record["content_hash"])
-            || ["size_bytes", "row_count", "selected_rows"]
-                .iter()
-                .any(|field| record[field].as_u64().is_none())
-        {
-            return Err(CHANGED);
-        }
-    }
-    let evidence_path = directory.join("evidence.json");
-    confined(root, &evidence_path)?;
-    let (evidence_raw, evidence) = receipt(&evidence_path, CHANGED)?;
-    let source_hash = verify_file(root, &directory.join("source.csv"), None, None)?;
-    validate_evidence(&evidence, &source_hash)?;
-    // Evidence and identity contain only strings, integers and objects.
-    let evidence_hash = hash(&evidence_raw);
-    if serde_json::to_vec(&evidence).map_err(|_| CHANGED)? != evidence_raw
-        || attestation["evidence_content_hash"] != evidence_hash
-    {
-        return Err(CHANGED);
-    }
-    let certificate = &attestation["certificate"];
-    let cert_id = certificate["receipt_id"]
-        .as_str()
-        .filter(|id| {
-            (1..=96).contains(&id.len())
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        })
-        .ok_or(CHANGED)?;
-    if !is_hash(&certificate["content_hash"]) {
-        return Err(CHANGED);
-    }
-    let identity = json!({"source_content_hash":source_hash,"evidence_content_hash":evidence_hash,
-        "certificate_content_hash":certificate["content_hash"]});
-    if id
-        != format!(
-            "benchmark-{}",
-            digest(&serde_json::to_vec(&identity).map_err(|_| CHANGED)?)
-        )
-        || attestation["benchmark_id"] != id
-    {
-        return Err(CHANGED);
-    }
-    for (role, name) in roles {
-        let record = &files[role];
-        verify_file(
-            root,
-            &directory.join(name),
-            record["size_bytes"].as_u64(),
-            Some(&record["content_hash"]),
-        )?;
-    }
-    verify_certificate(
-        root,
-        cert_id,
-        certificate,
-        &attestation,
-        &source_hash,
-        &evidence,
-    )?;
-    Ok(
-        json!({"schema_version":"composition_benchmark_selection.v1",
-        "benchmark":{"kind":"passive_total_return_price","benchmark_id":id,"attestation_content_hash":hash(&raw)},
-        "label":attestation["label"],"provenance_kind":evidence["provenance_kind"],
-        "valuation_currency":evidence["valuation_currency"],"calendar_id":evidence["calendar_id"],
-        "coverage_start_ms":evidence["coverage_start_ms"],"coverage_end_ms":evidence["coverage_end_ms"]}),
-    )
+    import::selection(root, directory, id).map_err(|error| error.1)
 }
 
 pub(crate) fn retained_selection(root: &Path, id: &str) -> Option<Value> {
@@ -363,81 +175,6 @@ pub(crate) fn retained_selection(root: &Path, id: &str) -> Option<Value> {
     }
     let root = crate::catalog::display_path(root).ok()?;
     selection(&root, &root.join("benchmark_imports").join(id), id).ok()
-}
-
-fn verify_certificate(
-    root: &Path,
-    id: &str,
-    certificate: &Value,
-    attestation: &Value,
-    source_hash: &str,
-    evidence: &Value,
-) -> Checked<()> {
-    let directory = root.join("benchmark_evidence_registry").join(id);
-    let path = directory.join("receipt.json");
-    confined(root, &path)?;
-    let (raw, record) = receipt(&path, UNAVAILABLE)?;
-    if certificate["content_hash"] != hash(&raw)
-        || !fields(
-            &record,
-            &[
-                "schema_version",
-                "receipt_id",
-                "provenance_kind",
-                "label",
-                "source_content_hash",
-                "evidence",
-                "provenance_files",
-            ],
-        )
-        || record["schema_version"] != "benchmark_certified_evidence.v1"
-        || record["receipt_id"] != id
-    {
-        return Err(CHANGED);
-    }
-    if record["provenance_kind"] != "certified_local_evidence" {
-        return Err(UNAVAILABLE);
-    }
-    if !bounded_text(&record["label"]) || record["source_content_hash"] != source_hash {
-        return Err(CHANGED);
-    }
-    validate_evidence(&record["evidence"], source_hash)?;
-    let references = record["provenance_files"]
-        .as_array()
-        .filter(|items| (1..=64).contains(&items.len()))
-        .ok_or(CHANGED)?;
-    let mut seen = HashSet::new();
-    let mut remaining = MAX_PROVENANCE_BYTES;
-    for reference in references {
-        if !fields(reference, &["relative_path", "content_hash", "size_bytes"])
-            || !is_hash(&reference["content_hash"])
-        {
-            return Err(CHANGED);
-        }
-        let relative = reference["relative_path"]
-            .as_str()
-            .filter(|path| {
-                crate::read_side::relative_path(path)
-                    && !path.starts_with('.')
-                    && *path != "receipt.json"
-            })
-            .ok_or(CHANGED)?;
-        let size = reference["size_bytes"].as_u64().ok_or(CHANGED)?;
-        remaining = remaining.checked_sub(size).ok_or(CHANGED)?;
-        if !seen.insert(relative) {
-            return Err(CHANGED);
-        }
-        let path = directory.join(relative);
-        confined(root, &path)?;
-        if !path.is_file() {
-            return Err(CHANGED);
-        }
-        verify_file(root, &path, Some(size), Some(&reference["content_hash"]))?;
-    }
-    if &record["evidence"] != evidence || record["label"] != attestation["label"] {
-        return Err(CHANGED);
-    }
-    Ok(())
 }
 
 struct StrictValue(Value);

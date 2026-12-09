@@ -9,7 +9,7 @@ mod parameter_matrix;
 mod result_reads;
 mod result_responses;
 mod registry;
-mod selected_replay;
+pub(crate) mod selected_replay;
 mod series;
 mod statanalyser;
 mod wfa;

@@ -229,13 +229,21 @@ impl Gateway {
                 response
             }
             Route::Proxy => {
+                if request.method() == Method::POST
+                    && request.uri().path() == crate::benchmark_catalog::IMPORT_PATH
+                {
+                    return crate::benchmark_catalog::import(&self.root, request.into_body()).await;
+                }
                 if request.method() == Method::GET && request.uri().path() == "/api/app/live-status" {
                     let include_services = request.headers().get(READ_PROJECTION_HEADER)
                         .is_some_and(|value| value == "live");
                     let live = self.scheduler.live_status(include_services);
                     return read_side::native_response(StatusCode::OK, Bytes::from(serde_json::to_vec(&live).unwrap()));
                 }
-                if request.uri().path() == "/api/app/batches" || request.uri().path().starts_with("/api/app/batches/") {
+                if request.uri().path() == "/api/app/batches" || request.uri().path().starts_with("/api/app/batches/")
+                    || (request.method() == Method::POST
+                        && read_side::selected_replay::route(request.uri().path()).is_some())
+                {
                     return self.scheduler.route(request, &self.root).await;
                 }
                 if let Some(action) = authoring::Action::parse(request.method(), request.uri().path()) {
@@ -280,9 +288,7 @@ impl Gateway {
                     request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("publish"));
                 }
                 let observe_legacy = request.method() == Method::POST
-                    && (matches!(request.uri().path(), "/api/app/compositions" | "/api/app/compositions/analysis")
-                        || (request.uri().path().starts_with("/api/app/runs/")
-                            && request.uri().path().ends_with("/selected-replay")));
+                    && matches!(request.uri().path(), "/api/app/compositions" | "/api/app/compositions/analysis");
                 let merge_command = request.method() == Method::GET
                     && request.uri().path() == "/api/app/command-center";
                 if observe_legacy || merge_command {

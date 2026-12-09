@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::{catalog, gateway, read_side, strategy_compiler};
+use crate::read_side::selected_replay;
 
 const MAX_EVENTS: usize = 500;
 const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -48,6 +49,12 @@ struct Batch {
     claimed: bool,
     dispatched: bool,
     cancel: bool,
+    replay: Option<selected_replay::Attempt>,
+}
+
+enum Work {
+    Config(Submission),
+    Replay { run_id: String, candidate_id: String },
 }
 
 impl Batch {
@@ -75,6 +82,9 @@ impl Batch {
             .unwrap_or_default();
         self.snapshot["jobs"] = snapshot["jobs"].take();
         self.refresh_status();
+        if !active(&self.snapshot) && !snapshot["completed_at"].is_null() {
+            self.snapshot["completed_at"] = snapshot["completed_at"].take();
+        }
         if let Some(events) = events.as_array() {
             for event in events {
                 let seq = event["seq"].as_u64().unwrap_or_default();
@@ -195,7 +205,7 @@ impl Batch {
 struct State {
     batches: HashMap<String, Batch>,
     legacy_batches: HashMap<String, Value>,
-    pending: VecDeque<(String, Submission)>,
+    pending: VecDeque<(String, Work)>,
     terminal: VecDeque<String>,
     draining: bool,
     rust_batch_services: Value,
@@ -339,6 +349,30 @@ impl Scheduler {
         root: &Path,
     ) -> gateway::GatewayResponse {
         let path = request.uri().path();
+        if request.method() == Method::POST {
+            if let Some((run, candidate)) = selected_replay::route(path) {
+                if run.contains('/') {
+                    // The decoded path misses the replay route and reaches
+                    // FastAPI's GET-only catch-all.
+                    let mut reply = gateway::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
+                    reply.headers_mut().insert(header::ALLOW, header::HeaderValue::from_static("GET"));
+                    return reply;
+                }
+                let scheduler = self.clone();
+                let root = root.to_owned();
+                let admitted = tokio::task::spawn_blocking(move || {
+                    scheduler.enqueue_replay(&root, run, candidate)
+                }).await;
+                return match admitted {
+                    Ok(Ok((batch, drain))) => {
+                        if drain { tokio::spawn(self.clone().drain()); }
+                        respond(StatusCode::OK, &batch)
+                    }
+                    Ok(Err(selected_replay::Rejected(code, message))) => typed_error(StatusCode::CONFLICT, code, message),
+                    Err(_) => typed_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Replay admission failed."),
+                };
+            }
+        }
         if path == "/api/app/batches" && request.method() == Method::POST {
             let root = root.to_owned();
             let Ok(body) = Limited::new(request.into_body(), MAX_BODY).collect().await else {
@@ -399,17 +433,57 @@ impl Scheduler {
         gateway::proxy_worker(self.worker, &self.ready, request).await
     }
 
-    fn enqueue(&self, submission: Submission, mut jobs: Vec<Value>) -> (Value, bool) {
+    fn enqueue(&self, submission: Submission, jobs: Vec<Value>) -> (Value, bool) {
         let mut state = self.state.lock().unwrap();
-        let id = loop {
+        let id = Self::batch_id(&state);
+        self.enqueue_locked(&mut state, id, Work::Config(submission), jobs, None)
+    }
+
+    fn batch_id(state: &State) -> String {
+        loop {
             let id = format!(
                 "{}_{:06}",
                 Local::now().format("%Y%m%d_%H%M%S"),
                 uuid::Uuid::new_v4().as_u128() % 1_000_000
             );
-            if !state.batches.contains_key(&id) {
-                break id;
+            if !state.batches.contains_key(&id) && !state.legacy_batches.contains_key(&id) {
+                return id;
             }
+        }
+    }
+
+    fn enqueue_replay(
+        &self, root: &Path, run_id: String, candidate_id: String,
+    ) -> Result<(Value, bool), selected_replay::Rejected> {
+        let duplicate = |state: &State| state.batches.values().find(|batch| active(&batch.snapshot)
+            && batch.replay.is_some() && batch.snapshot["jobs"][0]["run_id"] == run_id
+            && batch.snapshot["jobs"][0]["label"] == candidate_id).map(Batch::public);
+        if let Some(batch) = duplicate(&self.state.lock().unwrap()) {
+            return Ok((batch, false));
+        }
+        let admission = selected_replay::admit(root, &run_id, &candidate_id)?;
+        let mut state = self.state.lock().unwrap();
+        if let Some(batch) = duplicate(&state) {
+            return Ok((batch, false));
+        }
+        let id = Self::batch_id(&state);
+        let attempt = admission.reserve(&id)?;
+        let jobs = vec![json!({"module":"selected_replay","label":candidate_id,"display_label":candidate_id,
+            "label_badges":[],"status":"queued","stage":"queued","stage_message":"Selected replay queued",
+            "weight":1,"run_id":run_id,"started_at":null,"stage_durations":{},"completed_at":null,
+            "error":null,"failure":{},"cancel_requested":false,"cancel_requested_at":null,
+            "process":{"exit_observed":false},"resources":released_resources(),"logs":[],"log_events":[],
+            "progress":{},"result_refs":{}})];
+        Ok(self.enqueue_locked(&mut state, id, Work::Replay { run_id, candidate_id }, jobs, Some(attempt)))
+    }
+
+    fn enqueue_locked(
+        &self, state: &mut State, id: String, work: Work, mut jobs: Vec<Value>,
+        replay: Option<selected_replay::Attempt>,
+    ) -> (Value, bool) {
+        let module = match &work {
+            Work::Config(submission) => &submission.module,
+            Work::Replay { .. } => "selected_replay",
         };
         let created = timestamp();
         for (index, job) in jobs.iter_mut().enumerate() {
@@ -420,7 +494,7 @@ impl Scheduler {
         }
         let mut batch = Batch {
             snapshot: json!({"server_session_id": &*self.session, "batch_id":id,
-                "module":submission.module,"created_at":created,"updated_at":created,
+                "module":module,"created_at":created,"updated_at":created,
                 "completed_at":null,"status":"queued","jobs":jobs}),
             events: VecDeque::new(),
             cursor: 0,
@@ -428,18 +502,19 @@ impl Scheduler {
             claimed: false,
             dispatched: false,
             cancel: false,
+            replay,
         };
         batch.append(json!({"type":"batch_submitted","timestamp":created,"job_count":jobs.len()}));
         let public = batch.public();
         state.batches.insert(id.clone(), batch);
-        state.pending.push_back((id, submission));
+        state.pending.push_back((id, work));
         let drain = !state.draining;
         state.draining = true;
         self.changes.send_replace(());
         (public, drain)
     }
 
-    fn claim(&self) -> Option<(String, Submission)> {
+    fn claim(&self) -> Option<(String, Work)> {
         let mut state = self.state.lock().unwrap();
         let next = state.pending.pop_front();
         if let Some((id, _)) = &next {
@@ -456,6 +531,9 @@ impl Scheduler {
             let mut state = self.state.lock().unwrap();
             let batch = state.batches.get_mut(&id).unwrap();
             if let Err(message) = result {
+                if let Some(attempt) = &batch.replay {
+                    let _ = attempt.close("mismatch", "worker_execution_failed", &message);
+                }
                 batch.finish("failed", &message);
             }
             self.retain_terminal(&mut state, id);
@@ -470,7 +548,7 @@ impl Scheduler {
         }
     }
 
-    async fn execute(&self, id: &str, submission: Submission) -> Result<(), String> {
+    async fn execute(&self, id: &str, work: Work) -> Result<(), String> {
         let mut readiness = self.ready.clone();
         let mut changes = self.changes.subscribe();
         let deadline = tokio::time::sleep(Duration::from_secs(25));
@@ -495,13 +573,12 @@ impl Scheduler {
             }
             batch.dispatched = true;
         }
-        let mut snapshot = self
-            .worker_request(
-                Method::POST,
-                &format!("/api/app/internal/scheduler/{id}"),
-                Some(&submission),
-            )
-            .await?;
+        let (dispatch, payload) = match work {
+            Work::Config(submission) => (format!("/api/app/internal/scheduler/{id}"), json!(submission)),
+            Work::Replay { run_id, candidate_id } => (format!("/api/app/internal/scheduler/{id}/selected-replay"),
+                json!({"run_id":run_id, "candidate_id":candidate_id})),
+        };
+        let mut snapshot = self.worker_request(Method::POST, &dispatch, Some(&payload)).await?;
         let path = format!("/api/app/batches/{id}");
         let mut cancel_sent = false;
         loop {
@@ -534,7 +611,7 @@ impl Scheduler {
         &self,
         method: Method,
         path: &str,
-        body: Option<&Submission>,
+        body: Option<&Value>,
     ) -> Result<Value, String> {
         let body = body
             .map(|body| serde_json::to_vec(body).unwrap())
@@ -584,12 +661,20 @@ impl Scheduler {
         if !active(&batch.snapshot) || batch.cancel {
             return respond(StatusCode::OK, &batch.public());
         }
-        batch.cancel = true;
         if batch.dispatched {
+            batch.cancel = true;
             batch.mark_cancel_pending();
             self.changes.send_replace(());
             return respond(StatusCode::OK, &batch.public());
         }
+        if let Some(attempt) = &batch.replay {
+            if let Err(selected_replay::Rejected(code, message)) =
+                attempt.close("cancelled", "cancelled", "Canceled before execution")
+            {
+                return typed_error(StatusCode::CONFLICT, code, message);
+            }
+        }
+        batch.cancel = true;
         batch.cancel_queued();
         let public = batch.public();
         let claimed = batch.claimed;
@@ -992,6 +1077,37 @@ mod tests {
         assert_eq!(scheduler.claim().unwrap().0, first);
         assert_eq!(scheduler.claim().unwrap().0, second);
         assert!(scheduler.claim().is_none());
+    }
+
+    #[tokio::test]
+    async fn replay_shares_fifo_deduplicates_and_cancels_durably() {
+        use http_body_util::BodyExt;
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path();
+        let run = "source";
+        let candidate = "strategy:matrix:fixed";
+        selected_replay::fixture(repo, run, candidate, "summary_only", "perpetual_backtest_result.v1");
+        let scheduler = scheduler();
+        let first = queue(&scheduler, "earlier.json");
+        let (batch, drain) = scheduler.enqueue_replay(repo, run.into(), candidate.into()).unwrap();
+        assert!(!drain);
+        let id = batch["batch_id"].as_str().unwrap();
+        assert_eq!(scheduler.enqueue_replay(repo, run.into(), candidate.into()).unwrap(), (batch.clone(), false));
+        assert_eq!(scheduler.live_status(false)["resource_snapshot"]["active_batch_count"], 2);
+        let root = repo.join("outputs/app").canonicalize().unwrap();
+        let path = format!("/api/app/runs/{run}/candidates/{candidate}/selected-replay");
+        let response = read_side::ReadSide::default().get(&Method::GET, &path.parse().unwrap(), &header::HeaderMap::new(), repo).await.unwrap();
+        let body: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["status"], "active");
+        assert_eq!(body["batch_id"], id);
+        assert_eq!(scheduler.claim().unwrap().0, first);
+        assert_eq!(scheduler.cancel(id).status(), StatusCode::OK);
+        assert!(scheduler.claim().is_none());
+        let mut records = root.join("selected_replay_attempts").read_dir().unwrap();
+        let record: Value = serde_json::from_slice(&std::fs::read(records.next().unwrap().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(record["status"], "cancelled");
+        assert_eq!(record["attempt_id"], body["attempt_id"]);
+        assert!(records.next().is_none());
     }
 
     #[test]

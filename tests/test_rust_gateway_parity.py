@@ -71,7 +71,7 @@ def _ephemeral_ports() -> tuple[int, int]:
             gateway.bind((HOST, 0))
             worker.bind((HOST, 0))
             ports = gateway.getsockname()[1], worker.getsockname()[1]
-            if 2424 not in ports:
+            if not {2424, 2425}.intersection(ports):
                 return ports
 
 
@@ -80,7 +80,7 @@ def _request(
     path: str,
     *,
     method: str = "GET",
-    payload: Mapping[str, object] | None = None,
+    payload: Mapping[str, object] | bytes | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 60,
     response_headers: dict[str, str] | None = None,
@@ -93,7 +93,7 @@ def _request(
         connection.request(
             method,
             path,
-            json.dumps(payload) if payload is not None else None,
+            json.dumps(payload) if isinstance(payload, Mapping) else payload,
             headers=request_headers,
         )
         with connection.getresponse() as response:
@@ -181,6 +181,7 @@ def _start_gateway(
         "CARGO_NET_OFFLINE": "true",
     }
     log = directory / "gateway.log"
+    directory.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
         process = subprocess.Popen(
             [binary, "--headless"],
@@ -1051,7 +1052,7 @@ def test_materialized_workbench_route_matches_live_worker(gateway: Gateway, path
     _assert_live_read_parity(gateway, path, native=True)
 
 
-def _write_isolated_worker(root: Path) -> None:
+def _write_isolated_worker(root: Path, *, replay_gate: bool = False) -> None:
     # The gateway launches its normal worker against the private output root.
     # Reuse the test interpreter and the installed application's modules.
     interpreter = Path(sys.executable)
@@ -1064,6 +1065,18 @@ def _write_isolated_worker(root: Path) -> None:
         shutil.copyfile(interpreter.parent.parent / "pyvenv.cfg", launcher.parent.parent / "pyvenv.cfg")
     else:
         launcher.symlink_to(interpreter)
+    gate_replay = (
+        "import time\n"
+        "from app.runtime.runtime import AppRuntimeService\n"
+        "_run_replay = AppRuntimeService.run_selected_replay\n"
+        "def _gated_replay(self, plan, emit):\n"
+        "    gate = Path(__file__).with_name('test-replay-gate')\n"
+        "    deadline = time.monotonic() + 60\n"
+        "    while gate.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.01)\n"
+        "    return _run_replay(self, plan, emit)\n"
+        "AppRuntimeService.run_selected_replay = _gated_replay\n"
+    ) if replay_gate else ""
     (root / "main.py").write_text(
         "import argparse, sys\n"
         "from pathlib import Path\n"
@@ -1072,6 +1085,7 @@ def _write_isolated_worker(root: Path) -> None:
         "from unittest.mock import patch\n"
         "from app.api.app import create_app\n"
         "from app.api.service import AppAPIService\n"
+        f"{gate_replay}"
         "parser = argparse.ArgumentParser()\n"
         "parser.add_argument('--host')\n"
         "parser.add_argument('--port', type=int)\n"
@@ -1700,3 +1714,241 @@ def test_copilot_chat_validates_natively(gateway_without_python: Gateway, gatewa
             payload={"config_path": config_path},
             headers={"x-lo2cin4bt-worker-tool": "validate-config"},
         )[0] == 404
+def test_native_benchmark_import_exact_files_without_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_composition_benchmark_import import retained_certificate
+
+    root = tmp_path / "repo"
+    app_root = root / "outputs/app"
+    envelope, _ = retained_certificate(app_root)
+    path = "/api/app/compositions/benchmarks/import"
+    catalog = path.removesuffix("import") + "catalog"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(REPO_ROOT.parent / ".cache/rust-target"))
+    invalid = [b"{", b"{} ", json.dumps({"schema_version": "unrecognized"}).encode(),
+               b" " * (12 * 1024 * 1024), b" " * (12 * 1024 * 1024 + 1)]
+    _write_isolated_worker(root)
+    with _start_gateway(_ephemeral_ports(), tmp_path / "reference", repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        worker = gateway.worker_port
+        expected = _request(worker, path, method="POST", payload=envelope)
+        assert expected[0] == 200, expected[2]
+        benchmark_id = json.loads(expected[2])["benchmark"]["benchmark_id"]
+        select = path.removesuffix("import") + benchmark_id + "/selection"
+        package_dir = app_root / "benchmark_imports" / benchmark_id
+        artifact = package_dir / "canonical.parquet"
+        expected_catalog, expected_selection = [_request(worker, endpoint) for endpoint in (catalog, select)]
+        expected_errors = [_request(worker, path, method="POST", payload=payload) for payload in invalid]
+        python_ms = []
+        for _ in range(7):
+            started = time.perf_counter()
+            assert _request(worker, path, method="POST", payload=envelope) == expected
+            python_ms.append((time.perf_counter() - started) * 1000)
+        original = artifact.read_bytes()
+        try:
+            artifact.write_bytes(original + b"tampered")
+            tampered = _request(worker, path, method="POST", payload=envelope)
+            assert tampered[0] == 409
+        finally:
+            artifact.write_bytes(original)
+    reference_files = {file.name: file.read_bytes() for file in package_dir.iterdir()}
+    package_dir.rename(tmp_path / "fastapi-reference")
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path, worker_blocked=True, repo_root=root) as gateway:
+            assert not json.loads(gateway.health_body)["python_worker_ready"]
+            def submit(_: int) -> tuple[int, str, bytes]:
+                headers: dict[str, str] = {}
+                result = _request(gateway.port, path, method="POST", payload=envelope, response_headers=headers)
+                assert headers[READ_SIDE_HEADER] == "native"
+                return result
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                imports = list(pool.map(submit, range(2)))
+            for status, _, body in imports:
+                assert (status, json.loads(body)) == (expected[0], json.loads(expected[2]))
+            assert {file.name: file.read_bytes() for file in package_dir.iterdir()} == reference_files
+            for endpoint, reference in [(catalog, expected_catalog), (select, expected_selection)]:
+                status, _, body = _request(gateway.port, endpoint)
+                assert (status, json.loads(body)) == (reference[0], json.loads(reference[2]))
+            for payload, reference in zip(invalid, expected_errors, strict=True):
+                status, _, body = _request(gateway.port, path, method="POST", payload=payload)
+                assert (status, json.loads(body)) == (reference[0], json.loads(reference[2]))
+            rust_ms = []
+            for _ in range(7):
+                started = time.perf_counter()
+                status, _, body = _request(gateway.port, path, method="POST", payload=envelope)
+                assert (status, json.loads(body)) == (200, json.loads(expected[2]))
+                rust_ms.append((time.perf_counter() - started) * 1000)
+            print(f"Mission 22 benchmark warm dedup | FastAPI {median(python_ms):.3f} ms | Rust {median(rust_ms):.3f} ms")
+            artifact.write_bytes(original + b"tampered")
+            status, _, body = _request(gateway.port, path, method="POST", payload=envelope)
+            assert (status, json.loads(body)) == (tampered[0], json.loads(tampered[2]))
+            assert artifact.read_bytes() == original + b"tampered"
+
+
+def test_selected_replay_native_admission_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+    from websockets.sync.client import connect
+
+    from app.api.app import create_app
+    from app.runtime.runtime import AppRuntimeService
+    from backtester.EngineRequest_backtester import build_engine_request
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    from tests.support.public_example_fixtures import seal_v3_bundle_for_request
+
+    root = tmp_path / "repo"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(REPO_ROOT.parent / ".cache/rust-target"))
+    runtime = AppRuntimeService(root)
+    run = "mission22-summary"
+    managed = runtime.registry.build_run_paths(run)["snapshot_dir"] / "managed_artifacts"
+    config = json.loads((REPO_ROOT / "tests/fixtures/perpetual/strategy-run-config-binding.json").read_bytes())
+    config["data"]["end_date"] = "2025-04-01"
+    config["data"]["evaluation_window"]["score_end"] = "2025-03-31"
+    config["platform"]["workflow_id"] = "parameter_matrix"
+    config["parameter_domains"] = {"period": {"type": "range", "start": 20, "end": 50, "step": 30}}
+    next(field for field in config["computed_fields"] if field["op"] == "indicator.sma")["period"] = {"param_ref": "period"}
+    request = build_engine_request(config)
+    bundle = seal_v3_bundle_for_request(request, None, managed.parent / "synthetic-sealed")
+    payload = UnifiedBacktestRunnerBacktester()._run_perpetual_v3(
+        market_data_bundle=bundle, engine_request=request, strategy_config=config,
+        export_config={"output_dir": str(managed), "rust_direct_artifacts": True},
+    )
+    results = payload["perpetual_backtest_results"]
+    assert len(results) == 2
+    assert all(result["result_materialization"] == "summary_only" for result in results)
+    summary = runtime._write_portfolio_matrix_summary(run, payload)
+    runtime._publish_result_package(run_id=run, workflow="backtest", artifacts=[summary],
+                                    backtest_results=payload, artifact_manifest={"artifacts": []})
+    runtime.registry.write_registry_entry({"run_id": run, "status": "completed",
+                                          **runtime._replay_registry_metadata(payload["replay_inputs"])})
+
+    def endpoint(run_id: str, candidate: str) -> str:
+        return f"/api/app/runs/{quote(run_id, safe='')}/candidates/{quote(candidate, safe='')}/selected-replay"
+
+    invalid = [endpoint(run, "../outside"), endpoint("missing-run", "missing"), endpoint(run, "missing"),
+               endpoint("NUL", "missing"), endpoint(run, "x" * 257), endpoint("../outside", "missing")]
+    rust_endpoint, python_endpoint = [endpoint(run, result["candidate_id"]) for result in results]
+    _write_isolated_worker(root, replay_gate=True)
+    with TestClient(create_app(root), base_url=f"http://{HOST}") as client:
+        reference = [client.post(path) for path in invalid]
+        cold_ports = _ephemeral_ports()
+        with socket.socket() as blocked:
+            blocked.bind((HOST, cold_ports[1]))
+            blocked.listen()
+            with _start_gateway(cold_ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as cold:
+                for path, expected in zip(invalid, reference, strict=True):
+                    headers: dict[str, str] = {}
+                    status, _, body = _request(cold.port, path, method="POST", response_headers=headers)
+                    assert status == expected.status_code
+                    assert json.loads(body) == expected.json()
+                    if expected.status_code == 409:
+                        assert headers[READ_SIDE_HEADER] == "native"
+                    else:
+                        assert status == 405 and headers["allow"] == expected.headers["allow"]
+
+    def verify_queued_replay(port: int, active: dict) -> None:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            queued = list(pool.map(lambda _: _request(port, python_endpoint, method="POST"), range(2)))
+        assert queued[0] == queued[1]
+        assert queued[0][0] == 200, queued[0][2]
+        batch_id = json.loads(queued[0][2])["batch_id"]
+        batch_path = f"/api/app/batches/{batch_id}"
+        for view in ("live-status", "command-center"):
+            status, _, body = _request(port, f"/api/app/{view}")
+            assert status == 200
+            live = json.loads(body)
+            assert {row["batch_id"] for row in live["active_batches"]} == {active["batch_id"], batch_id}, live
+        state = json.loads(_request(port, python_endpoint)[2])
+        assert state["status"] == "active" and state["batch_id"] == batch_id
+        with connect(f"ws://{HOST}:{port}{batch_path}/stream", origin=f"http://{HOST}:{port}") as stream:
+            first = json.loads(stream.recv(timeout=5))
+            assert first["batch"]["status"] == "queued"
+            status, _, canceled = _request(port, f"{batch_path}/cancel", method="POST")
+            assert status == 200 and json.loads(canceled)["status"] == "canceled"
+            change = json.loads(stream.recv(timeout=5))
+            assert change["type"] == "batch_cancel_requested" and change["seq"] == first["cursor"] + 1
+            assert json.loads(stream.recv(timeout=5))["status"] == "canceled"
+        assert json.loads(_request(port, python_endpoint)[2]) == {**state, "status": "cancelled"}
+
+    def run_replay(port: int, path: str, *, gate: Path | None = None) -> tuple[dict, dict, list[str], float]:
+        started = time.perf_counter()
+        status, _, body = _request(port, path, method="POST")
+        assert status == 200, body
+        queued = json.loads(body)
+        assert queued["status"] == "queued"
+        batch_path = f"/api/app/batches/{queued['batch_id']}"
+        if gate is not None:
+            try:
+                verify_queued_replay(port, queued)
+            finally:
+                gate.unlink()
+            # The comparison measures replay execution after FIFO admission.
+            started = time.perf_counter()
+        state = json.loads(_request(port, path)[2])
+        assert state["batch_id"] == queued["batch_id"]
+        if state["status"] == "active":
+            status, _, duplicate = _request(port, path, method="POST")
+            assert status == 200 and json.loads(duplicate)["batch_id"] == queued["batch_id"]
+        with connect(f"ws://{HOST}:{port}{batch_path}/stream", origin=f"http://{HOST}:{port}") as stream:
+            first = json.loads(stream.recv(timeout=5))
+            assert first["type"] == "batch_snapshot" and first["batch"]["batch_id"] == queued["batch_id"]
+            cursor = first["cursor"]
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                status, _, body = _request(port, batch_path)
+                assert status == 200
+                terminal = json.loads(body)
+                if terminal["status"] not in {"queued", "running"}:
+                    break
+                try:
+                    event = json.loads(stream.recv(timeout=0.2))
+                except TimeoutError:
+                    continue
+                assert event["seq"] > cursor
+                cursor = event["seq"]
+        assert terminal["status"] == "completed", terminal
+        state = json.loads(_request(port, path)[2])
+        assert state == {"status": "completed", "attempt_id": state["attempt_id"], "batch_id": queued["batch_id"]}
+        events = [event["type"] for event in terminal["events"]]
+        return queued, terminal, events, (time.perf_counter() - started) * 1000
+
+    with _start_gateway(_ephemeral_ports(), tmp_path / "live", repo_root=root) as gateway:
+        _wait_for_worker(gateway)
+        gate = root / "test-replay-gate"
+        gate.touch()
+        rust_queued, rust_terminal, rust_events, rust_ms = run_replay(gateway.port, rust_endpoint, gate=gate)
+        py_queued, py_terminal, py_events, py_ms = run_replay(gateway.worker_port, python_endpoint)
+        assert rust_queued.keys() == py_queued.keys()
+        assert rust_queued["jobs"][0].keys() == py_queued["jobs"][0].keys()
+        assert rust_terminal["jobs"][0].keys() == py_terminal["jobs"][0].keys()
+        assert rust_events == py_events
+        print(f"Mission 22 selected replay E2E | FastAPI {py_ms:.3f} ms | Rust {rust_ms:.3f} ms")
+        status, _, body = _request(gateway.worker_port, rust_endpoint, method="POST")
+        assert status == 409 and json.loads(body)["error"]["code"] == "detail_already_available"
+        expected_full = json.loads(body)
+        samples = {gateway.worker_port: [], gateway.port: []}
+        for port, values in samples.items():
+            for _ in range(7):
+                started = time.perf_counter()
+                status, _, body = _request(port, rust_endpoint, method="POST")
+                values.append((time.perf_counter() - started) * 1000)
+                assert (status, json.loads(body)) == (409, expected_full)
+        py_warm, rust_warm = (median(values) for values in samples.values())
+        print(f"Mission 22 replay warm Full-detail rejection | FastAPI {py_warm:.3f} ms | Rust {rust_warm:.3f} ms")
+
+    cold_ports = _ephemeral_ports()
+    with socket.socket() as blocked:
+        blocked.bind((HOST, cold_ports[1]))
+        blocked.listen()
+        with _start_gateway(cold_ports, tmp_path / "completed", worker_blocked=True, repo_root=root) as cold:
+            headers = {}
+            status, _, body = _request(cold.port, rust_endpoint, response_headers=headers)
+            assert status == 200 and headers[READ_SIDE_HEADER] == "native"
+            assert json.loads(body)["status"] == "completed"
+            status, _, body = _request(cold.port, rust_endpoint, method="POST")
+            assert (status, json.loads(body)) == (409, expected_full)

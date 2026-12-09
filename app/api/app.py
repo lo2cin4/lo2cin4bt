@@ -56,6 +56,11 @@ class BatchRequest(BaseModel):
     config_paths: List[str]
 
 
+class _SelectedReplayExecutionRequest(BaseModel):
+    run_id: str
+    candidate_id: str
+
+
 class StrategyConfigEditRequest(BaseModel):
     config_path: str
     content: str
@@ -281,6 +286,22 @@ def create_app(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        @app.post("/api/app/internal/scheduler/{batch_id}/selected-replay", include_in_schema=False)
+        def execute_desktop_selected_replay(
+            batch_id: str, payload: _SelectedReplayExecutionRequest, request: Request
+        ) -> dict[str, Any]:
+            if request.headers.get("x-lo2cin4bt-worker-tool") != "execute-batch":
+                raise HTTPException(status_code=404, detail="Not Found")
+            try:
+                return service.scheduler.submit_selected_replay(
+                    payload.run_id, payload.candidate_id, batch_id=batch_id,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": getattr(exc, "code", "selected_replay_invalid"),
+                    "message": str(exc),
+                }) from exc
 
         @app.post("/api/app/internal/copilot/validate-config", include_in_schema=False)
         def validate_copilot_config(

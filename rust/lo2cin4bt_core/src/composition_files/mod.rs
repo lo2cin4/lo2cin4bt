@@ -1,6 +1,7 @@
 //! Descriptor-only service boundary for saved strategy composition.
 //! No browser arrays, market downloads, or strategy execution enter here.
 mod benchmark;
+pub(crate) mod benchmark_import;
 mod cash;
 mod perpetual;
 mod io;

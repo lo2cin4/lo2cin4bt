@@ -391,7 +391,7 @@ class BenchmarkImportStore:
             "stream_role": "reference", "mode": "reference_table", "source_identity": {"source_id": feature_id, "provider_id": "csv", "connector_id": "csv_rust_v1"},
             "source_path": str(source_path), "reference": {"feature_id": feature_id, "source_calendar_id": evidence["calendar_id"], "timezone": "UTC", "columns": columns, "availability_identity": availability},
             "ingress_path": str(directory / "canonical.parquet"), "batch_rows": MAX_ROWS, "max_decoded_batch_bytes": 64 * 1024 * 1024,
-            "cancellation": {"token_id": "benchmark-import-" + uuid.uuid4().hex, "checkpoint": "between_batches"}}
+            "cancellation": {"token_id": "benchmark-import-" + benchmark_id[10:42], "checkpoint": "between_batches"}}
         result = bridge.run_csv_market_data_ingress_via_cli(request, timeout=60)
         validation = bridge.run_reference_ingress_validate_via_cli({"schema_version": "reference_ingress_validation_request.v1", "connector_id": "csv_rust_v1",
             "expected_stream_role": "reference", "expected_feature_id": feature_id, "expected_source_path": str(source_path),

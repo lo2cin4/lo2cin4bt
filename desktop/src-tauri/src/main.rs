@@ -1,3 +1,4 @@
+mod artifact_coordination;
 mod authoring;
 mod strategy_compiler;
 mod scheduler;

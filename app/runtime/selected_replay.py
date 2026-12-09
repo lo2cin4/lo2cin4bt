@@ -52,7 +52,9 @@ class SelectedReplayService:
     def __init__(self, registry: AppRegistry):
         self.registry = registry
 
-    def prepare(self, request: SelectedReplayRequest) -> SelectedReplayPlan:
+    def prepare(
+        self, request: SelectedReplayRequest, *, require_summary: bool = False
+    ) -> SelectedReplayPlan:
         source_run_id = str(request.source_run_id or "").strip()
         candidate_id = str(request.source_candidate_id or "").strip()
         if not source_run_id or not candidate_id:
@@ -74,15 +76,17 @@ class SelectedReplayService:
         active_path = app_root / _ATTEMPT_ROOT / f"{stable_key}.json"
         with registry_scope(self.registry, source_run_id, "package"):
             active = _read_json(active_path)
+            if active and active.get("status") == "active" and active.get("request_key") != request_key:
+                raise SelectedReplayError("active_identity_conflict", "active source identity has different immutable request")
+            source = self._verify_source(
+                source_run_id=source_run_id,
+                candidate_id=candidate_id,
+                provenance=provenance,
+                artifact_type=request.artifact_type,
+            )
+            if require_summary:
+                self._require_summary(app_root / source["source_artifact_relative"])
             if active and active.get("status") == "active":
-                if active.get("request_key") != request_key:
-                    raise SelectedReplayError("active_identity_conflict", "active source identity has different immutable request")
-                source = self._verify_source(
-                    source_run_id=source_run_id,
-                    candidate_id=candidate_id,
-                    provenance=provenance,
-                    artifact_type=request.artifact_type,
-                )
                 return self._plan_from_record(
                     active,
                     source=source,
@@ -92,12 +96,6 @@ class SelectedReplayService:
                     stable_key=stable_key,
                     provenance=provenance,
                 )
-            source = self._verify_source(
-                source_run_id=source_run_id,
-                candidate_id=candidate_id,
-                provenance=provenance,
-                artifact_type=request.artifact_type,
-            )
             attempt_id = secrets.token_hex(16)
             # Keep the filesystem path below Windows MAX_PATH while the
             # persisted record retains the full stable key and request hash.
@@ -137,19 +135,46 @@ class SelectedReplayService:
 
     def prepare_candidate(self, run_id: str, candidate_id: str) -> SelectedReplayPlan:
         """Only server-committed identity is accepted by the public endpoint."""
+        from .composition_sources import CompositionSourceError, validate_composition_run_id
+        from .result_package import ResultPackageError
+
+        # Keep the existing path resolver's errors for traversal and ADS.
+        self.registry.resolve_run_paths(run_id)
+        try:
+            validate_composition_run_id(run_id)
+        except CompositionSourceError as exc:
+            raise ResultPackageError(
+                "run_identity", "identity must be a non-empty filename-safe string",
+            ) from exc
         entry = self.registry.load_registry_entry(run_id)
         candidate = self.registry.result_packages.require_candidate(run_id, candidate_id)
         package = self.registry.result_packages.load_committed(run_id)
         refs = set(candidate['artifact_refs'])
-        types = {row['artifact_type'] for row in package['artifacts']
-                 if row.get('candidate_id') == candidate_id and row['relative_path'] in refs
-                 and row['artifact_type'] in {'perpetual_backtest_result.v1', 'cash_summary_result.v1'}}
+        native = [row for row in package['artifacts']
+                  if row.get('candidate_id') == candidate_id and row['relative_path'] in refs
+                  and row['artifact_type'] in {'perpetual_backtest_result.v1', 'cash_summary_result.v1'}]
+        types = {row['artifact_type'] for row in native}
         if len(types) != 1:
             raise SelectedReplayError('source_artifact_invalid', 'native source result is not uniquely committed')
         if next(iter(types)) != 'perpetual_backtest_result.v1':
             raise SelectedReplayError('selected_replay_unavailable', 'cash Summary has no admitted public producer')
+        if len(native) != 1:
+            raise SelectedReplayError('source_artifact_invalid', 'candidate artifact is not uniquely committed')
+        artifact = self.registry.result_packages._resolve_record_path(native[0])
+        try:
+            self.registry.result_packages.verify_artifact_path(run_id, artifact)
+        except ValueError as exc:
+            raise SelectedReplayError("source_artifact_invalid", str(exc)) from exc
+        self._require_summary(artifact)
         return self.prepare(SelectedReplayRequest(run_id, candidate_id,
-            entry.get('immutable_provenance'), next(iter(types))))
+            entry.get('immutable_provenance'), next(iter(types))), require_summary=True)
+
+    @staticmethod
+    def _require_summary(artifact: Path) -> None:
+        from runtime_contracts.windows_path_io import read_text
+        content = json.loads(read_text(artifact, encoding="utf-8"))
+        if not isinstance(content, dict) or content.get("result_materialization") != "summary_only":
+            raise SelectedReplayError("detail_already_available", "candidate already has Full detail")
 
     def execute(self, plan: SelectedReplayPlan, emit=None) -> Any:
         """Replay original sealed bytes through the existing engine, then publish."""
