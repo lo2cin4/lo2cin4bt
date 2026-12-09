@@ -19,6 +19,7 @@ use crate::{catalog, gateway, read_side, strategy_compiler};
 use crate::read_side::selected_replay;
 
 mod composition;
+mod replay;
 
 const MAX_EVENTS: usize = 500;
 const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -56,7 +57,7 @@ struct Batch {
 
 enum Work {
     Config(Submission),
-    Replay { run_id: String, candidate_id: String },
+    Replay { root: PathBuf, run_id: String, candidate_id: String },
     Composition { root: PathBuf, job: Value },
 }
 
@@ -479,7 +480,7 @@ impl Scheduler {
             "error":null,"failure":{},"cancel_requested":false,"cancel_requested_at":null,
             "process":{"exit_observed":false},"resources":released_resources(),"logs":[],"log_events":[],
             "progress":{},"result_refs":{}})];
-        Ok(self.enqueue_locked(&mut state, id, Work::Replay { run_id, candidate_id }, jobs, Some(attempt)))
+        Ok(self.enqueue_locked(&mut state, id, Work::Replay { root: root.to_owned(), run_id, candidate_id }, jobs, Some(attempt)))
     }
 
     fn enqueue_locked(
@@ -557,6 +558,12 @@ impl Scheduler {
     async fn execute(&self, id: &str, work: Work) -> Result<(), String> {
         let work = match work {
             Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
+            Work::Replay { ref root, .. } => {
+                if self.execute_native_replay(id, root).await? {
+                    return Ok(());
+                }
+                work
+            }
             other => other,
         };
         let mut readiness = self.ready.clone();
@@ -585,7 +592,7 @@ impl Scheduler {
         }
         let (dispatch, payload) = match work {
             Work::Config(submission) => (format!("/api/app/internal/scheduler/{id}"), json!(submission)),
-            Work::Replay { run_id, candidate_id } => (format!("/api/app/internal/scheduler/{id}/selected-replay"),
+            Work::Replay { run_id, candidate_id, .. } => (format!("/api/app/internal/scheduler/{id}/selected-replay"),
                 json!({"run_id":run_id, "candidate_id":candidate_id})),
             Work::Composition { .. } => unreachable!("composition executes locally"),
         };

@@ -512,7 +512,7 @@ pub(super) fn reference_ingress_logical_fields() -> Vec<LogicalField> {
     ]
 }
 
-pub(super) fn read_verified_session_window_authority(
+pub(crate) fn read_verified_session_window_authority(
     authority: &SessionWindowAuthorityInput,
 ) -> Result<BTreeMap<String, (i64, i64)>, String> {
     if !is_lower_hex_64(&authority.logical_rows_hash) {

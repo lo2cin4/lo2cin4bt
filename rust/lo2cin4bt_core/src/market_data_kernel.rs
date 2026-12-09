@@ -35,6 +35,7 @@ pub(crate) use eligibility::reference_is_fresh;
 use eligibility::*;
 mod ingress_validation;
 use ingress_validation::*;
+pub(crate) use ingress_validation::read_verified_session_window_authority;
 pub use ingress_validation::{
     materialize_execution_timeline_from_ingress, validate_reference_ingress_artifact,
 };

@@ -76,7 +76,7 @@ impl Scheduler {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let mut payload = json!({"repo_root":root,"batch_id":id,"session_id":self.session(),"nonce":nonce,
             "key":key,"analysis_route":analysis,"job":job});
-        let result = strategy_compiler::composition_operation(
+        let result = strategy_compiler::mutating_operation(
             &root,
             "desktop_composition_admission",
             payload.clone(),
@@ -149,7 +149,7 @@ impl Scheduler {
             tokio::spawn(self.clone().drain());
         }
         payload["confirm"] = json!(true);
-        let confirmed = strategy_compiler::composition_operation(
+        let confirmed = strategy_compiler::mutating_operation(
             &root, "desktop_composition_admission", payload, || false, |_| {},
         )?;
         if confirmed["confirmed"] != true {
@@ -203,7 +203,7 @@ impl Scheduler {
                     "owner_pid":std::process::id(),"owner_process_started_at":process_start()});
                 let cancel_scheduler = scheduler.clone();
                 let cancel_id = id.clone();
-                let response = strategy_compiler::composition_operation(
+                let response = strategy_compiler::mutating_operation(
                     &root,
                     "desktop_composition_run",
                     payload,
@@ -243,12 +243,6 @@ impl Scheduler {
         let Some(step) = event["step"].as_str() else {
             return;
         };
-        let mut state = self.state.lock().unwrap();
-        let batch = state.batches.get_mut(id).unwrap();
-        if batch.cancel {
-            return;
-        }
-        let job = &mut batch.snapshot["jobs"][0];
         let stage = if step == "composition_preflight" && analysis {
             "composition_analysis_preflight"
         } else if step == "composition_publish" && analysis {
@@ -265,6 +259,16 @@ impl Scheduler {
         } else {
             "正在計算策略組合"
         });
+        self.native_progress(id, stage, message, &event);
+    }
+
+    pub(super) fn native_progress(&self, id: &str, stage: &str, message: &str, event: &Value) {
+        let mut state = self.state.lock().unwrap();
+        let batch = state.batches.get_mut(id).unwrap();
+        if batch.cancel {
+            return;
+        }
+        let job = &mut batch.snapshot["jobs"][0];
         let now = timestamp();
         if job["stage"] != stage {
             if let Some(start) = job["stage_started_at"]

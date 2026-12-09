@@ -1789,6 +1789,88 @@ def test_native_benchmark_import_exact_files_without_python(
             assert artifact.read_bytes() == original + b"tampered"
 
 
+@pytest.mark.parametrize("provider", ["csv", "parquet"])
+def test_unified_market_data_ingress_cli_matches_app_contracts(tmp_path: Path, provider: str) -> None:
+    import pandas as pd
+    from jsonschema import Draft202012Validator
+
+    from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+    manifest = json.loads(
+        (REPO_ROOT / "backtester/contracts/runtime/examples/market-data-bundle-v3.example.json").read_bytes()
+    )
+    manifest["reference_streams"] = []
+    manifest["calendars"].pop("XKRX")
+    manifest["tables"]["session_windows"].pop("XKRX")
+    manifest["tables"]["reference_rows"] = {}
+    manifest["tables"]["eligibility_mapping"] = None
+    manifest["lineage"]["references"] = {}
+    manifest["lineage"]["source_units"] = {
+        key: manifest["lineage"]["source_units"][key] for key in ("execution_rows", "session_windows.XNYS")
+    }
+    connector = f"{provider}_rust_v1"
+    manifest["execution_stream"].update(
+        provider_id=provider, connector_id=connector, symbols=["AAA"], price_basis="raw",
+        timestamp_semantics={"timestamp_convention": "bar_close", "interval_boundary": "left_open_right_closed",
+                             "availability_policy": "bar_close"},
+    )
+    manifest["lineage"]["execution"]["connector_id"] = connector
+    field_paths = {}
+    dates = ["2024-03-08", "2024-03-11", "2024-07-03", "2024-07-05"]
+    for name, value in {"open": 100., "high": 110., "low": 90., "close": 105., "volume": 1000.}.items():
+        path = tmp_path / f"{name}.{provider}"
+        frame = pd.DataFrame({"Time": dates, "AAA": [value] * len(dates)})
+        if provider == "csv":
+            frame.to_csv(path, index=False)
+        else:
+            frame.to_parquet(path, index=False)
+        field_paths[name] = {"path": str(path), "format": provider, "time_column": "Time"}
+    calendar = manifest["calendars"]["XNYS"]
+    result = _ENGINE_SERVICE_CLIENT.request(
+        "execute",
+        {
+            "schema_version": "desktop_market_data_ingress.v1",
+            "run_id": "mission24-ingress",
+            "module": "autorunner",
+            "output_dir": str(tmp_path / "published"),
+            "batch_rows": 2,
+            "draft_manifest": manifest,
+            "session_window_authority": {
+                "calendar_id": "XNYS",
+                "rules_version": calendar["rules_version"],
+                "logical_rows_hash": calendar["logical_rows_hash"],
+                "table_path": str(REPO_ROOT / "tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet"),
+            },
+            "source": {
+                "provider": provider,
+                "request": {
+                    "schema_version": f"{provider}_market_data_ingress_request.v1",
+                    "source_identity": {"source_id": "execution_1d", "provider_id": provider, "connector_id": connector},
+                    "mode": "wide_ohlcv",
+                    "field_paths": field_paths,
+                    "max_decoded_batch_bytes": 64 * 1024 * 1024,
+                    "cancellation": {"token_id": "mission24-ingress", "checkpoint": "between_batches"},
+                },
+            },
+        },
+        operation="desktop_market_data_ingress",
+        timeout=30,
+    )
+    assert result["status"] == "completed"
+    for key, filename in [
+        ("dataloader_health", "dataloader-health-v1.schema.json"),
+        ("data_lineage_manifest", "data-lineage-manifest-v1.schema.json"),
+    ]:
+        schema = json.loads((REPO_ROOT / "app/contracts" / filename).read_bytes())
+        Draft202012Validator(schema).validate(json.loads(Path(result[key]).read_bytes()))
+    lineage = json.loads(Path(result["data_lineage_manifest"]).read_bytes())
+    for link in [lineage["consumed_data_snapshot"], *lineage["linked_artifacts"]]:
+        assert link["content_hash"] == "sha256:" + hashlib.sha256(Path(link["path"]).read_bytes()).hexdigest()
+    bundle = json.loads((Path(result["bundle_root"]) / "manifest.json").read_bytes())
+    assert bundle["seal"]["content_hash"] == result["content_hash"]
+    assert bundle["tables"]["execution_rows"]["row_count"] == len(dates)
+
+
 def test_selected_replay_native_admission_and_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1832,126 +1914,167 @@ def test_selected_replay_native_admission_and_execution(
 
     invalid = [endpoint(run, "../outside"), endpoint("missing-run", "missing"), endpoint(run, "missing"),
                endpoint("NUL", "missing"), endpoint(run, "x" * 257), endpoint("../outside", "missing")]
-    rust_endpoint, python_endpoint = [endpoint(run, result["candidate_id"]) for result in results]
-    _write_isolated_worker(root, replay_gate=True)
-    with TestClient(create_app(root), base_url=f"http://{HOST}") as client:
+    candidate = results[0]["candidate_id"]
+    replay_path = endpoint(run, candidate)
+    app_root = runtime.registry.app_paths["root"]
+    package_path = runtime.registry.result_packages.commit_path(run)
+    original_package = package_path.read_bytes()
+
+    def published_detail() -> tuple[dict, dict, list[dict], dict]:
+        import pandas as pd
+
+        from runtime_contracts.windows_path_io import io_path, read_bytes
+
+        package = runtime.registry.result_packages.load_committed(run)
+        records = {
+            row["artifact_type"]: row for row in package["artifacts"]
+            if row.get("candidate_id") == candidate
+        }
+        full_path = app_root / records["perpetual_backtest_result.v1"]["relative_path"]
+        result = json.loads(read_bytes(full_path))
+        assert result.get("result_materialization", "full") == "full"
+        payloads = {}
+        for kind, record in records.items():
+            artifact = app_root / record["relative_path"]
+            runtime.registry.result_packages.verify_artifact_path(run, artifact)
+            if artifact.suffix in {".parquet", ".sqlite"}:
+                payloads[kind] = (read_bytes(artifact), record["content_hash"], record["row_count"])
+        result.pop("journal_path")
+        result.pop("locator_path")
+        for ref in result["artifacts"].values():
+            ref.pop("path")
+
+        active = next(row for row in package["artifacts"] if row["artifact_type"] == "portfolio_matrix_summary_json")
+        metadata = json.loads(read_bytes(app_root / active["relative_path"]))
+        index = metadata["shared_artifact_metadata"]
+        index_path = Path(index.pop("index_path"))
+        assert index.pop("index_content_hash") == "sha256:" + hashlib.sha256(read_bytes(index_path)).hexdigest()
+        runtime.registry.result_packages.verify_artifact_path(run, index_path)
+        index_frame = pd.read_parquet(io_path(index_path))
+        index_frame["path"] = index_frame["path"].map(lambda path: Path(path).name)
+        index_frame = index_frame.astype(object).where(index_frame.notna(), None)
+        return result, payloads, index_frame.to_dict("records"), metadata
+
+    _write_isolated_worker(root)
+    with TestClient(create_app(root), base_url=f"http://{HOST}", client=(HOST, 50000)) as client:
         reference = [client.post(path) for path in invalid]
-        cold_ports = _ephemeral_ports()
-        with socket.socket() as blocked:
-            blocked.bind((HOST, cold_ports[1]))
-            blocked.listen()
-            with _start_gateway(cold_ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as cold:
-                for path, expected in zip(invalid, reference, strict=True):
-                    headers: dict[str, str] = {}
-                    status, _, body = _request(cold.port, path, method="POST", response_headers=headers)
-                    assert status == expected.status_code
-                    assert json.loads(body) == expected.json()
-                    if expected.status_code == 409:
-                        assert headers[READ_SIDE_HEADER] == "native"
-                    else:
-                        assert status == 405 and headers["allow"] == expected.headers["allow"]
-
-    def verify_queued_replay(port: int, active: dict) -> None:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            queued = list(pool.map(lambda _: _request(port, python_endpoint, method="POST"), range(2)))
-        assert queued[0] == queued[1]
-        assert queued[0][0] == 200, queued[0][2]
-        batch_id = json.loads(queued[0][2])["batch_id"]
-        batch_path = f"/api/app/batches/{batch_id}"
-        for view in ("live-status", "command-center"):
-            status, _, body = _request(port, f"/api/app/{view}")
-            assert status == 200
-            live = json.loads(body)
-            assert {row["batch_id"] for row in live["active_batches"]} == {active["batch_id"], batch_id}, live
-        state = json.loads(_request(port, python_endpoint)[2])
-        assert state["status"] == "active" and state["batch_id"] == batch_id
-        with connect(f"ws://{HOST}:{port}{batch_path}/stream", origin=f"http://{HOST}:{port}") as stream:
-            first = json.loads(stream.recv(timeout=5))
-            assert first["batch"]["status"] == "queued"
-            status, _, canceled = _request(port, f"{batch_path}/cancel", method="POST")
-            assert status == 200 and json.loads(canceled)["status"] == "canceled"
-            change = json.loads(stream.recv(timeout=5))
-            assert change["type"] == "batch_cancel_requested" and change["seq"] == first["cursor"] + 1
-            assert json.loads(stream.recv(timeout=5))["status"] == "canceled"
-        assert json.loads(_request(port, python_endpoint)[2]) == {**state, "status": "cancelled"}
-
-    def run_replay(port: int, path: str, *, gate: Path | None = None) -> tuple[dict, dict, list[str], float]:
         started = time.perf_counter()
-        status, _, body = _request(port, path, method="POST")
-        assert status == 200, body
-        queued = json.loads(body)
-        assert queued["status"] == "queued"
-        batch_path = f"/api/app/batches/{queued['batch_id']}"
-        if gate is not None:
-            try:
-                verify_queued_replay(port, queued)
-            finally:
-                gate.unlink()
-            # The comparison measures replay execution after FIFO admission.
-            started = time.perf_counter()
-        state = json.loads(_request(port, path)[2])
-        assert state["batch_id"] == queued["batch_id"]
-        if state["status"] == "active":
-            status, _, duplicate = _request(port, path, method="POST")
-            assert status == 200 and json.loads(duplicate)["batch_id"] == queued["batch_id"]
-        with connect(f"ws://{HOST}:{port}{batch_path}/stream", origin=f"http://{HOST}:{port}") as stream:
-            first = json.loads(stream.recv(timeout=5))
-            assert first["type"] == "batch_snapshot" and first["batch"]["batch_id"] == queued["batch_id"]
-            cursor = first["cursor"]
-            deadline = time.monotonic() + 90
-            while time.monotonic() < deadline:
-                status, _, body = _request(port, batch_path)
-                assert status == 200
-                terminal = json.loads(body)
-                if terminal["status"] not in {"queued", "running"}:
-                    break
-                try:
-                    event = json.loads(stream.recv(timeout=0.2))
-                except TimeoutError:
-                    continue
-                assert event["seq"] > cursor
-                cursor = event["seq"]
-        assert terminal["status"] == "completed", terminal
-        state = json.loads(_request(port, path)[2])
-        assert state == {"status": "completed", "attempt_id": state["attempt_id"], "batch_id": queued["batch_id"]}
-        events = [event["type"] for event in terminal["events"]]
-        return queued, terminal, events, (time.perf_counter() - started) * 1000
+        response = client.post(replay_path)
+        assert response.status_code == 200, response.text
+        python_batch_path = f"/api/app/batches/{response.json()['batch_id']}"
+        with client.websocket_connect(f"ws://{HOST}{python_batch_path}/stream", headers={"Origin": f"http://{HOST}"}) as stream:
+            first = stream.receive_json()
+            assert first["type"] == "batch_snapshot"
+            terminal = first["batch"]["status"]
+            while terminal in {"queued", "running"}:
+                event = stream.receive_json()
+                if event["type"] == "job_finished":
+                    terminal = event["status"]
+                elif event["type"] in {"job_failed", "job_canceled"}:
+                    pytest.fail(str(event))
+        assert terminal == "completed"
+        python_ms = (time.perf_counter() - started) * 1000
+        assert client.get(python_batch_path).json()["status"] == "completed"
+        expected_detail = published_detail()
+        expected_full = client.post(replay_path)
+        assert expected_full.status_code == 409
 
-    with _start_gateway(_ephemeral_ports(), tmp_path / "live", repo_root=root) as gateway:
-        _wait_for_worker(gateway)
-        gate = root / "test-replay-gate"
-        gate.touch()
-        rust_queued, rust_terminal, rust_events, rust_ms = run_replay(gateway.port, rust_endpoint, gate=gate)
-        py_queued, py_terminal, py_events, py_ms = run_replay(gateway.worker_port, python_endpoint)
-        assert rust_queued.keys() == py_queued.keys()
-        assert rust_queued["jobs"][0].keys() == py_queued["jobs"][0].keys()
-        assert rust_terminal["jobs"][0].keys() == py_terminal["jobs"][0].keys()
-        assert rust_events == py_events
-        print(f"Mission 22 selected replay E2E | FastAPI {py_ms:.3f} ms | Rust {rust_ms:.3f} ms")
-        status, _, body = _request(gateway.worker_port, rust_endpoint, method="POST")
-        assert status == 409 and json.loads(body)["error"]["code"] == "detail_already_available"
-        expected_full = json.loads(body)
-        samples = {gateway.worker_port: [], gateway.port: []}
-        for port, values in samples.items():
-            for _ in range(7):
-                started = time.perf_counter()
-                status, _, body = _request(port, rust_endpoint, method="POST")
-                values.append((time.perf_counter() - started) * 1000)
-                assert (status, json.loads(body)) == (409, expected_full)
-        py_warm, rust_warm = (median(values) for values in samples.values())
-        print(f"Mission 22 replay warm Full-detail rejection | FastAPI {py_warm:.3f} ms | Rust {rust_warm:.3f} ms")
+    # Replay the same candidate and sealed bytes against the original commit.
+    package_path.write_bytes(original_package)
+    entry = runtime.registry.load_registry_entry(run)
+    manifest_path = next(
+        app_root / item["relative_path"] for item in entry["immutable_inputs"]
+        if Path(item["relative_path"]).name == "manifest.json"
+    )
+    from runtime_contracts.windows_path_io import io_path, read_bytes
 
-    cold_ports = _ephemeral_ports()
+    original_manifest = read_bytes(manifest_path)
+    ports = _ephemeral_ports()
     with socket.socket() as blocked:
-        blocked.bind((HOST, cold_ports[1]))
+        blocked.bind((HOST, ports[1]))
         blocked.listen()
-        with _start_gateway(cold_ports, tmp_path / "completed", worker_blocked=True, repo_root=root) as cold:
+        with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as cold:
+            assert not json.loads(cold.health_body)["python_worker_ready"]
+            for path, expected in zip(invalid, reference, strict=True):
+                headers: dict[str, str] = {}
+                status, _, body = _request(cold.port, path, method="POST", response_headers=headers)
+                assert (status, json.loads(body)) == (expected.status_code, expected.json())
+                if status == 409:
+                    assert headers[READ_SIDE_HEADER] == "native"
+                else:
+                    assert status == 405 and headers["allow"] == expected.headers["allow"]
+
+            try:
+                Path(io_path(manifest_path)).write_bytes(original_manifest + b" ")
+                for code in ("immutable_input_mismatch", "immutable_input_unavailable"):
+                    status, _, body = _request(cold.port, replay_path, method="POST")
+                    assert status == 409 and json.loads(body)["error"]["code"] == code
+                    assert package_path.read_bytes() == original_package
+                    Path(io_path(manifest_path)).unlink(missing_ok=True)
+            finally:
+                Path(io_path(manifest_path)).write_bytes(original_manifest)
+
+            canceled_path = endpoint(run, results[1]["candidate_id"])
+            status, _, body = _request(cold.port, canceled_path, method="POST")
+            assert status == 200, body
+            cancel_batch_path = f"/api/app/batches/{json.loads(body)['batch_id']}"
+            origin = f"http://{HOST}:{cold.port}"
+            with connect(f"ws://{HOST}:{cold.port}{cancel_batch_path}/stream", origin=origin) as stream:
+                first = json.loads(stream.recv(timeout=10))
+                job = first["batch"]["jobs"][0]
+                assert job["status"] in {"queued", "running"}
+                if job["stage"] != "replay_engine":
+                    for _ in range(250):
+                        event = json.loads(stream.recv(timeout=90))
+                        assert event["type"] != "batch_status", event
+                        if event.get("stage") == "replay_engine":
+                            break
+                    else:
+                        pytest.fail("Replay never reached native execution")
+                status, _, body = _request(cold.port, cancel_batch_path + "/cancel", method="POST")
+                assert status == 200 and json.loads(body)["jobs"][0]["cancel_requested"] is True
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                _, _, body = _request(cold.port, cancel_batch_path)
+                canceled = json.loads(body)
+                if canceled["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert canceled["status"] == "canceled", canceled
+            assert package_path.read_bytes() == original_package
+            assert json.loads(_request(cold.port, canceled_path)[2])["status"] == "cancelled"
+
+            started = time.perf_counter()
             headers = {}
-            status, _, body = _request(cold.port, rust_endpoint, response_headers=headers)
+            status, _, body = _request(cold.port, replay_path, method="POST", response_headers=headers)
+            assert status == 200 and headers[READ_SIDE_HEADER] == "native", body
+            batch = json.loads(body)
+            assert batch["status"] == "queued"
+            batch_path = f"/api/app/batches/{batch['batch_id']}"
+            with connect(f"ws://{HOST}:{cold.port}{batch_path}/stream", origin=f"http://{HOST}:{cold.port}") as stream:
+                first = json.loads(stream.recv(timeout=10))
+                assert first["type"] == "batch_snapshot"
+                assert first["batch"]["batch_id"] == batch["batch_id"]
+                events = []
+                while first["batch"]["status"] in {"queued", "running"}:
+                    event = json.loads(stream.recv(timeout=90))
+                    events.append(event)
+                    if event["type"] == "batch_status":
+                        assert event["status"] == "completed", _request(cold.port, batch_path)[2]
+                        break
+                assert any(event["type"] == "job_log" and event["stage"] == "replay_engine" for event in events)
+                assert any(event["type"] == "job_finished" and event["status"] == "completed" for event in events)
+            rust_ms = (time.perf_counter() - started) * 1000
+            headers = {}
+            status, _, body = _request(cold.port, replay_path, response_headers=headers)
             assert status == 200 and headers[READ_SIDE_HEADER] == "native"
-            assert json.loads(body)["status"] == "completed"
-            status, _, body = _request(cold.port, rust_endpoint, method="POST")
-            assert (status, json.loads(body)) == (409, expected_full)
+            replay = json.loads(body)
+            assert replay == {"status": "completed", "attempt_id": replay["attempt_id"], "batch_id": batch["batch_id"]}
+            assert published_detail() == expected_detail
+            status, _, body = _request(cold.port, replay_path, method="POST")
+            assert (status, json.loads(body)) == (409, expected_full.json())
+            assert json.loads(_request(cold.port, HEALTH)[2])["python_worker_ready"] is False
+            print(f"Mission 24 selected replay POST to WebSocket completion | FastAPI {python_ms:.3f} ms | Rust {rust_ms:.3f} ms")
 
 
 def test_native_composition_submissions_without_python(tmp_path: Path) -> None:

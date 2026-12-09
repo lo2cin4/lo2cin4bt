@@ -156,16 +156,16 @@ impl Drop for CompilerProcess {
 }
 
 /// Mutating commands must never be retried after an ambiguous pipe failure.
-pub(crate) fn composition_operation(
+pub(crate) fn mutating_operation(
     root: &Path,
     operation: &str,
     payload: Value,
     canceled: impl Fn() -> bool + Send,
     progress: impl Fn(Value),
 ) -> Result<Value, String> {
-    let mut process = CompilerProcess::spawn(root).map_err(composition_transport)?;
+    let mut process = CompilerProcess::spawn(root).map_err(operation_transport)?;
     let mut input = process.stdin.take().expect("piped engine stdin");
-    let request = json!({"protocol_version":"engine_service.v1","request_id":"composition",
+    let request = json!({"protocol_version":"engine_service.v1","request_id":"desktop-operation",
         "command":"execute","operation":operation,"payload":payload});
     writeln!(input, "{request}").map_err(|error| error.to_string())?;
     let (finished, wait) = std::sync::mpsc::channel();
@@ -177,7 +177,7 @@ pub(crate) fn composition_operation(
             {
                 if canceled() {
                     let cancel = json!({"protocol_version":"engine_service.v1","request_id":"cancel",
-                        "command":"cancel","payload":{"target_request_id":"composition"}});
+                        "command":"cancel","payload":{"target_request_id":"desktop-operation"}});
                     let _ = writeln!(input, "{cancel}");
                     let _ = wait.recv();
                     break;
@@ -189,23 +189,23 @@ pub(crate) fn composition_operation(
             loop {
                 line.clear();
                 if process.stdout.read_line(&mut line).map_err(|error| error.to_string())? == 0 {
-                    return Err("Native composition engine closed its output.".into());
+                    return Err("Native engine closed its output.".into());
                 }
                 let response: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
                 if response["request_id"] == "cancel" {
                     continue;
                 }
-                if response["request_id"] != "composition"
+                if response["request_id"] != "desktop-operation"
                     || response["protocol_version"] != "engine_service.v1"
                     || response["operation"] != operation
                 {
-                    return Err("Invalid native composition response identity.".into());
+                    return Err("Invalid native engine response identity.".into());
                 }
                 match response["status"].as_str() {
                     Some("progress") => progress(response["result"].clone()),
                     Some("ok") => return Ok(response["result"].clone()),
                     _ => return Err(response["error"]["message"].as_str()
-                        .unwrap_or("Native composition engine rejected the request.").into()),
+                        .unwrap_or("Native engine rejected the request.").into()),
                 }
             }
         })();
@@ -214,10 +214,10 @@ pub(crate) fn composition_operation(
     })
 }
 
-fn composition_transport(error: Failure) -> String {
+fn operation_transport(error: Failure) -> String {
     match error {
         Failure::Unavailable(message) => message,
-        _ => "Native composition engine is unavailable.".into(),
+        _ => "Native engine is unavailable.".into(),
     }
 }
 

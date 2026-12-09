@@ -433,6 +433,11 @@ impl Admission {
 }
 
 impl Attempt {
+    pub(crate) fn execution_payload(&self) -> Value {
+        json!({"app_root": self.root, "stage_relative": self.record["stage_relative"],
+            "batch_id": self.record["batch_id"]})
+    }
+
     pub(crate) fn close(&self, status: &str, code: &str, detail: &str) -> Result<(), Rejected> {
         let _lock = crate::artifact_coordination::package_lock(
             &self.root,

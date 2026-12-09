@@ -692,7 +692,7 @@ pub struct YahooMarketDataIngressResult {
     pub validation_state: String,
 }
 
-fn fetch_with_retry<T: YahooChartTransport>(
+pub(crate) fn fetch_with_retry<T: YahooChartTransport>(
     transport: &mut T,
     symbol: &str,
     window: &YahooChartWindow,

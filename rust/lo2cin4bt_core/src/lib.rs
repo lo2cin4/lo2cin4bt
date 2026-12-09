@@ -27,6 +27,7 @@ pub mod config;
 pub mod csv_market_data_ingress;
 pub mod daily_rank;
 pub mod detail;
+mod desktop_runner;
 pub mod engine_request;
 pub mod engine_runtime;
 pub mod engine_service;

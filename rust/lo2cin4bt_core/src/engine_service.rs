@@ -116,6 +116,8 @@ pub enum EngineOperation {
     CompositionBenchmarkImport,
     DesktopCompositionAdmission,
     DesktopCompositionRun,
+    DesktopSelectedReplay,
+    DesktopMarketDataIngress,
     ParquetMarketDataIngress,
     PythonConnectorIngress,
     BinanceMarketDataIngress,
@@ -520,7 +522,8 @@ where
                 "metrics_parquet_preflight", "metrics_parquet", "metrics_parquet_files", "rank_selection", "daily_rank_accounting",
                 "daily_rank_batch", "plot_bundle", "cash_price_source", "perpetual_trade_report", "perpetual_equity_report", "cash_analysis", "perpetual_benchmark_report", "market_price_reference", "backtest_detail_bundle",
                 "csv_market_data_ingress", "parquet_market_data_ingress", "composition_benchmark_import",
-                "desktop_composition_admission", "desktop_composition_run",
+                "desktop_composition_admission", "desktop_composition_run", "desktop_selected_replay",
+                "desktop_market_data_ingress",
                 "python_connector_ingress",
                 "market_data_ingress_timeline",
                 "reference_ingress_validate",
@@ -826,7 +829,7 @@ fn validate_native_provider_request(
     Ok(())
 }
 
-fn run_binance_market_data_ingress_service(
+pub(crate) fn run_binance_market_data_ingress_service(
     payload: Value,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -1232,7 +1235,7 @@ fn tee_binance_cash_artifact_or_cleanup(
     }
 }
 
-fn run_coinbase_market_data_ingress_service(
+pub(crate) fn run_coinbase_market_data_ingress_service(
     payload: Value,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -1641,6 +1644,12 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::DesktopCompositionRun => {
             crate::composition_files::desktop::run(payload, canceled, progress)
+        }
+        EngineOperation::DesktopSelectedReplay => {
+            crate::desktop_runner::selected_replay::run(payload, canceled, progress)
+        }
+        EngineOperation::DesktopMarketDataIngress => {
+            crate::desktop_runner::market_data_ingress::run(payload, canceled, progress)
         }
         EngineOperation::ParquetMarketDataIngress => {
             parse_and_run::<ParquetMarketDataIngressInput, _, _>(payload, |input| {
