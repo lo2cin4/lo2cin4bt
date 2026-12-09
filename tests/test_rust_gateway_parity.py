@@ -1871,6 +1871,29 @@ def test_unified_market_data_ingress_cli_matches_app_contracts(tmp_path: Path, p
     assert bundle["tables"]["execution_rows"]["row_count"] == len(dates)
 
 
+@pytest.mark.parametrize(
+    ("feature", "code"),
+    [("python_extension", "python_extension"), ("broker_sdk", "broker_sdk"),
+     ("app_publication", "app_publication_unverified")],
+)
+def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: str) -> None:
+    from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+    config = json.loads(
+        (REPO_ROOT / "tests/fixtures/perpetual/strategy-run-config-binding.json").read_bytes()
+    )
+    if feature == "python_extension":
+        config["computed_fields"][0]["op"] = "extension.dual-threshold.confirm"
+    elif feature == "broker_sdk":
+        config["data"]["provider"] = "ibkr"
+    result = _ENGINE_SERVICE_CLIENT.request(
+        "execute", {"content": json.dumps(config)}, operation="desktop_backtest_execute",
+    )
+    assert result["status"] == "fallback_required"
+    assert result["code"] == code
+    assert result["reason"]
+
+
 def test_selected_replay_native_admission_and_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

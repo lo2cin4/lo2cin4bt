@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use crate::{catalog, gateway, read_side, strategy_compiler};
 use crate::read_side::selected_replay;
 
+mod backtest;
 mod composition;
 mod replay;
 
@@ -56,7 +57,7 @@ struct Batch {
 }
 
 enum Work {
-    Config(Submission),
+    Config { submission: Submission, root: PathBuf },
     Replay { root: PathBuf, run_id: String, candidate_id: String },
     Composition { root: PathBuf, job: Value },
 }
@@ -401,10 +402,10 @@ impl Scheduler {
             let compiler = self.compiler.clone();
             let admitted = tokio::task::spawn_blocking(move || {
                 let jobs = preflight(&root, &compiler, &mut submission)?;
-                Ok::<_, AdmissionError>((submission, jobs))
+                Ok::<_, AdmissionError>((submission, jobs, root))
             })
             .await;
-            let (submission, jobs) = match admitted {
+            let (submission, jobs, root) = match admitted {
                 Ok(Ok(value)) => value,
                 Ok(Err(error)) => return error.response(),
                 Err(_) => {
@@ -415,7 +416,7 @@ impl Scheduler {
                     )
                 }
             };
-            let (batch, drain) = self.enqueue(submission, jobs);
+            let (batch, drain) = self.enqueue(root, submission, jobs);
             if drain {
                 tokio::spawn(self.clone().drain());
             }
@@ -439,10 +440,10 @@ impl Scheduler {
         gateway::proxy_worker(self.worker, &self.ready, request).await
     }
 
-    fn enqueue(&self, submission: Submission, jobs: Vec<Value>) -> (Value, bool) {
+    fn enqueue(&self, root: PathBuf, submission: Submission, jobs: Vec<Value>) -> (Value, bool) {
         let mut state = self.state.lock().unwrap();
         let id = Self::batch_id(&state);
-        self.enqueue_locked(&mut state, id, Work::Config(submission), jobs, None)
+        self.enqueue_locked(&mut state, id, Work::Config { submission, root }, jobs, None)
     }
 
     fn batch_id(state: &State) -> String {
@@ -488,7 +489,7 @@ impl Scheduler {
         replay: Option<selected_replay::Attempt>,
     ) -> (Value, bool) {
         let module = match &work {
-            Work::Config(submission) => &submission.module,
+            Work::Config { submission, .. } => &submission.module,
             Work::Replay { .. } => "selected_replay",
             Work::Composition { .. } => "composition",
         };
@@ -558,13 +559,16 @@ impl Scheduler {
     async fn execute(&self, id: &str, work: Work) -> Result<(), String> {
         let work = match work {
             Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
+            Work::Config { ref root, ref submission } => {
+                self.check_backtest_dispatch(id, root, submission).await?;
+                work
+            }
             Work::Replay { ref root, .. } => {
                 if self.execute_native_replay(id, root).await? {
                     return Ok(());
                 }
                 work
             }
-            other => other,
         };
         let mut readiness = self.ready.clone();
         let mut changes = self.changes.subscribe();
@@ -591,7 +595,7 @@ impl Scheduler {
             batch.dispatched = true;
         }
         let (dispatch, payload) = match work {
-            Work::Config(submission) => (format!("/api/app/internal/scheduler/{id}"), json!(submission)),
+            Work::Config { submission, .. } => (format!("/api/app/internal/scheduler/{id}"), json!(submission)),
             Work::Replay { run_id, candidate_id, .. } => (format!("/api/app/internal/scheduler/{id}/selected-replay"),
                 json!({"run_id":run_id, "candidate_id":candidate_id})),
             Work::Composition { .. } => unreachable!("composition executes locally"),
@@ -1071,8 +1075,9 @@ mod tests {
             module: "autorunner".into(),
             config_paths: vec![name.into()],
         };
-        let (batch, _) =
-            scheduler.enqueue(submission, vec![json!({"status":"queued","label":name})]);
+        let (batch, _) = scheduler.enqueue(
+            PathBuf::new(), submission, vec![json!({"status":"queued","label":name})],
+        );
         batch["batch_id"].as_str().unwrap().into()
     }
 

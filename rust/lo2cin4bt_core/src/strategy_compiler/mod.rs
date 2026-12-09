@@ -3,6 +3,8 @@ mod normalize;
 mod plan;
 mod schema;
 
+pub(crate) use plan::axis as parameter_axis;
+
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};

@@ -319,7 +319,7 @@ fn parameters(c: &Value) -> Result<(Vec<Value>, Value), CompileError> {
     Ok((axes, guard))
 }
 
-fn axis(spec: &Value) -> Result<(String, Vec<Value>), CompileError> {
+pub(crate) fn axis(spec: &Value) -> Result<(String, Vec<Value>), CompileError> {
     let kind = if spec.is_array() {
         "list".into()
     } else if !spec.is_object() {

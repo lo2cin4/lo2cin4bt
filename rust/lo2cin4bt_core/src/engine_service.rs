@@ -118,6 +118,7 @@ pub enum EngineOperation {
     DesktopCompositionRun,
     DesktopSelectedReplay,
     DesktopMarketDataIngress,
+    DesktopBacktestExecute,
     ParquetMarketDataIngress,
     PythonConnectorIngress,
     BinanceMarketDataIngress,
@@ -1650,6 +1651,9 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::DesktopMarketDataIngress => {
             crate::desktop_runner::market_data_ingress::run(payload, canceled, progress)
+        }
+        EngineOperation::DesktopBacktestExecute => {
+            crate::desktop_runner::backtest::run(payload, canceled, progress)
         }
         EngineOperation::ParquetMarketDataIngress => {
             parse_and_run::<ParquetMarketDataIngressInput, _, _>(payload, |input| {
