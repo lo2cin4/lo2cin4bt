@@ -29,7 +29,7 @@ use self::catalog::{Catalog, CatalogQuery};
 use self::filesystem::{file_generation, read, safe_directory, Generation};
 use self::metrics::Overviews;
 pub(crate) use self::registry::CommandProjection;
-use self::registry::{Registry, Snapshot, View};
+use self::registry::Registry;
 use self::series::{Series, SeriesQuery};
 use self::wfa::Dashboards;
 use crate::gateway::{response, GatewayResponse};
@@ -68,7 +68,7 @@ impl ReadSide {
         if matches!(route, Route::Download(..)) && headers.contains_key(hyper::header::RANGE) {
             return None;
         }
-        if matches!(route, Route::RunList(View::Metrics)) {
+        if matches!(route, Route::MetricsRuns) {
             if let Ok(registry) = self.registry.try_lock() {
                 if let Ok(repo) = root.canonicalize() {
                     if let Some(body) = registry.warm_metrics_bytes(&repo) {
@@ -117,11 +117,8 @@ impl ReadSide {
                 }
                 Route::WfaDashboard(run) => dashboards.lock().ok()?.get(&root, &run),
                 Route::Result(query) => result_reads.lock().ok()?.get(&repo, query),
-                Route::RunList(View::Metrics) => registry.lock().ok()?.metrics_bytes(&repo),
-                Route::RunList(kind) => {
-                    let value = registry.lock().ok()?.get(&repo, kind)?;
-                    Some(Bytes::from(serde_json::to_vec(&value).ok()?))
-                }
+                Route::MetricsRuns => registry.lock().ok()?.metrics_bytes(&repo),
+                Route::WfaRuns => registry.lock().ok()?.wfa_bytes(&repo),
             }?;
             let mut reply = native_response(StatusCode::OK, body);
             if no_store {
@@ -179,14 +176,7 @@ impl ReadSide {
         let registry = Arc::clone(&self.registry);
         let root = root.to_owned();
         tokio::task::spawn_blocking(move || {
-            let snapshot = registry
-                .lock()
-                .ok()?
-                .get(&root.canonicalize().ok()?, View::Command)?;
-            match snapshot {
-                Snapshot::Command(command) => Some(command),
-                _ => None,
-            }
+            registry.lock().ok()?.command(&root.canonicalize().ok()?)
         })
         .await
         .ok()?
@@ -202,7 +192,7 @@ pub(crate) fn publish_on_fallback(method: &Method, uri: &Uri) -> bool {
         || *method == Method::GET && (uri.path() == "/api/app/command-center"
         || matches!(
             Route::parse(uri),
-            Some(Route::RunList(_) | Route::WfaDashboard(_) | Route::StatRuns | Route::CompositionSource(_))
+            Some(Route::MetricsRuns | Route::WfaRuns | Route::WfaDashboard(_) | Route::StatRuns | Route::CompositionSource(_))
         ))
 }
 
@@ -243,7 +233,8 @@ enum Route {
     MetricsOverview(String),
     MetricsSeries(String, SeriesQuery),
     WfaDashboard(String),
-    RunList(View),
+    MetricsRuns,
+    WfaRuns,
     Result(result_reads::Query),
 }
 
@@ -289,8 +280,8 @@ impl Route {
             return Some(Self::Composition(run.to_owned(), view));
         }
         match path {
-            "wfa/runs" => return Some(Self::RunList(View::Wfa)),
-            "metrics/runs" => return Some(Self::RunList(View::Metrics)),
+            "wfa/runs" => return Some(Self::WfaRuns),
+            "metrics/runs" => return Some(Self::MetricsRuns),
             _ => {}
         }
         if let Some(run) = path.strip_prefix("ai-readable/") {

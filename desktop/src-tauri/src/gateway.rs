@@ -165,7 +165,6 @@ impl Gateway {
 
     pub(crate) async fn serve(mut self, listener: TcpListener) {
         self.public_port = listener.local_addr().ok().map(|address| address.port());
-        self.scheduler.prewarm_compiler(&self.root);
         let gateway = Arc::new(self);
         loop {
             let stream = match listener.accept().await {

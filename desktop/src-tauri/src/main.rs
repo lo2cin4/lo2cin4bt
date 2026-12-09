@@ -276,7 +276,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     runtime.block_on(start_gateway(&settings, &url, !headless))?;
 
     if headless {
-        println!("gateway={url}");
+        // A detached headless launch may not have a writable stdout.
+        use std::io::Write as _;
+        let _ = writeln!(io::stdout().lock(), "gateway={url}");
         runtime.block_on(wait_for_shutdown())?;
         return Ok(());
     }

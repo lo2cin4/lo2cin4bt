@@ -6,6 +6,8 @@ import os
 import sys
 import webbrowser
 from argparse import ArgumentParser
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import UnsupportedOperation
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from threading import Timer
@@ -47,6 +49,11 @@ def setup_logging(root: Path) -> logging.Logger:
         logging.Formatter("[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
     )
     logger.addHandler(handler)
+    if os.getenv("LO2CIN4BT_DESKTOP_WORKER") == "1":
+        stderr_handler = logging.StreamHandler(sys.stderr)
+        stderr_handler.setLevel(logging.WARNING)
+        stderr_handler.setFormatter(handler.formatter)
+        logger.addHandler(stderr_handler)
     return logger
 
 
@@ -151,7 +158,30 @@ def run_server(root: Path, *, host: str, port: int, no_browser: bool) -> None:
     )
 
 
+def _stream_available(stream) -> bool:
+    if stream is None or stream.closed:
+        return False
+    try:
+        os.fstat(stream.fileno())
+    except UnsupportedOperation:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def main(argv: Sequence[str] | None = None) -> None:
+    # pythonw.exe and detached processes can start without either stream.
+    # Keep working pipes intact, including the desktop worker status pipe.
+    with ExitStack() as streams:
+        for stream, redirect in ((sys.stdout, redirect_stdout), (sys.stderr, redirect_stderr)):
+            if not _stream_available(stream):
+                sink = streams.enter_context(open(os.devnull, "w", encoding="utf-8"))
+                streams.enter_context(redirect(sink))
+        _main(argv)
+
+
+def _main(argv: Sequence[str] | None) -> None:
     root = repo_root()
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))

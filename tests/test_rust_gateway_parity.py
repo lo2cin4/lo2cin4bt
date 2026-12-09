@@ -167,6 +167,7 @@ def _start_gateway(
     *,
     worker_blocked: bool = False,
     repo_root: Path = REPO_ROOT,
+    detached: bool = False,
 ) -> Iterator[Gateway]:
     binary = _desktop_binary()
     port, worker_port = ports
@@ -185,11 +186,15 @@ def _start_gateway(
             [binary, "--headless"],
             cwd=REPO_ROOT,
             env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.STDOUT,
+            stdin=None if detached else subprocess.DEVNULL,
+            stdout=None if detached else output,
+            stderr=None if detached else subprocess.STDOUT,
             start_new_session=os.name != "nt",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=(
+                subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
+                if detached
+                else subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            ),
         )
         try:
             yield _cold_health(process, port, worker_port, log)
@@ -482,6 +487,60 @@ def _assert_live_read_parity(
     ), path
     if native is not None:
         assert (headers.get(READ_SIDE_HEADER) == "native") == native, path
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows detached process flags")
+def test_detached_console_real_workspace(tmp_path: Path) -> None:
+    started = time.perf_counter()
+    with _start_gateway(_ephemeral_ports(), tmp_path, detached=True) as gateway:
+        while True:
+            status, _, body = _request(gateway.port, HEALTH, timeout=1)
+            elapsed = time.perf_counter() - started
+            diagnostic = REPO_ROOT / "outputs/app/desktop_worker.log"
+            assert status == 200 and elapsed < 10, (
+                f"Detached worker readiness after {elapsed:.3f}s",
+                body,
+                diagnostic.read_bytes()[-4096:] if diagnostic.is_file() else b"",
+            )
+            if json.loads(body)["python_worker_ready"]:
+                break
+            time.sleep(0.025)
+        print(f"Detached worker ready in {elapsed:.3f}s")
+        for path in (
+            "/api/app/command-center",
+            "/api/app/metrics/runs",
+            "/api/app/wfa/runs",
+            COMPOSITION_CATALOG,
+            "/api/app/live-status",
+            "/api/app/run-center/configs",
+        ):
+            _assert_live_read_parity(gateway, path, native=None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows detached process flags")
+def test_detached_worker_retries_and_captures_stderr(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write_isolated_worker(repo)
+    entrypoint = repo / "main.py"
+    entrypoint.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "assert sys.stdin is not None and sys.stdin.read() == ''\n"
+        "assert sys.stderr is not None and not sys.stderr.isatty()\n"
+        "attempt = Path('first-attempt')\n"
+        "if not attempt.exists():\n"
+        "    attempt.touch()\n"
+        "    sys.stderr.write('x' * 100_000 + '\\nstartup retry marker\\n')\n"
+        "    sys.exit(7)\n"
+        + entrypoint.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=repo, detached=True) as gateway:
+        _wait_for_worker(gateway)
+        diagnostic = (repo / "outputs/app/desktop_worker.log").read_bytes()
+        assert b"Python worker attempt 1" in diagnostic
+        assert b"startup retry marker" in diagnostic
+        assert len(diagnostic) < 17 * 1024
 
 
 STRATEGY_CONFIG = "/api/app/run-center/strategy-config"

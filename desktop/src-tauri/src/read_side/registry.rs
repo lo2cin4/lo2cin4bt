@@ -30,9 +30,9 @@ pub(super) enum Snapshot {
     Command(CommandProjection),
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct CommandProjection {
-    successful_runs: Vec<Arc<RawValue>>,
+    successful_runs: Arc<RawValue>,
     #[serde(flatten)]
     metadata: Value,
 }
@@ -65,6 +65,20 @@ pub(super) struct Registry {
     rows: HashMap<String, (Generation, Value)>,
     projections: ProjectionCache,
     metrics: Option<MetricsCache>,
+    command: Option<Watched<CommandProjection>>,
+    wfa: Option<Watched<Bytes>>,
+}
+
+struct Watched<T> {
+    repo: PathBuf,
+    changes: DirectoryChanges,
+    value: T,
+}
+
+impl<T: Clone> Watched<T> {
+    fn get(&self, repo: &Path) -> Option<T> {
+        (self.repo == repo && self.changes.clean()).then(|| self.value.clone())
+    }
 }
 
 struct MetricsCache {
@@ -123,7 +137,52 @@ impl Registry {
         Some(self.metrics.as_ref()?.bytes.clone())
     }
 
+    pub(super) fn command(&mut self, repo: &Path) -> Option<CommandProjection> {
+        if let Some(value) = self.command.as_ref().and_then(|cached| cached.get(repo)) {
+            return Some(value);
+        }
+        self.command = None;
+        let changes = DirectoryChanges::watch(repo);
+        let Snapshot::Command(value) = self.get(repo, View::Command)? else {
+            return None;
+        };
+        if let Some(changes) = changes {
+            self.command = Some(Watched {
+                repo: repo.to_owned(),
+                changes,
+                value: value.clone(),
+            });
+        }
+        Some(value)
+    }
+
+    pub(super) fn wfa_bytes(&mut self, repo: &Path) -> Option<Bytes> {
+        if let Some(value) = self.wfa.as_ref().and_then(|cached| cached.get(repo)) {
+            return Some(value);
+        }
+        self.wfa = None;
+        let changes = DirectoryChanges::watch(repo);
+        let value = Bytes::from(serde_json::to_vec(&self.get(repo, View::Wfa)?).ok()?);
+        if let Some(changes) = changes {
+            self.wfa = Some(Watched {
+                repo: repo.to_owned(),
+                changes,
+                value: value.clone(),
+            });
+        }
+        Some(value)
+    }
+
     pub(super) fn get(&mut self, repo: &Path, kind: View) -> Option<Snapshot> {
+        if matches!(kind, View::Metrics) {
+            if let Some(cached) = &self.metrics {
+                if cached.repo == repo
+                    && cached.changes.as_ref().is_some_and(DirectoryChanges::clean)
+                {
+                    return Some(Snapshot::Metrics(Arc::clone(&cached.value)));
+                }
+            }
+        }
         let root = repo.join("outputs/app");
         let registry = root.join("run_registry");
         let packages = root.join("result_packages");
@@ -147,15 +206,6 @@ impl Registry {
                 continue;
             }
             safe_directory(path)?;
-        }
-        if matches!(kind, View::Metrics) {
-            if let Some(cached) = &self.metrics {
-                if cached.repo == repo
-                    && cached.changes.as_ref().is_some_and(DirectoryChanges::clean)
-                {
-                    return Some(Snapshot::Metrics(Arc::clone(&cached.value)));
-                }
-            }
         }
         // Arm before reading evidence so a concurrent update during refresh
         // invalidates the new entry as well.
@@ -223,7 +273,7 @@ impl Registry {
         rows.truncate(100);
 
         let jobs = projection_jobs(&rows, kind)?;
-        let shared = HashMap::from([
+        let mut shared = HashMap::from([
             (
                 registry.clone(),
                 entries
@@ -233,6 +283,20 @@ impl Registry {
             ),
             (packages.clone(), directory_stamp(&packages)?.unwrap_or_default()),
         ]);
+        // Each reader can use the same directory generation snapshot for
+        // projection files. Probe still verifies each path's ancestry.
+        let projection_kinds: &[_] = match kind {
+            View::Metrics => &["metrics"],
+            View::Wfa => &["wfa"],
+            View::Stat => &["stat"],
+            View::Command => &["decorated", "wfa"],
+        };
+        for kind in projection_kinds {
+            let path = root.join("read_side").join(kind);
+            if let Some(Some(stamp)) = directory_stamp(&path) {
+                shared.insert(path, stamp);
+            }
+        }
         if self.projections.len() >= 512 {
             self.projections.clear();
         }
@@ -714,7 +778,7 @@ fn command(rows: &[RegistryRow<'_>], successful: Vec<Arc<RawValue>>) -> Option<C
         },
     });
     Some(CommandProjection {
-        successful_runs: successful,
+        successful_runs: Arc::from(serde_json::value::to_raw_value(&successful).ok()?),
         metadata,
     })
 }
@@ -848,7 +912,7 @@ mod tests {
                  "history_count": 2, "is_latest": false},
             ])
         );
-        let command = payload(&mut registry, View::Command);
+        let command = serde_json::to_value(registry.command(&repo).unwrap()).unwrap();
         assert_eq!(
             command,
             json!({
@@ -865,6 +929,25 @@ mod tests {
                 },
             })
         );
+        let mut first = registry.command(&repo).unwrap();
+        let mut second = registry.command(&repo).unwrap();
+        #[cfg(windows)]
+        assert!(Arc::ptr_eq(&first.successful_runs, &second.successful_runs));
+        let live = |session, count| {
+            json!({
+                "server_session_id": session, "server_started_at": "now",
+                "rust_batch_services": {"status": session},
+                "active_batches": [{"batch_id": session}],
+                "resource_snapshot": {"cpu_count": 8, "scheduler_capacity": 2, "active_batch_count": count},
+            })
+        };
+        first.merge_live(&live("one", 1)).unwrap();
+        second.merge_live(&live("two", 2)).unwrap();
+        assert_eq!(first.metadata["server_session_id"], "one");
+        assert_eq!(second.metadata["active_batches"][0]["batch_id"], "two");
+        assert_eq!(second.metadata["resource_snapshot"]["active_batch_count"], 2);
+        assert_eq!(second.metadata["resource_snapshot"]["successful_runs"], 3);
+        assert!(registry.command(&repo).unwrap().metadata.get("active_batches").is_none());
         let warm = registry.metrics_bytes(&repo).unwrap();
         assert_eq!(
             registry.metrics_bytes(&repo).unwrap().as_ptr(),
@@ -897,8 +980,13 @@ mod tests {
             json!({"changed": true}),
         );
         assert!(registry.get(&repo, View::Metrics).is_none());
-        assert!(registry.get(&repo, View::Command).is_none());
+        assert!(registry.command(&repo).is_none());
         assert!(registry.get(&repo, View::Wfa).is_some());
+        let wfa = registry.wfa_bytes(&repo).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&wfa).unwrap(), json!([walk]));
+        project(&repo, "walk", "wfa", json!({"run_id": "walk", "selector_label": "Changed"}));
+        let refreshed = registry.wfa_bytes(&repo).unwrap();
+        assert_ne!(refreshed, wfa);
     }
 
     #[test]
