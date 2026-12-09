@@ -270,10 +270,13 @@ impl Saved {
         }
         let artifacts = body["artifacts"].as_object()?;
         let expected = if analysis { ANALYSIS_ROLES } else { ROLES };
-        let extra = usize::from(schema == RECONFIGURED);
-        if artifacts.len() != expected.len() + extra
+        let reconfigured = schema == RECONFIGURED;
+        let benchmark = (analysis || reconfigured)
+            && body["benchmark"].is_object()
+            && artifacts.contains_key("composition_benchmark_alignment");
+        if artifacts.len() != expected.len() + usize::from(reconfigured) + usize::from(benchmark)
             || !expected.iter().all(|role| artifacts.contains_key(*role))
-            || (extra == 1 && !artifacts.contains_key("composition_period_cash_attribution"))
+            || (reconfigured && !artifacts.contains_key("composition_period_cash_attribution"))
         {
             return None;
         }

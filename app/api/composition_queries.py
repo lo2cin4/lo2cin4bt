@@ -258,6 +258,12 @@ class CompositionQueries:
             OUTPUT_ROLES | {"composition_period_cash_attribution"}
             if schema == "strategy_composition_bundle.v2" else OUTPUT_ROLES
         )
+        if (
+            isinstance(manifest.get("benchmark"), dict)
+            and (analysis or schema == "strategy_composition_bundle.v2")
+            and "composition_benchmark_alignment" in manifest.get("artifacts", {})
+        ):
+            expected_roles = expected_roles | {"composition_benchmark_alignment"}
         allowed_schemas = {"strategy_composition_analysis_bundle.v2"} if analysis else {
             "strategy_composition_bundle.v1", "strategy_composition_bundle.v2"
         }

@@ -308,12 +308,19 @@ fn benchmark(manifest: &Value) -> Option<Value> {
     const CONTRACT: &str = "composition_benchmark_comparison.v1";
     const PUBLIC: &str = "selection comparison legacy_slot_applicability";
     const PRIVATE: &str = "consumed_hashes receipt registry_control test_flag";
+    const CONTEXT: &str = "availability_policy calendar_id label provenance_kind valuation_currency";
     let value = &manifest["benchmark"];
     if manifest["benchmark_contract_version"] != CONTRACT
         || value
             .as_object()?
-            .keys()
-            .any(|key| !has(PUBLIC, key) && !has(PRIVATE, key))
+            .iter()
+            .any(|(key, value)| {
+                if has(CONTEXT, key) {
+                    !nonempty(value)
+                } else {
+                    !has(PUBLIC, key) && !has(PRIVATE, key)
+                }
+            })
     {
         return None;
     }

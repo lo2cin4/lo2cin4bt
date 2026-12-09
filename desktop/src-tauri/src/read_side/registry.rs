@@ -438,6 +438,7 @@ struct ProjectionJob<'a> {
     run: &'a str,
     kind: View,
     wfa: bool,
+    composition: Option<&'a Value>,
 }
 
 fn projection_jobs<'a>(rows: &[RegistryRow<'a>], kind: View) -> Option<Vec<ProjectionJob<'a>>> {
@@ -461,6 +462,7 @@ fn projection_jobs<'a>(rows: &[RegistryRow<'a>], kind: View) -> Option<Vec<Proje
                 run: row["run_id"].as_str()?,
                 kind,
                 wfa: module == "validation_workflow",
+                composition: (module == "composition").then_some(row),
             });
         }
     }
@@ -503,9 +505,33 @@ impl ProjectedRows<'_> {
                         return Some(Some(body));
                     }
                 }
-                Some(Some(self.get("decorated", run)?))
+                let body = self.get("decorated", run).or_else(|| {
+                    self.composition_summary(run, job.composition?, packages)
+                })?;
+                Some(Some(body))
             }
         }
+    }
+
+    fn composition_summary(
+        &mut self, run: &str, row: &Value, packages: &Path,
+    ) -> Option<Arc<RawValue>> {
+        let snapshot = self.root.join("run_snapshots").join(run);
+        for file in ["run_snapshot.json", "strategy_run.json"] {
+            if self.probe.stamp(self.repo, &snapshot.join(file))?.is_some() {
+                return None;
+            }
+        }
+        let path = packages.join(format!("{run}.json"));
+        let stamp = self.probe.stamp(self.repo, &path)??;
+        let package = super::manifest(&read(self.root, &path, stamp)?, run)?;
+        if !matches!(package.workflow.as_str(), "strategy_composition" | "strategy_composition_analysis") {
+            return None;
+        }
+        let path = self.root.join("run_registry").join(format!("{run}.json"));
+        let registry_path = crate::catalog::display_path(&path).ok()?;
+        let value = composition_registry_row(run, row, registry_path.to_str()?)?;
+        Some(Arc::from(serde_json::value::to_raw_value(&value).ok()?))
     }
 
     fn get(&mut self, kind: &str, run: &str) -> Option<Arc<RawValue>> {
@@ -533,6 +559,79 @@ impl ProjectedRows<'_> {
         }
         Some(value.body.clone())
     }
+}
+
+// Matches the legacy Run Center label for a composition with no strategy or
+// dataloader snapshot. Other historical entries still use their projections.
+fn composition_registry_row(run: &str, row: &Value, registry_path: &str) -> Option<Value> {
+    static ASSET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^a-z0-9])(spy|qqq|btc|eth|aapl|msft|nvda)(?:[^a-z0-9]|$)").unwrap()
+    });
+    let (date, id) = run.split_once('_')?;
+    if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let id: String = id.chars().take_while(char::is_ascii_alphanumeric).take(6).collect();
+    if id.is_empty() {
+        return None;
+    }
+    let id = id.to_ascii_lowercase();
+    let text = format!("{} {}",
+        py_string(row.get("config_filename"), "None")?,
+        py_string(row.get("semantic_label"), "None")?).to_lowercase();
+    let asset = ASSET.captures(&text).and_then(|capture|capture.get(1))
+        .map_or_else(||"ASSET".to_owned(),|matched|matched.as_str().to_ascii_uppercase());
+    let factors: Vec<_> = [
+        ("calendar","CALENDAR","Calendar"), ("breadth","Breadth","Breadth"),
+        ("vix","VIX","VIX"), ("price","PRICE","Price"),
+    ].into_iter().filter(|(keyword,_,_)|text.contains(keyword)).collect();
+    let (factor_slug,factor_display) = if factors.is_empty() {
+        ("FACTOR".to_owned(),"Factor".to_owned())
+    } else {
+        (factors.iter().map(|(_,slug,_)|*slug).collect::<Vec<_>>().join("-"),
+            factors.iter().map(|(_,_,name)|*name).collect::<Vec<_>>().join(" + "))
+    };
+    let (strategy_slug,strategy_display) = if text.contains("calendar") {
+        ("calendar-event","Calendar Event")
+    } else if text.contains("ma-cross") || text.contains("macross") {
+        ("ma-cross","MA Cross")
+    } else if text.contains("threshold") && text.contains("hold-reset") {
+        ("threshold-hold-reset","Threshold Hold Reset")
+    } else if text.contains("hold-reset") {
+        ("hold-reset","Hold Reset")
+    } else if text.contains("threshold") {
+        ("threshold","Threshold")
+    } else {
+        ("strategy","Strategy")
+    };
+    let (mode,mode_display) = if text.contains("matrix") || text.contains("sweep") {
+        ("matrix","Parameter Matrix")
+    } else {
+        ("single","Single Backtest")
+    };
+    let displayed_date = format!("{}-{}-{}",&date[..4],&date[4..6],&date[6..]);
+    let display = format!("{displayed_date} | {asset} | {strategy_display} | {mode_display} | run {id}");
+    let mut result = json!({
+        "module":"composition","registry_path":registry_path,"primary_artifact_name":null,
+        "display_label":display,"selector_label":display,"module_display":"Composition",
+        "canonical_stem":format!("composition_{date}_{asset}_{factor_slug}_{strategy_slug}_{mode}_{id}"),
+        "identity":{"workflow":"composition","date":date,"asset":asset,"factor_slug":factor_slug,
+            "factor_display":factor_display,"strategy_slug":strategy_slug,"strategy_display":strategy_display,
+            "concept_display":"","mode":mode,"short_id":id},
+        "label_badges":if row["is_default"] == true {json!(["Default"])} else {json!([])},
+        "is_default":row["is_default"] == true,"is_legacy_result":false,"has_incomplete_strategy_labels":false,
+        "metadata_complete":matches!(py_string(row.get("run_type"),"")?.trim().to_ascii_lowercase().as_str(),"production"|"test"),
+        "warning_count":row.get("warning_count").cloned().unwrap_or(json!(0)),
+        "error_count":row.get("error_count").cloned().unwrap_or(json!(0)),
+    });
+    for field in [
+        "run_id","entrypoint","owner_type","server_session_id","owner_pid","owner_process_started_at","status",
+        "created_at","completed_at","config_filename","symbol","execution_stream_id","decision_stream_id",
+        "execution_bar_spec","strategy_mode","semantic_label","run_type","data_lineage_manifest_path","lineage_status",
+    ] {
+        result[field] = row[field].clone();
+    }
+    Some(result)
 }
 
 struct Projection {

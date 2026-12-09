@@ -149,65 +149,7 @@ fn current_engine(repo: &Path) -> Result<()> {
 }
 
 fn decode_envelope(raw: &[u8]) -> Result<Value> {
-    let invalid_json = || invalid("Invalid benchmark import JSON");
-    // json.loads(bytes) accepts BOM-marked UTF-8, UTF-16 and UTF-32 and
-    // identifies the latter two encodings by their leading zero bytes.
-    let parsed = if let Some(raw) = raw.strip_prefix(b"\xef\xbb\xbf") {
-        serde_json::from_slice(raw)
-    } else if raw.starts_with(&[0xff, 0xfe, 0, 0])
-        || raw.starts_with(&[0, 0, 0xfe, 0xff])
-        || (raw.len() >= 4 && (raw[..3] == [0, 0, 0] || raw[1..4] == [0, 0, 0]))
-    {
-        let little = raw[0] != 0;
-        let raw = if raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(&[0, 0, 0xfe, 0xff]) {
-            &raw[4..]
-        } else {
-            raw
-        };
-        if raw.len() % 4 != 0 {
-            return Err(invalid_json());
-        }
-        let decoded: Option<String> = raw
-            .chunks_exact(4)
-            .map(|chunk| {
-                let bytes = chunk.try_into().unwrap();
-                char::from_u32(if little {
-                    u32::from_le_bytes(bytes)
-                } else {
-                    u32::from_be_bytes(bytes)
-                })
-            })
-            .collect();
-        serde_json::from_str(&decoded.ok_or_else(invalid_json)?)
-    } else if raw.starts_with(&[0xff, 0xfe])
-        || raw.starts_with(&[0xfe, 0xff])
-        || (raw.len() >= 2 && (raw[0] == 0 || raw[1] == 0))
-    {
-        let little = matches!(raw[1], 0 | 0xfe);
-        let raw = if matches!(raw[0], 0xff | 0xfe) {
-            &raw[2..]
-        } else {
-            raw
-        };
-        if raw.len() % 2 != 0 {
-            return Err(invalid_json());
-        }
-        let words: Vec<_> = raw
-            .chunks_exact(2)
-            .map(|chunk| {
-                let bytes = chunk.try_into().unwrap();
-                if little {
-                    u16::from_le_bytes(bytes)
-                } else {
-                    u16::from_be_bytes(bytes)
-                }
-            })
-            .collect();
-        serde_json::from_str(&String::from_utf16(&words).map_err(|_| invalid_json())?)
-    } else {
-        serde_json::from_slice(raw)
-    };
-    parsed.map_err(|_| invalid_json())
+    crate::gateway::decode_json_bytes(raw).ok_or_else(|| invalid("Invalid benchmark import JSON"))
 }
 
 fn evidence_bytes(

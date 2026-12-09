@@ -1952,3 +1952,240 @@ def test_selected_replay_native_admission_and_execution(
             assert json.loads(body)["status"] == "completed"
             status, _, body = _request(cold.port, rust_endpoint, method="POST")
             assert (status, json.loads(body)) == (409, expected_full)
+
+
+def test_native_composition_submissions_without_python(tmp_path: Path) -> None:
+    import sqlite3
+    from uuid import uuid4
+
+    from websockets.sync.client import connect
+
+    from app.runtime.composition_saved_results import SavedCompositionResults
+    from app.runtime.registry import AppRegistry
+    from tests.test_composition_saved_pipeline import job_for, save_source
+
+    root = tmp_path / "repo"
+    registry = AppRegistry(root)
+    _write_isolated_worker(root)
+    save_source(registry, "source-a", [0, 0.04, -0.025, 0.02, 0.01, 0])
+    save_source(registry, "source-b", [0, -0.02, 0.04, 0.01, -0.01, 0], indexed=True)
+    job = job_for(registry, ["source-a", "source-b"])
+    path = "/api/app/compositions"
+    catalog = path + "/catalog?kind=results"
+    command = "/api/app/command-center"
+    calculation = {
+        "schema_version": "strategy_composition_analysis.v2",
+        "risk_free_rate_annual": job["config"]["risk_free_rate_annual"],
+        "minimum_acceptable_return_annual": 0,
+        "interval_boundary": "left_open_right_closed",
+        "initial_allocation_fee_policy": "no_initial_allocation_fee",
+    }
+
+    def request(port, url, *, payload=None, key=None, native=False):
+        headers = {}
+        status, content_type, body = _request(
+            port, url, method="GET" if payload is None else "POST", payload=payload,
+            headers={"Idempotency-Key": key} if key else None, response_headers=headers,
+        )
+        assert status == 200, (url, status, body)
+        if native:
+            assert headers.get(READ_SIDE_HEADER) == "native", (url, headers)
+        return json.loads(body) if "json" in content_type else body
+
+    def finish(port, endpoint, payload, *, native):
+        key = uuid4().hex
+        started = time.perf_counter()
+        accepted = request(port, endpoint, payload=payload, key=key, native=native)
+        batch = f"/api/app/batches/{accepted['batch_id']}"
+        origin = f"http://{HOST}:{port}"
+        with connect(f"ws://{HOST}:{port}{batch}/stream", origin=origin) as stream:
+            snapshot = json.loads(stream.recv(timeout=10))
+            assert snapshot["type"] == "batch_snapshot"
+            stages = []
+            terminal = {"completed", "failed", "canceled"}
+            current = snapshot["batch"]
+            while current["status"] not in terminal and time.perf_counter() - started < 30:
+                try:
+                    event = json.loads(stream.recv(timeout=.05))
+                except TimeoutError:
+                    event = {}
+                if event.get("type") == "job_log":
+                    stages.append(event["stage"])
+                current = request(port, batch, native=native)
+            elapsed = (time.perf_counter() - started) * 1000
+            current = request(port, batch, native=native)
+            assert any(event["type"] == "job_log" for event in current["events"])
+            if native:
+                assert stages or snapshot["batch"]["status"] in terminal or any(
+                    event.get("type") == "job_log" and event["seq"] <= snapshot["cursor"]
+                    for event in current["events"]
+                )
+        assert current["status"] == "completed", current
+        assert request(port, endpoint, payload=payload, key=key, native=native) == current
+        status, _, body = _request(port, endpoint, method="POST", payload=payload | {"name": "Conflicting name"},
+                                   headers={"Idempotency-Key": key})
+        assert status == 409, body
+        assert json.loads(body)["error"]["code"].endswith("_submission_conflict")
+        return current["jobs"][0]["run_id"], elapsed
+
+    def analysis(run, port=None):
+        selection = (SavedCompositionResults(registry).selection(run) if port is None else
+                     request(port, f"{path}/analysis/sources/{run}/selection", native=True))
+        return {
+            "schema_version": "strategy_composition_job.v2", "name": "Saved analysis",
+            "execution_mode": "analyze_saved", "saved_composition_identity": selection["saved_composition_identity"],
+            "analysis_window": selection["available_window"], "calculation": calculation,
+        }
+
+    def result_views(port, run, *, native, role):
+        base = f"{path}/{run}"
+        suffixes = ["", "/saved-projection", "/charts", f"/tables/{role}",
+                    f"/tables/{role}/download", "/export", "/ai-readable"]
+        return {suffix: request(port, base + suffix, native=native) for suffix in suffixes}
+
+    def sealed_records(run):
+        root = registry.app_paths["root"]
+        package = registry.result_packages.load_committed(run)
+        return {record["artifact_type"]: (record, (root / record["relative_path"]).read_bytes())
+                for record in package["artifacts"]}
+
+    def normalized(value, run, parent):
+        if isinstance(value, dict):
+            return {k: normalized(v, run, parent) for k, v in value.items()
+                    if k not in {"content_hash", "manifest_content_hash", "result_package_hash",
+                                 "composition_output_hash",
+                                 "report_id", "source_manifest_hash", "created_at", "completed_at"}}
+        if isinstance(value, list):
+            return [normalized(v, run, parent) for v in value]
+        if isinstance(value, str):
+            return value.replace(run, "<run>").replace(parent, "<parent>")
+        return value
+
+    with _start_gateway(_ephemeral_ports(), tmp_path / "fastapi", repo_root=root) as reference:
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            if json.loads(_request(reference.port, HEALTH)[2])["python_worker_ready"]:
+                break
+            time.sleep(.05)
+        else:
+            pytest.fail(reference.log.read_text(encoding="utf-8", errors="replace"))
+        py_initial, py_initial_ms = finish(reference.worker_port, path, job, native=False)
+        py_analysis, py_analysis_ms = finish(reference.worker_port, path + "/analysis", analysis(py_initial), native=False)
+        selection = _request(
+            reference.worker_port, f"{path}/benchmarks/sources/source-a/selection?" +
+            urlencode({"candidate_id": job["sources"][0]["identity"]["candidate_id"]}),
+        )
+        assert selection[0] == 200, selection[2]
+        benchmark_job = {
+            **job, "schema_version": "strategy_composition_job.v2", "execution_mode": "reconfigure_new",
+            "calculation": calculation, "analysis_window": analysis(py_initial)["analysis_window"],
+            "benchmark": json.loads(selection[2])["benchmark"],
+        }
+        py_benchmark, py_benchmark_ms = finish(reference.worker_port, path, benchmark_job, native=False)
+        roles = ("composition_equity", "composition_analysis_equity", "composition_equity")
+        baseline = [result_views(reference.worker_port, run, native=False, role=role)
+                    for run, role in zip((py_initial, py_analysis, py_benchmark), roles)]
+        baseline_command = {row["run_id"]: row for row in request(reference.worker_port, command)["successful_runs"]}
+
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked:
+        blocked.bind((HOST, ports[1]))
+        blocked.listen()
+        with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as cold:
+            assert json.loads(cold.health_body)["python_worker_ready"] is False
+            assert request(cold.port, command, native=True)
+            assert request(cold.port, catalog, native=True)
+            for endpoint in (path, path + "/analysis"):
+                for payload, expected in ((b" " * (128 * 1024 + 1), 413), (b"{", 422), (b" " * (128 * 1024), 422)):
+                    headers = {}
+                    status, _, body = _request(cold.port, endpoint, method="POST", payload=payload, response_headers=headers)
+                    assert status == expected, body
+                    assert headers.get(READ_SIDE_HEADER) == "native"
+            invalid = {**job, "sources": [
+                {**job["sources"][0], "identity": {**job["sources"][0]["identity"], "run_id": "../outside"}},
+                job["sources"][1],
+            ]}
+            status, _, body = _request(cold.port, path, method="POST", payload=invalid, headers={"Idempotency-Key": "traversal"})
+            assert (status, json.loads(body)["error"]["code"]) == (409, "source_identity_invalid")
+
+            def assert_published(run, reference_run):
+                assert run in {row["run_id"] for row in request(cold.port, catalog, native=True)["rows"]}
+                rows = request(cold.port, command, native=True)["successful_runs"]
+                row, = [item for item in rows if item["run_id"] == run]
+                expected = baseline_command[reference_run]
+                assert row.keys() == expected.keys()
+                variable = {"run_id", "registry_path", "created_at", "completed_at", "owner_pid", "owner_process_started_at",
+                            "display_label", "selector_label", "canonical_stem", "identity"}
+                assert {k: v for k, v in row.items() if k not in variable} == {
+                    k: v for k, v in expected.items() if k not in variable
+                }
+
+            native_initial, native_initial_ms = finish(cold.port, path, job, native=True)
+            assert_published(native_initial, py_initial)
+            native_analysis, native_analysis_ms = finish(
+                cold.port, path + "/analysis", analysis(native_initial, cold.port), native=True,
+            )
+            assert_published(native_analysis, py_analysis)
+            native_benchmark, native_benchmark_ms = finish(cold.port, path, benchmark_job, native=True)
+            assert_published(native_benchmark, py_benchmark)
+            print(f"composition submit-to-terminal ms FastAPI={py_initial_ms:.2f} Rust={native_initial_ms:.2f}")
+            print(f"analysis submit-to-terminal ms FastAPI={py_analysis_ms:.2f} Rust={native_analysis_ms:.2f}")
+            print(f"reconfigure with benchmark submit-to-terminal ms FastAPI={py_benchmark_ms:.2f} Rust={native_benchmark_ms:.2f}")
+            for native_run, py_run, expected, role in zip(
+                (native_initial, native_analysis, native_benchmark), (py_initial, py_analysis, py_benchmark), baseline, roles,
+            ):
+                views = result_views(cold.port, native_run, native=True, role=role)
+                for suffix, value in views.items():
+                    assert normalized(value, native_run, native_initial) == normalized(
+                        expected[suffix], py_run, py_initial,
+                    ), suffix
+                actual_files, expected_files = sealed_records(native_run), sealed_records(py_run)
+                assert actual_files.keys() == expected_files.keys()
+                for name, (record, content) in actual_files.items():
+                    expected_record, expected_content = expected_files[name]
+                    assert record["content_hash"] == "sha256:" + hashlib.sha256(content).hexdigest()
+                    assert record["schema_version"] == expected_record["schema_version"]
+                    assert record["row_count"] == expected_record["row_count"]
+                    if record["relative_path"].endswith(".parquet"):
+                        assert content == expected_content, name
+                    else:
+                        assert normalized(json.loads(content), native_run, native_initial) == normalized(
+                            json.loads(expected_content), py_run, py_initial,
+                        ), name
+            # Hold the production reservation lock so the first job occupies
+            # the native lane until cancellation and the stream are ready.
+            dependency_db = sqlite3.connect(registry.result_dependencies.path, isolation_level=None)
+            try:
+                dependency_db.execute("BEGIN IMMEDIATE")
+                held = request(cold.port, path, payload=job, key="hold-fifo", native=True)
+                hold_path = f"/api/app/batches/{held['batch_id']}"
+                queued = request(cold.port, path, payload=job, key="queued-cancel", native=True)
+                assert queued["status"] == "queued"
+                cancel_path = f"/api/app/batches/{queued['batch_id']}/cancel"
+                status, _, body = _request(cold.port, cancel_path, method="POST")
+                assert status == 200, body
+                canceled = json.loads(body)
+                assert canceled["status"] == "canceled", canceled
+                assert canceled["jobs"][0]["run_id"] is None
+                assert request(cold.port, path, payload=job, key="queued-cancel", native=True) == canceled
+                streamed = request(cold.port, path, payload=job, key="queued-stream", native=True)
+                batch_path = f"/api/app/batches/{streamed['batch_id']}"
+                origin = f"http://{HOST}:{cold.port}"
+                with connect(f"ws://{HOST}:{cold.port}{batch_path}/stream", origin=origin) as stream:
+                    snapshot = json.loads(stream.recv(timeout=10))
+                    assert snapshot["batch"]["status"] == "queued"
+                    dependency_db.execute("ROLLBACK")
+                    started = time.monotonic()
+                    events = []
+                    while time.monotonic() - started < 30:
+                        event = json.loads(stream.recv(timeout=10))
+                        events.append(event)
+                        if event["type"] == "job_finished":
+                            break
+                    assert any(event["type"] == "job_log" and event.get("progress") for event in events)
+                    assert events[-1]["type"] == "job_finished"
+                    assert request(cold.port, batch_path, native=True)["status"] == "completed"
+                    assert request(cold.port, hold_path, native=True)["status"] == "completed"
+            finally:
+                dependency_db.close()
+            assert json.loads(_request(cold.port, HEALTH)[2])["python_worker_ready"] is False

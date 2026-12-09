@@ -282,8 +282,8 @@ def exercise_workflows(port, root, configs):
         },
     }
     started = time.monotonic()
-    response = request(port, COMPOSITIONS, payload=job, headers={"Idempotency-Key": uuid4().hex})
-    comp_run = finish_batch(port, response, started, native=False)
+    response = request(port, COMPOSITIONS, payload=job, native=True, headers={"Idempotency-Key": uuid4().hex})
+    comp_run = finish_batch(port, response, started)
     assert comp_run in run_ids(request(port, COMMAND)["successful_runs"])
     current_results = request(port, RESULTS, native=True)
     assert comp_run in run_ids(current_results["rows"])
@@ -316,9 +316,9 @@ def exercise_workflows(port, root, configs):
         },
     }
     started = time.monotonic()
-    response = request(port, COMPOSITIONS + "/analysis", payload=analysis,
+    response = request(port, COMPOSITIONS + "/analysis", payload=analysis, native=True,
                        headers={"Idempotency-Key": uuid4().hex})
-    analysis_run = finish_batch(port, response, started, native=False)
+    analysis_run = finish_batch(port, response, started)
     analysis_path = f"{COMPOSITIONS}/{analysis_run}"
     analyzed = request(port, analysis_path)
     assert analyzed["metrics"]

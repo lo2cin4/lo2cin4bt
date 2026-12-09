@@ -304,7 +304,7 @@ fn validate_roles(files: &BTreeMap<String, FileRef>) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_selection(selection: &Value, kind: &str) -> Result<(), String> {
+pub(super) fn validate_selection(selection: &Value, kind: &str) -> Result<(), String> {
     let object = selection
         .as_object()
         .ok_or("composition_benchmark_request_invalid")?;

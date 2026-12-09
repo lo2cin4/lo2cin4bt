@@ -466,7 +466,11 @@ fn run_server_io<R: BufRead, W: Write + Send + 'static>(
                             let was_canceled = reservation.terminal_finish();
                             let deadline_expired = deadline_unix_ms
                                 .is_some_and(|deadline| current_unix_ms() > deadline);
-                            let final_response = if was_canceled || deadline_expired {
+                            // This operation acknowledges cancellation only before its
+                            // durable result-package commit. A late cancel cannot undo it.
+                            let composition_committed = operation == Some(EngineOperation::DesktopCompositionRun)
+                                && response.status == EngineServiceStatus::Ok;
+                            let final_response = if (was_canceled || deadline_expired) && !composition_committed {
                                 failure_for_identity(
                                     &request_id,
                                     operation,

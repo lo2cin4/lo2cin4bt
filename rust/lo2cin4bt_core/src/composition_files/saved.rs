@@ -105,7 +105,7 @@ fn read_json(root: &Path, reference: &FileRef, limit: u64) -> Result<(Value, Vec
     Ok((value, bytes))
 }
 
-fn output_identity(value: &Value) -> Result<String, String> {
+pub(super) fn output_identity(value: &Value) -> Result<String, String> {
     let object = value
         .as_object()
         .ok_or("parent composition manifest must be an object")?;
@@ -128,7 +128,7 @@ fn output_identity(value: &Value) -> Result<String, String> {
     ] {
         projection.insert(key.into(), object.get(key).cloned().unwrap_or(Value::Null));
     }
-    let bytes = serde_json::to_vec(&Value::Object(projection)).map_err(|e| e.to_string())?;
+    let bytes = super::desktop::python_bytes(&Value::Object(projection))?;
     Ok(hash_bytes(&bytes))
 }
 

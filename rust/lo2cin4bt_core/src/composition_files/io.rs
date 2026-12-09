@@ -21,9 +21,16 @@ pub(super) struct ReadBudget {
 }
 
 pub(super) fn safe_id(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
     !id.is_empty()
         && id.len() <= 255
         && id.as_bytes()[0].is_ascii_alphanumeric()
+        && !device
+        && !id.ends_with('.')
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
@@ -41,11 +48,7 @@ pub(super) fn confined(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let mut walk = root.to_path_buf();
     for component in part.components() {
         walk.push(component);
-        if std::fs::symlink_metadata(&walk)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
+        if redirected(&std::fs::symlink_metadata(&walk).map_err(|e| e.to_string())?) {
             return Err("source symlink is forbidden".into());
         }
     }
@@ -54,6 +57,18 @@ pub(super) fn confined(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("source path escaped managed root".into());
     }
     Ok(path)
+}
+
+pub(super) fn redirected(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 pub(super) fn digest(file: &mut File, cancelled: &dyn Fn() -> bool) -> Result<String, String> {

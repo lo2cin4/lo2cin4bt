@@ -2,6 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -151,6 +152,72 @@ impl Drop for CompilerProcess {
     fn drop(&mut self) {
         drop(self.stdin.take());
         let _ = self.child.wait();
+    }
+}
+
+/// Mutating commands must never be retried after an ambiguous pipe failure.
+pub(crate) fn composition_operation(
+    root: &Path,
+    operation: &str,
+    payload: Value,
+    canceled: impl Fn() -> bool + Send,
+    progress: impl Fn(Value),
+) -> Result<Value, String> {
+    let mut process = CompilerProcess::spawn(root).map_err(composition_transport)?;
+    let mut input = process.stdin.take().expect("piped engine stdin");
+    let request = json!({"protocol_version":"engine_service.v1","request_id":"composition",
+        "command":"execute","operation":operation,"payload":payload});
+    writeln!(input, "{request}").map_err(|error| error.to_string())?;
+    let (finished, wait) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // Keep stdin open until the terminal reply. EOF requests shutdown.
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                wait.recv_timeout(Duration::from_millis(20))
+            {
+                if canceled() {
+                    let cancel = json!({"protocol_version":"engine_service.v1","request_id":"cancel",
+                        "command":"cancel","payload":{"target_request_id":"composition"}});
+                    let _ = writeln!(input, "{cancel}");
+                    let _ = wait.recv();
+                    break;
+                }
+            }
+        });
+        let result = (|| {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if process.stdout.read_line(&mut line).map_err(|error| error.to_string())? == 0 {
+                    return Err("Native composition engine closed its output.".into());
+                }
+                let response: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+                if response["request_id"] == "cancel" {
+                    continue;
+                }
+                if response["request_id"] != "composition"
+                    || response["protocol_version"] != "engine_service.v1"
+                    || response["operation"] != operation
+                {
+                    return Err("Invalid native composition response identity.".into());
+                }
+                match response["status"].as_str() {
+                    Some("progress") => progress(response["result"].clone()),
+                    Some("ok") => return Ok(response["result"].clone()),
+                    _ => return Err(response["error"]["message"].as_str()
+                        .unwrap_or("Native composition engine rejected the request.").into()),
+                }
+            }
+        })();
+        let _ = finished.send(());
+        result
+    })
+}
+
+fn composition_transport(error: Failure) -> String {
+    match error {
+        Failure::Unavailable(message) => message,
+        _ => "Native composition engine is unavailable.".into(),
     }
 }
 

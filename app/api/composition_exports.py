@@ -45,6 +45,7 @@ BENCHMARK_METRIC_KEYS = frozenset('''total_return cagr excess_return sharpe_annu
     benchmark_strategy.information_ratio_period.v1 benchmark_strategy.information_ratio_annualized.v1'''.split())
 BENCHMARK_PUBLIC_FIELDS = {'selection', 'comparison', 'legacy_slot_applicability'}
 BENCHMARK_PRIVATE_FIELDS = {'consumed_hashes', 'receipt', 'registry_control', 'test_flag'}
+BENCHMARK_CONTEXT_FIELDS = {'availability_policy', 'calendar_id', 'label', 'provenance_kind', 'valuation_currency'}
 
 
 class CompositionExportError(ValueError):
@@ -195,8 +196,9 @@ def _public_legacy_slot_applicability(value):
 
 def _public_benchmark(value):
     _require(isinstance(value, dict)
-             and set(value) <= BENCHMARK_PUBLIC_FIELDS | BENCHMARK_PRIVATE_FIELDS
+             and set(value) <= BENCHMARK_PUBLIC_FIELDS | BENCHMARK_PRIVATE_FIELDS | BENCHMARK_CONTEXT_FIELDS
              and BENCHMARK_PUBLIC_FIELDS <= set(value))
+    _require(all(isinstance(value[key], str) and value[key] for key in set(value) & BENCHMARK_CONTEXT_FIELDS))
     return {
         'selection': _public_benchmark_selection(value['selection']),
         'comparison': _public_benchmark_comparison(value['comparison']),

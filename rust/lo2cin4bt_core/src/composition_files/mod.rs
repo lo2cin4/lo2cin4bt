@@ -3,6 +3,7 @@
 mod benchmark;
 pub(crate) mod benchmark_import;
 mod cash;
+pub(crate) mod desktop;
 mod perpetual;
 mod io;
 mod publish;

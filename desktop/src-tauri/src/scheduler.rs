@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,8 @@ use tokio::sync::watch;
 
 use crate::{catalog, gateway, read_side, strategy_compiler};
 use crate::read_side::selected_replay;
+
+mod composition;
 
 const MAX_EVENTS: usize = 500;
 const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -55,6 +57,7 @@ struct Batch {
 enum Work {
     Config(Submission),
     Replay { run_id: String, candidate_id: String },
+    Composition { root: PathBuf, job: Value },
 }
 
 impl Batch {
@@ -221,6 +224,7 @@ pub(crate) struct Scheduler {
     started_at: Arc<str>,
     retained: usize,
     compiler: Arc<strategy_compiler::Compiler>,
+    composition_admission: Arc<Mutex<()>>,
 }
 
 impl Scheduler {
@@ -266,6 +270,7 @@ impl Scheduler {
                 .unwrap_or(50)
                 .max(1),
             compiler: Arc::default(),
+            composition_admission: Arc::default(),
         }
     }
 
@@ -484,6 +489,7 @@ impl Scheduler {
         let module = match &work {
             Work::Config(submission) => &submission.module,
             Work::Replay { .. } => "selected_replay",
+            Work::Composition { .. } => "composition",
         };
         let created = timestamp();
         for (index, job) in jobs.iter_mut().enumerate() {
@@ -549,6 +555,10 @@ impl Scheduler {
     }
 
     async fn execute(&self, id: &str, work: Work) -> Result<(), String> {
+        let work = match work {
+            Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
+            other => other,
+        };
         let mut readiness = self.ready.clone();
         let mut changes = self.changes.subscribe();
         let deadline = tokio::time::sleep(Duration::from_secs(25));
@@ -577,6 +587,7 @@ impl Scheduler {
             Work::Config(submission) => (format!("/api/app/internal/scheduler/{id}"), json!(submission)),
             Work::Replay { run_id, candidate_id } => (format!("/api/app/internal/scheduler/{id}/selected-replay"),
                 json!({"run_id":run_id, "candidate_id":candidate_id})),
+            Work::Composition { .. } => unreachable!("composition executes locally"),
         };
         let mut snapshot = self.worker_request(Method::POST, &dispatch, Some(&payload)).await?;
         let path = format!("/api/app/batches/{id}");

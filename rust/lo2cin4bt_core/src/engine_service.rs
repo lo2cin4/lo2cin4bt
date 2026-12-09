@@ -114,6 +114,8 @@ pub enum EngineOperation {
     BacktestDetailBundle,
     CsvMarketDataIngress,
     CompositionBenchmarkImport,
+    DesktopCompositionAdmission,
+    DesktopCompositionRun,
     ParquetMarketDataIngress,
     PythonConnectorIngress,
     BinanceMarketDataIngress,
@@ -518,6 +520,7 @@ where
                 "metrics_parquet_preflight", "metrics_parquet", "metrics_parquet_files", "rank_selection", "daily_rank_accounting",
                 "daily_rank_batch", "plot_bundle", "cash_price_source", "perpetual_trade_report", "perpetual_equity_report", "cash_analysis", "perpetual_benchmark_report", "market_price_reference", "backtest_detail_bundle",
                 "csv_market_data_ingress", "parquet_market_data_ingress", "composition_benchmark_import",
+                "desktop_composition_admission", "desktop_composition_run",
                 "python_connector_ingress",
                 "market_data_ingress_timeline",
                 "reference_ingress_validate",
@@ -1632,6 +1635,12 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::CompositionBenchmarkImport => {
             crate::composition_files::benchmark_import::run(payload)
+        }
+        EngineOperation::DesktopCompositionAdmission => {
+            crate::composition_files::desktop::admit(payload)
+        }
+        EngineOperation::DesktopCompositionRun => {
+            crate::composition_files::desktop::run(payload, canceled, progress)
         }
         EngineOperation::ParquetMarketDataIngress => {
             parse_and_run::<ParquetMarketDataIngressInput, _, _>(payload, |input| {

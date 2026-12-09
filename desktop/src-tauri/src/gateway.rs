@@ -230,6 +230,14 @@ impl Gateway {
             }
             Route::Proxy => {
                 if request.method() == Method::POST
+                    && matches!(request.uri().path(), "/api/app/compositions" | "/api/app/compositions/analysis")
+                {
+                    request = match self.scheduler.composition_route(request, &self.root).await {
+                        Ok(response) => return response,
+                        Err(legacy) => legacy,
+                    };
+                }
+                if request.method() == Method::POST
                     && request.uri().path() == crate::benchmark_catalog::IMPORT_PATH
                 {
                     return crate::benchmark_catalog::import(&self.root, request.into_body()).await;
@@ -717,6 +725,67 @@ pub(crate) fn json_response(value: &impl Serialize) -> GatewayResponse {
             serde_json::to_vec(value).expect("serializable gateway payload"),
         )),
     )
+}
+
+pub(crate) fn decode_json_bytes(raw: &[u8]) -> Option<Value> {
+    // json.loads(bytes) accepts BOM-marked UTF-8, UTF-16 and UTF-32 and
+    // identifies the latter two encodings by their leading zero bytes.
+    let parsed = if let Some(raw) = raw.strip_prefix(b"\xef\xbb\xbf") {
+        serde_json::from_slice(raw)
+    } else if raw.starts_with(&[0xff, 0xfe, 0, 0])
+        || raw.starts_with(&[0, 0, 0xfe, 0xff])
+        || (raw.len() >= 4 && (raw[..3] == [0, 0, 0] || raw[1..4] == [0, 0, 0]))
+    {
+        let little = raw[0] != 0;
+        let raw = if raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(&[0, 0, 0xfe, 0xff]) {
+            &raw[4..]
+        } else {
+            raw
+        };
+        if raw.len() % 4 != 0 {
+            return None;
+        }
+        let decoded: Option<String> = raw
+            .chunks_exact(4)
+            .map(|chunk| {
+                let bytes = chunk.try_into().unwrap();
+                char::from_u32(if little {
+                    u32::from_le_bytes(bytes)
+                } else {
+                    u32::from_be_bytes(bytes)
+                })
+            })
+            .collect();
+        serde_json::from_str(&decoded?)
+    } else if raw.starts_with(&[0xff, 0xfe])
+        || raw.starts_with(&[0xfe, 0xff])
+        || (raw.len() >= 2 && (raw[0] == 0 || raw[1] == 0))
+    {
+        let little = matches!(raw[1], 0 | 0xfe);
+        let raw = if matches!(raw[0], 0xff | 0xfe) {
+            &raw[2..]
+        } else {
+            raw
+        };
+        if raw.len() % 2 != 0 {
+            return None;
+        }
+        let words: Vec<_> = raw
+            .chunks_exact(2)
+            .map(|chunk| {
+                let bytes = chunk.try_into().unwrap();
+                if little {
+                    u16::from_le_bytes(bytes)
+                } else {
+                    u16::from_be_bytes(bytes)
+                }
+            })
+            .collect();
+        serde_json::from_str(&String::from_utf16(&words).ok()?)
+    } else {
+        serde_json::from_slice(raw)
+    };
+    parsed.ok()
 }
 
 pub(crate) fn error(status: StatusCode, detail: impl AsRef<str>) -> GatewayResponse {
