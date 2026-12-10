@@ -162,6 +162,7 @@ input {
 
 select option, select optgroup { color: #111111; background-color: #ffffff; }
 select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; }
+.copilot-field select.copilot-model-select {color:#111111;background:#fff;color-scheme:light}
 
 .app-shell[data-chrome=true] { --chrome-height: 38px; padding-top: var(--chrome-height); }
 .workbench-chrome { position: fixed; inset: 0 0 auto; z-index: 100; height: var(--chrome-height);

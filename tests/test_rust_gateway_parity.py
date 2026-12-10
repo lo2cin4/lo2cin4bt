@@ -267,7 +267,13 @@ def test_cold_copilot_config_without_python(tmp_path: Path) -> None:
             assert config["api_key_preview"] is None
             assert config["key_status_by_provider"] == dict.fromkeys(preset_ids, False)
             assert config["provider_id"] == "openai"
+            assert config["model"] == ""
 
+            status, _, body = _request(
+                app.port, COPILOT_CONFIG, method="PUT",
+                payload={"provider_id": "openai", "model": "manual-model"},
+            )
+            assert status == 200 and json.loads(body)["model"] == "manual-model", body
             status, _, body = _request(
                 app.port, COPILOT_CONFIG, method="PUT", payload={"provider_id": "ollama"}
             )
@@ -275,6 +281,7 @@ def test_cold_copilot_config_without_python(tmp_path: Path) -> None:
             updated = json.loads(body)
             assert updated["provider_id"] == "ollama"
             assert updated["base_url"] == "http://127.0.0.1:11434/v1"
+            assert updated["model"] == ""
             assert updated["has_api_key"] is False
             assert updated["requires_api_key"] is False
             status, _, body = _request(
@@ -1916,9 +1923,24 @@ def test_copilot_models_run_natively_without_python(
                 self.headers.get("x-api-key"), self.headers.get("anthropic-version"),
             ))
             responses = {
-                "/v1/models": (200, {"data": [{"id": "example"}, {"id": key}]}),
-                "/anthropic/models": (200, {"data": [{"id": "claude", "display_name": "Claude"}]}),
-                "/api/tags": (200, {"models": [{"name": "local"}]}),
+                "/v1/models": (200, {"data": [
+                    {"id": "text-embedding-3", "created": 900},
+                    {"id": "whisper-2", "created": 800},
+                    {"id": "gpt-9-chat", "created": 500},
+                    {"id": "gpt-10-chat", "created": 500},
+                    {"id": "gpt-8-chat", "created": 400},
+                    {"id": key},
+                ]}),
+                "/anthropic/models": (200, {"data": [
+                    {"id": "claude-9", "display_name": f"echo {key}", "created_at": "2025-01-01T00:00:00Z"},
+                    {"id": "claude-10", "display_name": "Claude", "created_at": "2026-01-01T00:00:00Z"},
+                ]}),
+                "/api/tags": (200, {"models": [
+                    {"name": "local-embed", "modified_at": "2026-02-01T00:00:00Z"},
+                    {"name": "local-chat-2", "modified_at": "2025-01-01T00:00:00Z"},
+                    {"name": "local-chat-3", "modified_at": "2026-01-01T00:00:00Z"},
+                ]}),
+                "/empty/api/tags": (200, {"models": []}),
                 "/fallback/v1/models": (200, {"data": [{"id": "fallback"}]}),
                 "/redirect/models": (302, {"message": key}),
             }
@@ -1943,7 +1965,14 @@ def test_copilot_models_run_natively_without_python(
             assert result == python.json()
         return result
 
-    assert check({"provider_id": "openai"})["requires_key"] is True
+    assert check({"provider_id": "openai"}) == {
+        "ok": False,
+        "requires_key": True,
+        "provider_id": "openai",
+        "models": [],
+        "source": "unconfigured",
+        "message": "Enter API key to detect available models.",
+    }
     check({"provider_id": "custom", "base_url": "file:///test", "api_key": key}, 400)
     check({"provider_id": key, "api_key": key}, 400)
     check({"provider_id": "openai", "api_key": key * 40}, 422)
@@ -1963,31 +1992,38 @@ def test_copilot_models_run_natively_without_python(
         service.start()
         origin = f"http://{HOST}:{provider.server_port}"
         try:
-            assert check({"provider_id": "openai", "base_url": f"{origin}/v1"})[
-                "models"
-            ] == [{"id": "example", "label": "example"}]
+            openai = check({"provider_id": "openai", "base_url": f"{origin}/v1"})
+            assert [model["id"] for model in openai["models"]] == [
+                "gpt-10-chat", "gpt-9-chat", "gpt-8-chat", "text-embedding-3", "whisper-2",
+            ]
             assert check({"provider_id": "anthropic", "base_url": f"{origin}/anthropic", "api_key": key})[
                 "models"
-            ] == [{"id": "claude", "label": "Claude"}]
-            assert check({"provider_id": "ollama", "base_url": f"{origin}/v1"})[
-                "models"
-            ] == [{"id": "local", "label": "local"}]
+            ] == [{"id": "claude-10", "label": "Claude"}, {"id": "claude-9", "label": "claude-9"}]
+            ollama = check({"provider_id": "ollama", "base_url": f"{origin}/v1"})
+            assert [model["id"] for model in ollama["models"]] == [
+                "local-chat-3", "local-chat-2", "local-embed",
+            ]
+            empty = check({"provider_id": "ollama", "base_url": f"{origin}/empty/v1"})
+            assert empty["source"] == "live" and empty["models"] == []
             assert check({"provider_id": "ollama", "base_url": f"{origin}/fallback/v1"})[
                 "models"
             ] == [{"id": "fallback", "label": "fallback"}]
-            assert check({"provider_id": "custom", "base_url": f"{origin}/redirect", "api_key": key})[
-                "source"
-            ] == "preset"
+            assert check({"provider_id": "custom", "base_url": f"{origin}/fallback/v1"})[
+                "models"
+            ] == [{"id": "fallback", "label": "fallback"}]
+            unavailable = check({"provider_id": "custom", "base_url": f"{origin}/redirect", "api_key": key})
+            assert unavailable["source"] == "unavailable" and unavailable["models"] == []
         finally:
             provider.shutdown()
             service.join(timeout=5)
     assert requests.count(("/v1/models", f"Bearer {key}", None, None)) == 2
     assert requests.count(("/anthropic/models", None, key, "2023-06-01")) == 2
     assert requests.count(("/api/tags", None, None, None)) == 2
+    assert requests.count(("/empty/api/tags", None, None, None)) == 2
     assert requests.count(("/fallback/api/tags", None, None, None)) == 2
-    assert requests.count(("/fallback/v1/models", None, None, None)) == 2
+    assert requests.count(("/fallback/v1/models", None, None, None)) == 4
     assert requests.count(("/redirect/models", f"Bearer {key}", None, None)) == 2
-    assert len(requests) == 12
+    assert len(requests) == 16
     assert json.loads(_request(gateway.port, HEALTH)[2])["python_worker_ready"] is False
     assert not _python_children(gateway.pid)
 
@@ -2031,11 +2067,24 @@ def test_copilot_chat_validates_natively(gateway_without_python: Gateway, gatewa
         service = Thread(target=provider.serve_forever, daemon=True)
         service.start()
         try:
+            config = {"provider_id": "custom", "base_url": f"http://{HOST}:{provider.server_port}/v1"}
             status, _, body = _request(
-                gateway_without_python.port,
-                COPILOT_CONFIG,
-                method="PUT",
-                payload={"provider_id": "custom", "base_url": f"http://{HOST}:{provider.server_port}/v1"},
+                gateway_without_python.port, COPILOT_CONFIG, method="PUT", payload=config,
+            )
+            assert status == 200 and json.loads(body)["model"] == "", body
+            for action, payload in (
+                ("test", {}),
+                ("chat", {"messages": [{"role": "user", "content": "Hello"}]}),
+            ):
+                status, _, body = _request(
+                    gateway_without_python.port, f"/api/app/copilot/{action}", method="POST", payload=payload,
+                )
+                assert status == 400, body
+                assert json.loads(body)["detail"] == "Please detect or enter a model ID first."
+            assert not requests
+            status, _, body = _request(
+                gateway_without_python.port, COPILOT_CONFIG, method="PUT",
+                payload={**config, "model": "test-chat"},
             )
             assert status == 200, body
             status, _, body = _request(

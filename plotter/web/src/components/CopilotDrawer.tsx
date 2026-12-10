@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useAppStore } from '../store'
 import { useRouterState } from '../routing'
-import { useCopilotModels } from './useCopilotModels'
+import { canDetectCopilotModels, selectCopilotModel, useCopilotModels } from './useCopilotModels'
 
 const COPILOT_STYLES = `
 .copilot-dock{position:fixed;top:var(--chrome-height,0px);right:0;bottom:0;z-index:45;background:linear-gradient(180deg,#111319 0%,#0a0b0f 100%);border-left:1px solid rgba(214,178,103,.24);box-shadow:-10px 0 32px rgba(0,0,0,.45);display:flex;flex-direction:column;color:#f3f1eb;transition:transform .18s ease,visibility .18s}
@@ -56,8 +56,6 @@ interface ProviderPreset {
   label: string
   protocol: 'openai_compatible' | 'anthropic'
   default_base_url: string
-  default_model: string
-  suggested_models: string[]
   requires_api_key: boolean
   key_placeholder: string
 }
@@ -141,9 +139,11 @@ export function CopilotDrawer({
   const editingModelConnection = useRef(false)
   const activePreset = config?.presets.find((p) => p.id === providerId)
   const providerHasKey = Boolean(config?.key_status_by_provider?.[providerId])
+  const requiresKey = Boolean(activePreset?.requires_api_key)
   const { catalog, status: modelStatus, detect } = useCopilotModels({
-    enabled: open && showSettings && Boolean(activePreset),
-    providerId, baseUrl, apiKey: apiKeyInput, hasKey: providerHasKey, editing: editingModelConnection,
+    enabled: open && Boolean(activePreset),
+    providerId, baseUrl, apiKey: apiKeyInput, requiresKey, hasKey: providerHasKey,
+    editing: editingModelConnection,
   })
 
   useEffect(() => {
@@ -155,7 +155,7 @@ export function CopilotDrawer({
         setProviderId(data.provider_id)
         setBaseUrl(data.base_url)
         setModel(data.model)
-        if (data.requires_api_key && !data.has_api_key) {
+        if (!data.model || (data.requires_api_key && !data.has_api_key)) {
           setShowSettings(true)
         }
       })
@@ -166,6 +166,12 @@ export function CopilotDrawer({
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (catalog?.source === 'live') {
+      setModel((current) => selectCopilotModel(current, catalog.models, manualModel))
+    }
+  }, [catalog, manualModel])
 
   useEffect(() => {
     if (dockRef.current) dockRef.current.inert = !open
@@ -184,7 +190,7 @@ export function CopilotDrawer({
     const preset = config?.presets.find((p) => p.id === nextId)
     if (preset) {
       setBaseUrl(config?.provider_id === nextId ? config.base_url : preset.default_base_url)
-      setModel(config?.provider_id === nextId ? config.model : preset.default_model)
+      setModel(config?.provider_id === nextId ? config.model : '')
     }
   }
 
@@ -197,7 +203,7 @@ export function CopilotDrawer({
         body: JSON.stringify({
           provider_id: providerId,
           base_url: baseUrl.trim(),
-          model: model.trim(),
+          model: selectedModel.trim(),
           api_key: !clearKey && apiKeyInput.trim() ? apiKeyInput.trim() : null,
           clear_api_key: clearKey,
         }),
@@ -286,8 +292,22 @@ export function CopilotDrawer({
         'Open the Compositions page',
       ]
 
-  const modelOptions = catalog?.models ?? (activePreset?.suggested_models ?? []).map((id) => ({ id, label: id }))
-  const currentModelListed = modelOptions.some((item) => item.id === model)
+  const needsKey = catalog?.requires_key || !canDetectCopilotModels(requiresKey, providerHasKey, apiKeyInput)
+  const modelOptions = !needsKey && catalog?.source === 'live' ? catalog.models : []
+  const detectedCount = modelOptions.length
+  const noModelSelected = zh ? '尚未選擇模型' : 'No model selected'
+  let modelHint = ''
+  if (needsKey) {
+    modelHint = zh ? '請先輸入 API Key 以自動偵測模型' : 'Enter API key to auto-detect models'
+  } else if (modelStatus === 'loading') {
+    modelHint = zh ? '正在偵測模型…' : 'Detecting models…'
+  } else if (activePreset && !detectedCount && (catalog || modelStatus === 'unavailable')) {
+    modelHint = providerId === 'ollama'
+      ? (zh ? '尚未偵測到 Ollama 模型。可手動輸入模型 ID，或啟動 Ollama 並下載模型。'
+        : 'No Ollama models detected. Enter a model ID or start Ollama and pull a model.')
+      : (zh ? '沒有可用的模型清單，請手動輸入模型 ID。' : 'No model list available. Enter a model ID.')
+  }
+  const selectedModel = selectCopilotModel(model, modelOptions, manualModel)
 
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -329,7 +349,7 @@ export function CopilotDrawer({
               <span className="copilot-badge">BYOK</span>
             </div>
             <div className="copilot-sub">
-              {config ? `${config.provider_id} · ${config.model}` : 'Loading...'}
+              {config ? `${config.provider_id} · ${config.model || noModelSelected}` : (zh ? '載入中…' : 'Loading…')}
             </div>
           </div>
           <div className="copilot-header-actions">
@@ -373,15 +393,15 @@ export function CopilotDrawer({
             <div className="copilot-field">
               <div className="copilot-model-heading">
                 <label htmlFor="copilot-model">{zh ? '模型' : 'Model'}</label>
-                {catalog?.source === 'live' && (
-                  <span className="copilot-badge">{zh ? `偵測到 ${catalog.count} 個` : `${catalog.count} detected`}</span>
+                {detectedCount > 0 && (
+                  <span className="copilot-badge">{zh ? `已偵測到 ${detectedCount} 個模型` : `${detectedCount} DETECTED`}</span>
                 )}
                 <button
                   type="button"
                   className="copilot-icon-btn"
                   title={zh ? '重新偵測模型' : 'Refresh models'}
                   aria-label={zh ? '重新偵測模型' : 'Refresh models'}
-                  disabled={!activePreset || modelStatus === 'loading'}
+                  disabled={!activePreset || needsKey || modelStatus === 'loading'}
                   onClick={() => detect(true)}
                 >↻</button>
               </div>
@@ -391,23 +411,19 @@ export function CopilotDrawer({
                   aria-label={zh ? '自訂模型 ID' : 'Custom model ID'}
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder={activePreset?.default_model}
+                  placeholder={zh ? '輸入模型 ID' : 'Enter model ID'}
                 />
               ) : (
-                <select id="copilot-model" value={model} onChange={(e) => setModel(e.target.value)}>
-                  {!currentModelListed && <option value={model}>{model || (zh ? '選擇模型' : 'Choose a model')}</option>}
+                <select id="copilot-model" className="copilot-model-select" value={needsKey ? '' : selectedModel} onChange={(e) => setModel(e.target.value)}>
+                  {!detectedCount && <option value={needsKey ? '' : selectedModel}>
+                    {!needsKey && selectedModel ? selectedModel : modelHint || noModelSelected}
+                  </option>}
                   {modelOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
                 </select>
               )}
               <div className="copilot-model-heading">
                 <span className="copilot-model-hint" role="status">
-                  {modelStatus === 'loading'
-                    ? (zh ? '正在偵測模型…' : 'Detecting models…')
-                    : catalog?.requires_key || (activePreset?.requires_api_key && !providerHasKey && apiKeyInput.trim().length < 8)
-                      ? (zh ? '輸入 API Key 即可偵測模型。' : 'Enter an API key to detect models.')
-                      : modelStatus === 'unavailable' || catalog?.source === 'preset'
-                        ? (zh ? '無法取得模型清單，可選擇預設模型或輸入模型 ID。' : 'Model list unavailable. Choose a preset or enter a model ID.')
-                        : null}
+                  {(manualModel || (!needsKey && selectedModel)) && modelHint}
                 </span>
                 <button type="button" className="copilot-icon-btn" onClick={() => setManualModel((value) => !value)}>
                   {manualModel ? (zh ? '顯示清單' : 'Show list') : (zh ? '自訂模型 ID' : 'Custom model ID')}

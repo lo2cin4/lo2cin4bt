@@ -36,7 +36,11 @@ class CopilotModelsRequest(BaseModel):
 
 
 class CopilotConfigUpdateRequest(CopilotModelsRequest):
-    model: str | None = Field(default=None, max_length=256)
+    model: str | None = Field(
+        default=None,
+        max_length=256,
+        description="An empty model ID clears the selection. Omit to keep it for the same provider.",
+    )
     temperature: float | None = Field(default=0.2, ge=0.0, le=1.5)
     clear_api_key: bool = False
 

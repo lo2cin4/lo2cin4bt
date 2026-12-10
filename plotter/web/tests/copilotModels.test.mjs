@@ -16,19 +16,33 @@ const load = (path, dependencies, fetch = globalThis.fetch) => {
   return exports
 }
 
-test('automatic model detection waits for complete keys and runs for saved providers and Ollama', () => {
+test('automatic model detection requires a key for cloud providers and runs for key-optional endpoints', () => {
   const { canDetectCopilotModels } = load('components/useCopilotModels.ts', { react: {}, '../api': {} })
-  assert.equal(canDetectCopilotModels('openai', true, ''), true)
-  assert.equal(canDetectCopilotModels('ollama', false, ''), true)
-  assert.equal(canDetectCopilotModels('openai', false, '  abcdefgh '), true)
-  assert.equal(canDetectCopilotModels('openai', false, ''), false)
-  assert.equal(canDetectCopilotModels('openai', true, 'short'), false)
-  assert.equal(canDetectCopilotModels('custom', false, '', true), true)
+  assert.equal(canDetectCopilotModels(true, true, ''), true)
+  assert.equal(canDetectCopilotModels(false, false, ''), true)
+  assert.equal(canDetectCopilotModels(true, false, '  abcdefgh '), true)
+  assert.equal(canDetectCopilotModels(true, false, '  '), false)
   assert.match(read('components/useCopilotModels.ts'), /setTimeout\(\(\) => detect\(\), 600\)/)
   const drawer = read('components/CopilotDrawer.tsx')
   assert.equal([...drawer.matchAll(/onBlur=\{\(\) => detect\(\)\}/g)].length, 2)
   assert.match(drawer, /<select id="copilot-model"/)
   assert.match(drawer, /Custom model ID/)
+  assert.match(drawer, /No model selected/)
+  assert.match(drawer, /Enter API key to auto-detect models/)
+  assert.match(drawer, /No Ollama models detected/)
+  assert.doesNotMatch(drawer, /default_model|suggested_models/)
+})
+
+test('live detection selects the top model, keeps listed selections, and preserves manual input', () => {
+  const { selectCopilotModel } = load('components/useCopilotModels.ts', { react: {}, '../api': {} })
+  const models = ['newest-chat', 'older-chat', 'text-embedding'].map((id) => ({ id, label: id }))
+  assert.equal(selectCopilotModel('', models, false), 'newest-chat')
+  assert.equal(selectCopilotModel('previous-provider-model', models, false), 'newest-chat')
+  assert.equal(selectCopilotModel('older-chat', models, false), 'older-chat')
+  assert.equal(selectCopilotModel('manual-model', models, true), 'manual-model')
+  assert.equal(selectCopilotModel('manual-model', [], false), 'manual-model')
+  assert.equal(selectCopilotModel('', [], false), '')
+  assert.match(read('components/CopilotDrawer.tsx'), /setModel\(\(current\) => selectCopilotModel\(current, catalog.models, manualModel\)\)/)
 })
 
 test('the models API posts the selected provider and supports cancellation', async () => {

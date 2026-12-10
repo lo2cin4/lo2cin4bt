@@ -20,14 +20,13 @@ from typing import Any
 SERVICE_NAME = "lo2cin4bt.copilot"
 DEFAULT_PROVIDER_ID = "openai"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-4.1-mini"
 
 
 @dataclass(frozen=True)
 class CopilotConfig:
     provider_id: str = DEFAULT_PROVIDER_ID
     base_url: str = DEFAULT_BASE_URL
-    model: str = DEFAULT_MODEL
+    model: str = ""
     temperature: float = 0.2
 
     def to_dict(self) -> dict[str, Any]:
@@ -145,7 +144,7 @@ class CopilotSecretStore:
             return CopilotConfig()
         provider_id = str(raw.get("provider_id") or DEFAULT_PROVIDER_ID).strip()
         base_url = str(raw.get("base_url") or DEFAULT_BASE_URL).strip()
-        model = str(raw.get("model") or DEFAULT_MODEL).strip()
+        model = str(raw.get("model") or "").strip()
         try:
             temp = float(raw.get("temperature", 0.2))
         except (TypeError, ValueError):

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 import json
+import re
 from typing import Any, Literal
 import urllib.error
 import urllib.parse
@@ -52,8 +54,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="OpenAI",
         protocol="openai_compatible",
         default_base_url="https://api.openai.com/v1",
-        default_model="gpt-4.1-mini",
-        suggested_models=("gpt-4.1-mini", "gpt-4.1", "o4-mini"),
+        default_model="",
+        suggested_models=(),
         requires_api_key=True,
         key_placeholder="sk-...",
     ),
@@ -62,8 +64,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="Anthropic Claude",
         protocol="anthropic",
         default_base_url="https://api.anthropic.com",
-        default_model="claude-sonnet-4-20250514",
-        suggested_models=("claude-sonnet-4-20250514", "claude-3-5-haiku-latest"),
+        default_model="",
+        suggested_models=(),
         requires_api_key=True,
         key_placeholder="sk-ant-...",
     ),
@@ -72,8 +74,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="Google Gemini",
         protocol="openai_compatible",
         default_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-        default_model="gemini-2.5-flash",
-        suggested_models=("gemini-2.5-flash", "gemini-2.5-pro"),
+        default_model="",
+        suggested_models=(),
         requires_api_key=True,
         key_placeholder="AIza...",
     ),
@@ -82,13 +84,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="OpenRouter (All Models)",
         protocol="openai_compatible",
         default_base_url="https://openrouter.ai/api/v1",
-        default_model="anthropic/claude-sonnet-4",
-        suggested_models=(
-            "anthropic/claude-sonnet-4",
-            "openai/gpt-4.1-mini",
-            "google/gemini-2.5-flash",
-            "deepseek/deepseek-chat",
-        ),
+        default_model="",
+        suggested_models=(),
         requires_api_key=True,
         key_placeholder="sk-or-...",
     ),
@@ -97,8 +94,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="DeepSeek",
         protocol="openai_compatible",
         default_base_url="https://api.deepseek.com/v1",
-        default_model="deepseek-chat",
-        suggested_models=("deepseek-chat", "deepseek-reasoner"),
+        default_model="",
+        suggested_models=(),
         requires_api_key=True,
         key_placeholder="sk-...",
     ),
@@ -107,8 +104,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="Ollama (Local Free)",
         protocol="openai_compatible",
         default_base_url="http://127.0.0.1:11434/v1",
-        default_model="qwen2.5:14b",
-        suggested_models=("qwen2.5:14b", "llama3.2", "deepseek-r1:14b"),
+        default_model="",
+        suggested_models=(),
         requires_api_key=False,
         key_placeholder="Optional (not needed locally)",
     ),
@@ -117,8 +114,8 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         label="Custom OpenAI-Compatible",
         protocol="openai_compatible",
         default_base_url="http://127.0.0.1:1234/v1",
-        default_model="local-model",
-        suggested_models=("local-model",),
+        default_model="",
+        suggested_models=(),
         requires_api_key=False,
         key_placeholder="Optional API key",
     ),
@@ -190,6 +187,48 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _PROVIDER_HTTP = urllib.request.build_opener(_NoRedirect)
+_UTILITY_MODEL = re.compile(
+    r"\b(?:embed|embeddings?|whisper|tts|dall-e|dalle|moderation|audio|realtime|"
+    r"transcrib(?:e|er)|transcription|image|rerank(?:er)?)\b",
+    re.ASCII,
+)
+_COMPACT_MODEL = re.compile(r"\b(?:mini|nano|lite|haiku)\b", re.ASCII)
+_MODEL_VERSION = re.compile(r"[0-9]+(?:[.-][0-9]+)*")
+
+
+def _model_recency(row: dict[str, Any]) -> int:
+    created = row.get("created")
+    if type(created) is int and 0 < created < 2**63:
+        return created
+    for field in ("created_at", "modified_at"):
+        value = row.get(field)
+        if isinstance(value, str):
+            try:
+                stamp = datetime.fromisoformat(value)
+                if stamp.tzinfo is not None:
+                    return int(stamp.timestamp())
+            except (ValueError, OverflowError, OSError):
+                continue
+    return 0
+
+
+def _model_rank(model_id: str, row: dict[str, Any]) -> tuple:
+    name = model_id.rsplit("/", 1)[-1].lower()
+    family = name.split(":", 1)[0]
+    match = _MODEL_VERSION.search(family)
+    version = [0, 0, 0]
+    if match:
+        for index, part in enumerate(re.split(r"[.-]", match[0])[: len(version)]):
+            if len(part) > 3:  # A date stamp or catalog serial number.
+                break
+            version[index] = -int(part)
+    return (
+        bool(_UTILITY_MODEL.search(name)),
+        bool(_COMPACT_MODEL.search(name)),
+        -_model_recency(row),
+        version,
+        model_id,
+    )
 
 
 async def discover_models(
@@ -239,11 +278,9 @@ async def discover_models(
                 if not isinstance(row, dict) or not (model_id := clean(row.get(id_field))):
                     continue
                 label = clean(row.get("display_name")) if preset.protocol == "anthropic" else ""
-                catalog.setdefault(model_id, label or model_id)
-            recommended = dict.fromkeys((preset.default_model, *preset.suggested_models))
-            ranked = [model_id for model_id in recommended if model_id in catalog]
-            ranked.extend(sorted(catalog.keys() - recommended.keys()))
-            return [{"id": model_id, "label": catalog[model_id]} for model_id in ranked[:200]]
+                catalog.setdefault(model_id, (label or model_id, row))
+            ranked = sorted(catalog, key=lambda model_id: _model_rank(model_id, catalog[model_id][1]))
+            return [{"id": model_id, "label": catalog[model_id][0]} for model_id in ranked[:200]]
     raise CopilotProviderError("Could not load the provider's model list.")
 
 

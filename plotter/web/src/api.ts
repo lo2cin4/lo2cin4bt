@@ -397,9 +397,9 @@ export type CopilotModel = { id: string; label: string }
 export type CopilotModelsResponse = {
   ok: boolean
   provider_id: string
-  source: 'live' | 'preset'
+  source: 'live' | 'unconfigured' | 'unavailable'
   models: CopilotModel[]
-  count: number
+  count?: number
   requires_key?: boolean
   message?: string
 }

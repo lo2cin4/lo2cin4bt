@@ -1,6 +1,8 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{cmp::Reverse, collections::BTreeMap, sync::OnceLock, time::Duration};
 
+use chrono::DateTime;
 use hyper::StatusCode;
+use regex::Regex;
 use reqwest::{header, Client, Url};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -37,12 +39,10 @@ pub(super) fn validate_base_url(base: &str) -> Result<&str, Error> {
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none()
-                && !base
-                    .split_once("://")
-                    .is_some_and(|(_, rest)| {
-                        let authority = rest.split('/').next().unwrap_or_default();
-                        authority.is_empty() || authority.contains('@')
-                    })
+                && !base.split_once("://").is_some_and(|(_, rest)| {
+                    let authority = rest.split('/').next().unwrap_or_default();
+                    authority.is_empty() || authority.contains('@')
+                })
             {
                 return Ok(base);
             }
@@ -64,6 +64,52 @@ fn header_key(value: &str) -> Result<header::HeaderValue, Error> {
 pub(super) struct Model {
     pub(super) id: String,
     pub(super) label: String,
+}
+
+fn model_recency(row: &Value) -> i64 {
+    row["created"]
+        .as_i64()
+        .filter(|&stamp| stamp > 0)
+        .or_else(|| {
+            ["created_at", "modified_at"].into_iter().find_map(|field| {
+                let stamp = DateTime::parse_from_rfc3339(row[field].as_str()?).ok()?;
+                Some(stamp.timestamp())
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn model_rank(id: &str, row: &Value) -> (bool, bool, Reverse<i64>, Reverse<[u16; 3]>) {
+    static UTILITY: OnceLock<Regex> = OnceLock::new();
+    static COMPACT: OnceLock<Regex> = OnceLock::new();
+    static VERSION: OnceLock<Regex> = OnceLock::new();
+    let utility = UTILITY.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?-u:\b)(?:embed|embeddings?|whisper|tts|dall-e|dalle|moderation|audio|realtime|",
+            r"transcrib(?:e|er)|transcription|image|rerank(?:er)?)(?-u:\b)"
+        ))
+        .unwrap()
+    });
+    let compact =
+        COMPACT.get_or_init(|| Regex::new(r"(?-u:\b)(?:mini|nano|lite|haiku)(?-u:\b)").unwrap());
+    let version_pattern = VERSION.get_or_init(|| Regex::new(r"[0-9]+(?:[.-][0-9]+)*").unwrap());
+    let name = id.rsplit('/').next().unwrap_or(id).to_lowercase();
+    let family = name.split(':').next().unwrap_or(&name);
+    let mut version = [0; 3];
+    if let Some(found) = version_pattern.find(family) {
+        for (slot, part) in version.iter_mut().zip(found.as_str().split(['.', '-'])) {
+            if part.len() > 3 {
+                break; // A date stamp or catalog serial number.
+            }
+            *slot = part.parse().unwrap_or_default();
+        }
+    }
+    (
+        utility.is_match(&name),
+        compact.is_match(&name),
+        Reverse(model_recency(row)),
+        Reverse(version),
+    )
 }
 
 pub(super) fn parse_models(
@@ -99,18 +145,15 @@ pub(super) fn parse_models(
                 .flatten();
             catalog
                 .entry(id.clone())
-                .or_insert_with(|| label.unwrap_or(id));
+                .or_insert_with(|| (label.unwrap_or(id), row));
         }
     }
-    let recommended = std::iter::once(&preset.default_model)
-        .chain(preset.suggested_models.iter())
-        .filter_map(|id| catalog.remove(id).map(|label| (id.clone(), label)))
-        .collect::<Vec<_>>();
-    Ok(recommended
+    let mut ranked: Vec<_> = catalog.into_iter().collect();
+    ranked.sort_by_cached_key(|(id, (_, row))| model_rank(id, row));
+    Ok(ranked
         .into_iter()
-        .chain(catalog)
         .take(200)
-        .map(|(id, label)| Model { id, label })
+        .map(|(id, (label, _))| Model { id, label })
         .collect())
 }
 

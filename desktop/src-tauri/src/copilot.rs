@@ -17,6 +17,7 @@ use store::Store;
 
 const MAX_TOOL_ROUNDS: usize = 5;
 const MAX_TOOL_RESULT_CHARS: usize = 12_000;
+const MODEL_REQUIRED: &str = "Please detect or enter a model ID first.";
 const SYSTEM_PROMPT: &str = concat!(
     "You are the built-in quantitative research Copilot inside the lo2cin4bt Desktop Workbench. ",
     "Help users inspect configs, validate strategy JSON files, launch local backtests/WFA via the ",
@@ -125,37 +126,28 @@ async fn model_catalog<F: Future<Output = Result<Vec<provider::Model>, Error>>>(
     key: Option<&str>,
     fetch: impl FnOnce() -> F,
 ) -> Value {
-    let requires_key = preset.requires_api_key && key.is_none();
-    if !requires_key {
-        if let Ok(models) = fetch().await {
-            return json!({
-                "ok": true, "provider_id": preset.id, "source": "live",
-                "count": models.len(), "models": models,
-            });
-        }
+    if preset.requires_api_key && key.is_none() {
+        return json!({
+            "ok": false, "requires_key": true, "provider_id": preset.id,
+            "models": [], "source": "unconfigured",
+            "message": "Enter API key to detect available models.",
+        });
     }
-    let models: Vec<_> = std::iter::once(&preset.default_model)
-        .chain(
-            preset
-                .suggested_models
-                .iter()
-                .filter(|id| *id != &preset.default_model),
-        )
-        .map(|id| json!({"id": id, "label": id}))
-        .collect();
-    json!({
-        "ok": false, "provider_id": preset.id, "source": "preset",
-        "requires_key": requires_key, "count": models.len(), "models": models,
-        "message": if requires_key {
-            "Enter an API key to detect models."
-        } else {
-            "Could not load the provider's model list. Choose a preset or enter a model ID."
-        },
-    })
+    match fetch().await {
+        Ok(models) => json!({
+            "ok": true, "provider_id": preset.id, "source": "live",
+            "count": models.len(), "models": models,
+        }),
+        Err(_) => json!({
+            "ok": false, "requires_key": false, "provider_id": preset.id,
+            "models": [], "source": "unavailable",
+            "message": "Could not load the provider's model list. Enter a model ID.",
+        }),
+    }
 }
 
 impl Update {
-    fn validate(&self) -> Result<Config, Error> {
+    fn validate(&self, current: &Config) -> Result<Config, Error> {
         if !(1..=64).contains(&self.provider_id.chars().count())
             || exceeds(self.base_url.as_deref(), 512)
             || exceeds(self.model.as_deref(), 256)
@@ -168,19 +160,17 @@ impl Update {
         }
         let preset = preset(&self.provider_id)?;
         let base = self.base_url.as_deref().filter(|base| !base.is_empty());
-        let model = self
-            .model
-            .as_deref()
-            .filter(|model| !model.is_empty())
-            .unwrap_or(&preset.default_model)
-            .trim();
-        if model.is_empty() {
-            return Err(Error::bad("Model name must not be empty."));
-        }
+        let model = self.model.as_deref().unwrap_or_else(|| {
+            if current.provider_id == preset.id {
+                &current.model
+            } else {
+                ""
+            }
+        });
         Ok(Config {
             provider_id: preset.id.clone(),
             base_url: provider::validate_base_url(base.unwrap_or(&preset.default_base_url))?.into(),
-            model: model.into(),
+            model: model.trim().into(),
             temperature: self.temperature.unwrap_or(0.2),
         })
     }
@@ -191,7 +181,7 @@ fn exceeds(value: Option<&str>, limit: usize) -> bool {
 }
 
 fn update(store: &Store, payload: Update) -> Result<Value, Error> {
-    let config = payload.validate()?;
+    let config = payload.validate(&store.config())?;
     let save = || {
         if payload.clear_api_key {
             store.save_key(&config.provider_id, None)?;
@@ -311,6 +301,9 @@ struct Session {
 
 impl Session {
     fn new(config: Config, key: Option<String>, chat: bool) -> Result<Self, Error> {
+        if config.model.is_empty() {
+            return Err(Error::bad(MODEL_REQUIRED));
+        }
         let preset = preset(&config.provider_id)?;
         if preset.requires_api_key && key.is_none() {
             return Err(Error::bad(if chat {
@@ -646,11 +639,16 @@ mod tests {
     const KEY: &str = "sk-example-private-1234";
 
     #[test]
-    fn openai_model_catalog_orders_recommendations_and_filters_echoed_keys() {
+    fn openai_model_catalog_ranks_main_models_before_compact_and_utility_models() {
         let preset = preset("openai").unwrap();
         let payload = json!({"data": [
-            {"id": "zeta"}, {"id": "gpt-4.1-mini"}, {"id": "alpha"},
-            {"id": "alpha"}, {"id": KEY}, {"id": 42}
+            {"id": "text-embedding-9", "created": 400},
+            {"id": "whisper-2", "created": 399},
+            {"id": "gpt-12-mini", "created": 300},
+            {"id": "gpt-8", "created": 200},
+            {"id": "gpt-10", "created": 200},
+            {"id": "gpt-9", "created": 100},
+            {"id": "gpt-8"}, {"id": KEY}, {"id": 42}
         ]});
         let models = provider::parse_models(preset, &payload, false, Some(KEY)).unwrap();
         assert_eq!(
@@ -658,7 +656,14 @@ mod tests {
                 .iter()
                 .map(|model| model.id.as_str())
                 .collect::<Vec<_>>(),
-            ["gpt-4.1-mini", "alpha", "zeta"]
+            [
+                "gpt-10",
+                "gpt-8",
+                "gpt-9",
+                "gpt-12-mini",
+                "text-embedding-9",
+                "whisper-2"
+            ]
         );
         assert!(!serde_json::to_string(&models).unwrap().contains(KEY));
         let rows: Vec<_> = (0..250)
@@ -666,19 +671,22 @@ mod tests {
             .collect();
         let models = provider::parse_models(preset, &json!({"data": rows}), false, None).unwrap();
         assert_eq!(models.len(), 200);
-        assert_eq!(models.last().unwrap().id, "model-199");
+        assert_eq!(models[0].id, "model-249");
+        assert_eq!(models.last().unwrap().id, "model-050");
     }
 
     #[test]
     fn anthropic_model_catalog_uses_display_names_without_echoing_credentials() {
         let preset = preset("anthropic").unwrap();
         let payload = json!({"data": [
-            {"id": "claude-1", "display_name": "Claude"},
-            {"id": "claude-2", "display_name": format!("echo {KEY}")},
+            {"id": "claude-1", "display_name": format!("echo {KEY}"), "created_at": "2025-01-01T00:00:00Z"},
+            {"id": "claude-2", "display_name": "Claude", "created_at": "2026-01-01T00:00:00Z"},
+            {"id": "claude-3-haiku", "created_at": "2026-02-01T00:00:00Z"},
         ]});
         let models = provider::parse_models(preset, &payload, false, Some(KEY)).unwrap();
         assert_eq!(models[0].label, "Claude");
-        assert_eq!(models[1].label, "claude-2");
+        assert_eq!(models[0].id, "claude-2");
+        assert_eq!(models[1].label, "claude-1");
     }
 
     #[test]
@@ -687,14 +695,18 @@ mod tests {
         let models = provider::parse_models(
             preset,
             &json!({"models":[
-                {"name": "zeta"}, {"name": "qwen2.5:14b"}, {"name": "zeta"}
+                {"name": "local-chat:old", "modified_at": "2025-01-01T00:00:00Z"},
+                {"name": "local-chat:new", "modified_at": "2026-01-01T00:00:00Z"},
+                {"name": "local-embed", "modified_at": "2026-02-01T00:00:00Z"},
+                {"name": "local-chat:new"}
             ]}),
             true,
             None,
         )
         .unwrap();
-        assert_eq!(models[0].id, "qwen2.5:14b");
-        assert_eq!(models[1].id, "zeta");
+        assert_eq!(models[0].id, "local-chat:new");
+        assert_eq!(models[1].id, "local-chat:old");
+        assert_eq!(models[2].id, "local-embed");
         assert!(provider::parse_models(preset, &json!({"data":[]}), true, None).is_err());
     }
 
@@ -725,25 +737,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_catalog_falls_back_without_fetching_or_exposing_upstream_errors() {
+    async fn empty_catalog_does_not_fetch_without_key_or_expose_upstream_errors() {
         let preset = preset("openai").unwrap();
         let missing = model_catalog(preset, None, || -> std::future::Ready<_> {
             panic!("catalog must not be fetched without required credentials");
         })
         .await;
         assert_eq!(missing["requires_key"], true);
-        assert_eq!(missing["source"], "preset");
-        assert_eq!(missing["models"][0]["id"], preset.default_model);
+        assert_eq!(missing["source"], "unconfigured");
+        assert_eq!(missing["models"], json!([]));
+        assert_eq!(
+            missing["message"],
+            "Enter API key to detect available models."
+        );
         let failed = model_catalog(preset, Some(KEY), || ready(Err(Error::upstream(KEY)))).await;
         assert_eq!(failed["requires_key"], false);
-        assert_eq!(failed["source"], "preset");
+        assert_eq!(failed["source"], "unavailable");
+        assert_eq!(failed["models"], json!([]));
         assert!(!failed.to_string().contains(KEY));
     }
 
     fn config(provider: &str) -> Config {
-        serde_json::from_value::<Update>(json!({"provider_id": provider}))
+        serde_json::from_value::<Update>(json!({"provider_id": provider, "model": "test-model"}))
             .unwrap()
-            .validate()
+            .validate(&Config {
+                provider_id: String::new(),
+                base_url: String::new(),
+                model: String::new(),
+                temperature: 0.2,
+            })
             .unwrap()
     }
 
@@ -831,6 +853,13 @@ mod tests {
             .unwrap();
             assert_eq!(removed["has_api_key"], false);
             assert!(removed["api_key_preview"].is_null());
+            assert_eq!(removed["model"], "my-model");
+            let switched = update(
+                &reloaded,
+                serde_json::from_value(json!({"provider_id": "ollama"})).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(switched["model"], "");
         }
     }
 
@@ -876,6 +905,10 @@ mod tests {
             ]
         );
         assert_eq!(config("ollama").base_url, "http://127.0.0.1:11434/v1");
+        assert!(contract()
+            .presets
+            .iter()
+            .all(|preset| preset.default_model.is_empty() && preset.suggested_models.is_empty()));
     }
 
     #[tokio::test]
@@ -908,7 +941,7 @@ mod tests {
         assert_eq!(step.into_inner(), 2);
         assert_eq!(result["reply"], "Built-in WFA configs are available.");
         assert_eq!(result["provider_id"], "openai");
-        assert_eq!(result["model"], "gpt-4.1-mini");
+        assert_eq!(result["model"], "test-model");
         assert_eq!(result["tool_events"][0]["tool"], "lo2cin4bt_list_configs");
         assert_eq!(result["tool_events"][0]["ok"], true);
     }
@@ -1000,12 +1033,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             output,
-            json!({"ok":true,"provider_id":"ollama","model":"qwen2.5:14b","reply_preview":"OK"})
+            json!({"ok":true,"provider_id":"ollama","model":"test-model","reply_preview":"OK"})
         );
     }
 
     #[tokio::test]
-    async fn test_endpoint_returns_400_before_networking_without_key() {
+    async fn test_and_chat_return_400_before_networking_without_model() {
         let dir = tempfile::tempdir().unwrap();
         let gateway = gateway(dir.path().to_owned());
         let copilot = Copilot {
@@ -1014,13 +1047,26 @@ mod tests {
             })),
             client: OnceLock::new(),
         };
-        let body = Full::new(bytes::Bytes::new())
-            .map_err(|never| match never {})
-            .boxed_unsync();
-        let response = copilot
-            .handle(Action::Test, body, &gateway, "127.0.0.1:2424")
-            .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        for (action, payload) in [
+            (Action::Test, json!({})),
+            (
+                Action::Chat,
+                json!({"messages": [{"role": "user", "content": "Hello"}]}),
+            ),
+        ] {
+            let body = Full::new(bytes::Bytes::from(payload.to_string()))
+                .map_err(|never| match never {})
+                .boxed_unsync();
+            let response = copilot
+                .handle(action, body, &gateway, "127.0.0.1:2424")
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["detail"],
+                MODEL_REQUIRED
+            );
+        }
         assert!(copilot.client.get().is_none());
     }
 }

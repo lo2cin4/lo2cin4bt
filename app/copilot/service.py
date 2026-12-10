@@ -24,6 +24,7 @@ from .secret_store import CopilotConfig, CopilotSecretStore, mask_api_key
 MAX_TOOL_ROUNDS = 5
 MAX_TOOL_RESULT_CHARS = 12_000
 MAX_HISTORY_MESSAGES = 24
+MODEL_REQUIRED = "Please detect or enter a model ID first."
 
 SYSTEM_PROMPT = (
     "You are the built-in quantitative research Copilot inside the lo2cin4bt Desktop Workbench. "
@@ -93,24 +94,23 @@ class CopilotService:
     ) -> dict[str, Any]:
         preset = get_preset(provider_id)
         resolved_base = validate_base_url(base_url or preset.default_base_url)
-        resolved_model = (model or preset.default_model).strip()
-        if not resolved_model:
-            raise CopilotProviderError("Model name must not be empty.", status_code=400)
+        if model is None:
+            current = self._store.load_config()
+            model = current.model if current.provider_id == preset.id else ""
         resolved_temp = 0.2 if temperature is None else max(0.0, min(1.5, float(temperature)))
 
-        self._store.save_config(
-            CopilotConfig(
-                provider_id=preset.id,
-                base_url=resolved_base,
-                model=resolved_model,
-                temperature=resolved_temp,
-            )
-        )
         if clear_api_key:
             self._store.delete_api_key(preset.id)
         elif api_key is not None and api_key.strip():
             self._store.set_api_key(preset.id, api_key.strip())
-
+        self._store.save_config(
+            CopilotConfig(
+                provider_id=preset.id,
+                base_url=resolved_base,
+                model=model.strip(),
+                temperature=resolved_temp,
+            )
+        )
         return self.get_public_config()
 
     async def list_models(
@@ -122,32 +122,29 @@ class CopilotService:
             raise CopilotProviderError("Unsupported provider.", status_code=400) from None
         base = validate_base_url(base_url or preset.default_base_url)
         key = (api_key or "").strip() or await asyncio.to_thread(self._store.get_api_key, preset.id)
-        requires_key = preset.requires_api_key and not key
-        if not requires_key:
-            try:
-                models = await discover_models(preset, base, key)
-            except CopilotProviderError:
-                pass
-            else:
-                return {
-                    "ok": True, "provider_id": preset.id, "source": "live",
-                    "models": models, "count": len(models),
-                }
-        models = [
-            {"id": model_id, "label": model_id}
-            for model_id in dict.fromkeys((preset.default_model, *preset.suggested_models))
-        ]
+        if preset.requires_api_key and not key:
+            return {
+                "ok": False, "requires_key": True, "provider_id": preset.id,
+                "models": [], "source": "unconfigured",
+                "message": "Enter API key to detect available models.",
+            }
+        try:
+            models = await discover_models(preset, base, key)
+        except CopilotProviderError:
+            return {
+                "ok": False, "requires_key": False, "provider_id": preset.id,
+                "models": [], "source": "unavailable",
+                "message": "Could not load the provider's model list. Enter a model ID.",
+            }
         return {
-            "ok": False, "provider_id": preset.id, "source": "preset",
-            "requires_key": requires_key, "models": models, "count": len(models),
-            "message": (
-                "Enter an API key to detect models." if requires_key else
-                "Could not load the provider's model list. Choose a preset or enter a model ID."
-            ),
+            "ok": True, "provider_id": preset.id, "source": "live",
+            "models": models, "count": len(models),
         }
 
     def test_connection(self) -> dict[str, Any]:
         cfg = self._store.load_config()
+        if not cfg.model:
+            raise CopilotProviderError(MODEL_REQUIRED, status_code=400)
         preset = get_preset(cfg.provider_id)
         api_key = self._store.get_api_key(cfg.provider_id)
         if preset.requires_api_key and not api_key:
@@ -192,6 +189,8 @@ class CopilotService:
         language: str = "zh-Hant",
     ) -> dict[str, Any]:
         cfg = self._store.load_config()
+        if not cfg.model:
+            raise CopilotProviderError(MODEL_REQUIRED, status_code=400)
         preset = get_preset(cfg.provider_id)
         api_key = self._store.get_api_key(cfg.provider_id)
         if preset.requires_api_key and not api_key:

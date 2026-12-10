@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { api, type CopilotModelsResponse } from '../api'
+import { api, type CopilotModel, type CopilotModelsResponse } from '../api'
 
-export function canDetectCopilotModels(providerId: string, hasKey: boolean, key: string, manual = false) {
-  const length = key.trim().length
-  return length > 0 ? length >= 8 : hasKey || providerId === 'ollama' || manual
+export function canDetectCopilotModels(requiresKey: boolean, hasKey: boolean, key: string) {
+  return !requiresKey || hasKey || Boolean(key.trim())
+}
+
+export function selectCopilotModel(current: string, models: CopilotModel[], manual: boolean) {
+  if (manual || models.some(({ id }) => id === current)) return current
+  return models[0]?.id ?? current
 }
 
 export function useCopilotModels({
-  enabled, providerId, baseUrl, apiKey, hasKey, editing,
+  enabled, providerId, baseUrl, apiKey, requiresKey, hasKey, editing,
 }: {
   enabled: boolean
   providerId: string
   baseUrl: string
   apiKey: string
+  requiresKey: boolean
   hasKey: boolean
   editing: { current: boolean }
 }) {
@@ -23,7 +28,7 @@ export function useCopilotModels({
   const timer = useRef<number>()
   const detect = useCallback((force = false) => {
     editing.current = false
-    if (!enabled || !canDetectCopilotModels(providerId, hasKey, apiKey, force)) return
+    if (!enabled || !canDetectCopilotModels(requiresKey, hasKey, apiKey)) return
     if (request.current && !force) return
     window.clearTimeout(timer.current)
     request.current?.abort()
@@ -43,7 +48,7 @@ export function useCopilotModels({
       setCatalog(null)
       setStatus('unavailable')
     })
-  }, [enabled, providerId, baseUrl, apiKey, hasKey, editing])
+  }, [enabled, providerId, baseUrl, apiKey, requiresKey, hasKey, editing])
 
   useEffect(() => {
     setCatalog(null)
