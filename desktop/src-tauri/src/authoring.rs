@@ -816,6 +816,7 @@ fn open_folder(
 ) -> Result<Value> {
     let normalized = target.to_ascii_lowercase();
     let workspace = match normalized.as_str() {
+        "configs" => Some("workspace"),
         "autorunner" | "backtest" | "backtests" => Some("workspace/runs"),
         "wfa" | "walk-forward" => Some("workspace/wfa"),
         "statanalyser" | "factor" => Some("workspace/statanalyser"),

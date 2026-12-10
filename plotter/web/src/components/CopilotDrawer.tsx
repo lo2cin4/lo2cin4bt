@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useAppStore } from '../store'
 import { useRouterState } from '../routing'
+import { useCopilotModels } from './useCopilotModels'
 
 const COPILOT_STYLES = `
-.copilot-dock{position:fixed;top:0;right:0;bottom:0;z-index:45;background:linear-gradient(180deg,#111319 0%,#0a0b0f 100%);border-left:1px solid rgba(214,178,103,.24);box-shadow:-10px 0 32px rgba(0,0,0,.45);display:flex;flex-direction:column;color:#f3f1eb}
+.copilot-dock{position:fixed;top:var(--chrome-height,0px);right:0;bottom:0;z-index:45;background:linear-gradient(180deg,#111319 0%,#0a0b0f 100%);border-left:1px solid rgba(214,178,103,.24);box-shadow:-10px 0 32px rgba(0,0,0,.45);display:flex;flex-direction:column;color:#f3f1eb;transition:transform .18s ease,visibility .18s}
+.copilot-dock[aria-hidden=true]{transform:translateX(100%);visibility:hidden}
+@media(prefers-reduced-motion:reduce){.copilot-dock{transition:none}}
 .copilot-resizer{position:absolute;top:0;left:-4px;bottom:0;width:8px;cursor:col-resize;z-index:50}
 .copilot-resizer:hover,.copilot-resizer.dragging{background:rgba(214,178,103,.32)}
-@media (max-width:1100px){.copilot-dock{width:min(420px,94vw)!important;box-shadow:-18px 0 48px rgba(0,0,0,.72)}}
+@media (max-width:1079px){.copilot-dock{width:min(420px,94vw)!important;box-shadow:-18px 0 48px rgba(0,0,0,.72)}}
 .copilot-header{padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:10px}
 .copilot-title-group{display:flex;flex-direction:column;gap:3px;min-width:0}
 .copilot-title-row{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;letter-spacing:-.01em}
@@ -21,9 +24,9 @@ const COPILOT_STYLES = `
 .copilot-field label{font-size:11.5px;font-weight:600;color:#c8c4b8;display:flex;justify-content:space-between;align-items:center}
 .copilot-field input,.copilot-field select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#f5f3ee;font-size:13px;outline:none}
 .copilot-field input:focus,.copilot-field select:focus{border-color:rgba(214,178,103,.6)}
-.copilot-chips{display:flex;flex-wrap:wrap;gap:6px}
-.copilot-chip{font-size:11px;padding:4px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);color:#c8cbd5;cursor:pointer}
-.copilot-chip:hover{border-color:rgba(214,178,103,.45);color:#f3dba2}
+.copilot-model-heading{display:flex;align-items:center;gap:8px}
+.copilot-model-heading label{margin-right:auto}
+.copilot-model-hint{color:#a5aab8;font-size:11px}
 .copilot-security-note{font-size:11px;line-height:1.5;color:#9ba0ae;padding:9px 11px;border-radius:8px;background:rgba(214,178,103,.06);border:1px solid rgba(214,178,103,.16)}
 .copilot-settings-actions{display:flex;gap:8px;flex-wrap:wrap}
 .copilot-btn-primary{background:linear-gradient(135deg,#d6b267,#ebd194);color:#0d0e12;border:none;border-radius:8px;padding:8px 14px;font-size:12.5px;font-weight:700;cursor:pointer}
@@ -123,6 +126,7 @@ export function CopilotDrawer({
   const [providerId, setProviderId] = useState('openai')
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState('')
+  const [manualModel, setManualModel] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [settingsFeedback, setSettingsFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -133,9 +137,16 @@ export function CopilotDrawer({
   const [sending, setSending] = useState(false)
   const [chatError, setChatError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const dockRef = useRef<HTMLElement | null>(null)
+  const editingModelConnection = useRef(false)
+  const activePreset = config?.presets.find((p) => p.id === providerId)
+  const providerHasKey = Boolean(config?.key_status_by_provider?.[providerId])
+  const { catalog, status: modelStatus, detect } = useCopilotModels({
+    enabled: open && showSettings && Boolean(activePreset),
+    providerId, baseUrl, apiKey: apiKeyInput, hasKey: providerHasKey, editing: editingModelConnection,
+  })
 
   useEffect(() => {
-    if (!open) return
     let active = true
     fetchJson<CopilotConfigResponse>('/api/app/copilot/config')
       .then((data) => {
@@ -154,24 +165,26 @@ export function CopilotDrawer({
     return () => {
       active = false
     }
+  }, [])
+
+  useEffect(() => {
+    if (dockRef.current) dockRef.current.inert = !open
   }, [open])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, sending])
 
-  if (!open) return null
-
-  const activePreset = config?.presets.find((p) => p.id === providerId)
-
   const handleSelectProvider = (nextId: string) => {
+    editingModelConnection.current = false
     setProviderId(nextId)
     setApiKeyInput('')
     setSettingsFeedback(null)
+    setManualModel(false)
     const preset = config?.presets.find((p) => p.id === nextId)
     if (preset) {
-      setBaseUrl(preset.default_base_url)
-      setModel(preset.default_model)
+      setBaseUrl(config?.provider_id === nextId ? config.base_url : preset.default_base_url)
+      setModel(config?.provider_id === nextId ? config.model : preset.default_model)
     }
   }
 
@@ -190,7 +203,11 @@ export function CopilotDrawer({
         }),
       })
       setConfig(updated)
+      editingModelConnection.current = false
       setApiKeyInput('')
+      if (!clearKey && !apiKeyInput.trim() && providerHasKey === Boolean(updated.key_status_by_provider[providerId])) {
+        detect(true)
+      }
       setSettingsFeedback({
         ok: true,
         text: clearKey
@@ -222,6 +239,7 @@ export function CopilotDrawer({
       setSettingsFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
     } finally {
       setTesting(false)
+      detect(true)
     }
   }
 
@@ -268,7 +286,8 @@ export function CopilotDrawer({
         'Open the Compositions page',
       ]
 
-  const providerHasKey = Boolean(config?.key_status_by_provider?.[providerId])
+  const modelOptions = catalog?.models ?? (activePreset?.suggested_models ?? []).map((id) => ({ id, label: id }))
+  const currentModelListed = modelOptions.some((item) => item.id === model)
 
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -291,8 +310,11 @@ export function CopilotDrawer({
   return (
     <aside
       className="copilot-dock"
+      id="copilot-panel"
+      ref={dockRef}
       style={{ width }}
       aria-label="AI Copilot"
+      aria-hidden={!open}
     >
       <style>{COPILOT_STYLES}</style>
       <div
@@ -314,7 +336,10 @@ export function CopilotDrawer({
             <button
               type="button"
               className={`copilot-icon-btn ${showSettings ? 'active' : ''}`}
-              onClick={() => setShowSettings((v) => !v)}
+              onClick={() => {
+                editingModelConnection.current = false
+                setShowSettings((v) => !v)
+              }}
             >
               {showSettings ? (zh ? '返回對話' : 'Chat') : (zh ? 'API 設定' : 'API Key')}
             </button>
@@ -333,6 +358,7 @@ export function CopilotDrawer({
               <select
                 id="copilot-provider"
                 value={providerId}
+                disabled={saving || testing}
                 onChange={(e) => handleSelectProvider(e.target.value)}
               >
                 {(config?.presets || []).map((preset) => (
@@ -345,29 +371,48 @@ export function CopilotDrawer({
             </div>
 
             <div className="copilot-field">
-              <label htmlFor="copilot-model">
-                <span>{zh ? '模型名稱 (Model)' : 'Model'}</span>
-              </label>
-              <input
-                id="copilot-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder={activePreset?.default_model || 'gpt-4.1-mini'}
-              />
-              {activePreset && activePreset.suggested_models.length > 0 && (
-                <div className="copilot-chips">
-                  {activePreset.suggested_models.map((item) => (
-                    <button
-                      key={item}
-                      type="button"
-                      className="copilot-chip"
-                      onClick={() => setModel(item)}
-                    >
-                      {item}
-                    </button>
-                  ))}
-                </div>
+              <div className="copilot-model-heading">
+                <label htmlFor="copilot-model">{zh ? '模型' : 'Model'}</label>
+                {catalog?.source === 'live' && (
+                  <span className="copilot-badge">{zh ? `偵測到 ${catalog.count} 個` : `${catalog.count} detected`}</span>
+                )}
+                <button
+                  type="button"
+                  className="copilot-icon-btn"
+                  title={zh ? '重新偵測模型' : 'Refresh models'}
+                  aria-label={zh ? '重新偵測模型' : 'Refresh models'}
+                  disabled={!activePreset || modelStatus === 'loading'}
+                  onClick={() => detect(true)}
+                >↻</button>
+              </div>
+              {manualModel ? (
+                <input
+                  id="copilot-model"
+                  aria-label={zh ? '自訂模型 ID' : 'Custom model ID'}
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder={activePreset?.default_model}
+                />
+              ) : (
+                <select id="copilot-model" value={model} onChange={(e) => setModel(e.target.value)}>
+                  {!currentModelListed && <option value={model}>{model || (zh ? '選擇模型' : 'Choose a model')}</option>}
+                  {modelOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                </select>
               )}
+              <div className="copilot-model-heading">
+                <span className="copilot-model-hint" role="status">
+                  {modelStatus === 'loading'
+                    ? (zh ? '正在偵測模型…' : 'Detecting models…')
+                    : catalog?.requires_key || (activePreset?.requires_api_key && !providerHasKey && apiKeyInput.trim().length < 8)
+                      ? (zh ? '輸入 API Key 即可偵測模型。' : 'Enter an API key to detect models.')
+                      : modelStatus === 'unavailable' || catalog?.source === 'preset'
+                        ? (zh ? '無法取得模型清單，可選擇預設模型或輸入模型 ID。' : 'Model list unavailable. Choose a preset or enter a model ID.')
+                        : null}
+                </span>
+                <button type="button" className="copilot-icon-btn" onClick={() => setManualModel((value) => !value)}>
+                  {manualModel ? (zh ? '顯示清單' : 'Show list') : (zh ? '自訂模型 ID' : 'Custom model ID')}
+                </button>
+              </div>
             </div>
 
             <div className="copilot-field">
@@ -377,7 +422,12 @@ export function CopilotDrawer({
               <input
                 id="copilot-base-url"
                 value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
+                disabled={saving || testing}
+                onChange={(e) => {
+                  editingModelConnection.current = true
+                  setBaseUrl(e.target.value)
+                }}
+                onBlur={() => detect()}
                 placeholder={activePreset?.default_base_url || 'https://api.openai.com/v1'}
               />
             </div>
@@ -397,8 +447,13 @@ export function CopilotDrawer({
                 id="copilot-api-key"
                 type="password"
                 autoComplete="off"
+                disabled={saving || testing}
                 value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
+                onChange={(e) => {
+                  editingModelConnection.current = true
+                  setApiKeyInput(e.target.value)
+                }}
+                onBlur={() => detect()}
                 placeholder={
                   providerHasKey
                     ? (zh ? '留空維持現有 Key，或貼上新 Key 覆蓋' : 'Leave blank to keep existing key')
@@ -417,7 +472,7 @@ export function CopilotDrawer({
               <button
                 type="button"
                 className="copilot-btn-primary"
-                disabled={saving}
+                disabled={saving || testing}
                 onClick={() => handleSaveSettings(false)}
               >
                 {saving ? (zh ? '儲存中…' : 'Saving…') : (zh ? '儲存設定' : 'Save Settings')}
@@ -425,7 +480,7 @@ export function CopilotDrawer({
               <button
                 type="button"
                 className="copilot-btn-secondary"
-                disabled={testing}
+                disabled={saving || testing}
                 onClick={handleTestConnection}
               >
                 {testing ? (zh ? '測試中…' : 'Testing…') : (zh ? '測試連線' : 'Test Connection')}
@@ -434,7 +489,7 @@ export function CopilotDrawer({
                 <button
                   type="button"
                   className="copilot-btn-secondary"
-                  disabled={saving}
+                  disabled={saving || testing}
                   onClick={() => handleSaveSettings(true)}
                 >
                   {zh ? '清除 Key' : 'Clear Key'}

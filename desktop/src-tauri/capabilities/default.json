@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for lo2cin4bt desktop windows",
-  "windows": ["splash", "main"],
+  "description": "Window controls for the local workbench",
+  "windows": ["main", "splash"],
+  "remote": { "urls": ["http://127.0.0.1:*", "http://localhost:*"] },
   "permissions": [
-    "core:default",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "allow-workbench-window-controls"
   ]
 }

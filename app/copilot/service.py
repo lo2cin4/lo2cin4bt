@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -14,6 +15,7 @@ from .providers import (
     NormalizedCompletion,
     complete_anthropic,
     complete_openai_compatible,
+    discover_models,
     get_preset,
     validate_base_url,
 )
@@ -110,6 +112,39 @@ class CopilotService:
             self._store.set_api_key(preset.id, api_key.strip())
 
         return self.get_public_config()
+
+    async def list_models(
+        self, *, provider_id: str, base_url: str | None, api_key: str | None
+    ) -> dict[str, Any]:
+        try:
+            preset = get_preset(provider_id)
+        except CopilotProviderError:
+            raise CopilotProviderError("Unsupported provider.", status_code=400) from None
+        base = validate_base_url(base_url or preset.default_base_url)
+        key = (api_key or "").strip() or await asyncio.to_thread(self._store.get_api_key, preset.id)
+        requires_key = preset.requires_api_key and not key
+        if not requires_key:
+            try:
+                models = await discover_models(preset, base, key)
+            except CopilotProviderError:
+                pass
+            else:
+                return {
+                    "ok": True, "provider_id": preset.id, "source": "live",
+                    "models": models, "count": len(models),
+                }
+        models = [
+            {"id": model_id, "label": model_id}
+            for model_id in dict.fromkeys((preset.default_model, *preset.suggested_models))
+        ]
+        return {
+            "ok": False, "provider_id": preset.id, "source": "preset",
+            "requires_key": requires_key, "models": models, "count": len(models),
+            "message": (
+                "Enter an API key to detect models." if requires_key else
+                "Could not load the provider's model list. Choose a preset or enter a model ID."
+            ),
+        }
 
     def test_connection(self) -> dict[str, Any]:
         cfg = self._store.load_config()

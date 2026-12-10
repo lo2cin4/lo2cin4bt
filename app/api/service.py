@@ -515,6 +515,7 @@ class AppAPIService:
 
     def local_folder_target_path(self, target: str) -> Path:
         workspace_targets = {
+            "configs": "",
             "autorunner": "runs",
             "backtest": "runs",
             "backtests": "runs",

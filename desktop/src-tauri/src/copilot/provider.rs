@@ -1,7 +1,8 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use hyper::StatusCode;
 use reqwest::{header, Client, Url};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::{contract, Config, Error, Preset};
@@ -38,7 +39,10 @@ pub(super) fn validate_base_url(base: &str) -> Result<&str, Error> {
                 && url.fragment().is_none()
                 && !base
                     .split_once("://")
-                    .is_some_and(|(_, host)| host.starts_with('/'))
+                    .is_some_and(|(_, rest)| {
+                        let authority = rest.split('/').next().unwrap_or_default();
+                        authority.is_empty() || authority.contains('@')
+                    })
             {
                 return Ok(base);
             }
@@ -54,6 +58,130 @@ fn header_key(value: &str) -> Result<header::HeaderValue, Error> {
         .map_err(|_| Error::bad("API key contains invalid HTTP header characters."))?;
     header.set_sensitive(true);
     Ok(header)
+}
+
+#[derive(Serialize)]
+pub(super) struct Model {
+    pub(super) id: String,
+    pub(super) label: String,
+}
+
+pub(super) fn parse_models(
+    preset: &Preset,
+    payload: &Value,
+    tags: bool,
+    key: Option<&str>,
+) -> Result<Vec<Model>, Error> {
+    let (field, id_field) = if tags {
+        ("models", "name")
+    } else {
+        ("data", "id")
+    };
+    let rows = payload[field].as_array().ok_or_else(model_error)?;
+    let mut catalog = BTreeMap::new();
+    for row in rows {
+        let clean = |value: &Value| {
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| {
+                    !text.is_empty()
+                        && text.chars().count() <= 256
+                        && !text.chars().any(char::is_control)
+                        && !key.is_some_and(|key| text.contains(key))
+                })
+                .map(str::to_owned)
+        };
+        if let Some(id) = clean(&row[id_field]) {
+            let label = preset
+                .anthropic()
+                .then(|| clean(&row["display_name"]))
+                .flatten();
+            catalog
+                .entry(id.clone())
+                .or_insert_with(|| label.unwrap_or(id));
+        }
+    }
+    let recommended = std::iter::once(&preset.default_model)
+        .chain(preset.suggested_models.iter())
+        .filter_map(|id| catalog.remove(id).map(|label| (id.clone(), label)))
+        .collect::<Vec<_>>();
+    Ok(recommended
+        .into_iter()
+        .chain(catalog)
+        .take(200)
+        .map(|(id, label)| Model { id, label })
+        .collect())
+}
+
+fn model_error() -> Error {
+    Error::upstream("Could not load the provider's model list.")
+}
+
+pub(super) async fn models(
+    client: &Client,
+    preset: &Preset,
+    base: &str,
+    key: Option<&str>,
+) -> Result<Vec<Model>, Error> {
+    let mut headers = header::HeaderMap::new();
+    headers.insert(
+        header::ACCEPT,
+        header::HeaderValue::from_static("application/json"),
+    );
+    if preset.anthropic() {
+        if let Some(key) = key {
+            headers.insert("x-api-key", header_key(key)?);
+        }
+        headers.insert(
+            "anthropic-version",
+            header::HeaderValue::from_static("2023-06-01"),
+        );
+    } else if let Some(key) = key {
+        headers.insert(header::AUTHORIZATION, header_key(&format!("Bearer {key}"))?);
+    }
+    let fetch = |url: String, tags, seconds| {
+        let headers = headers.clone();
+        async move {
+            let mut response = client
+                .get(url)
+                .headers(headers)
+                .timeout(Duration::from_secs(seconds))
+                .send()
+                .await
+                .map_err(|_| model_error())?;
+            if !response.status().is_success() {
+                return Err(model_error());
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| model_error())? {
+                if body.len() + chunk.len() > 2 * 1024 * 1024 {
+                    return Err(model_error());
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let payload = serde_json::from_slice(&body).map_err(|_| model_error())?;
+            parse_models(preset, &payload, tags, key)
+        }
+    };
+    let base = if preset.anthropic() {
+        base.strip_suffix("/messages").unwrap_or(base)
+    } else {
+        base
+    };
+    let models_url = if preset.anthropic() && base == preset.default_base_url {
+        format!("{base}/v1/models")
+    } else {
+        format!("{base}/models")
+    };
+    if preset.id == "ollama" {
+        let origin = base.strip_suffix("/v1").unwrap_or(base);
+        if let Ok(models) = fetch(format!("{origin}/api/tags"), true, 5).await {
+            return Ok(models);
+        }
+        return fetch(models_url, false, 5).await;
+    }
+    fetch(models_url, false, 10).await
 }
 
 pub(super) fn request(

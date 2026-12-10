@@ -1,14 +1,14 @@
 mod artifact_coordination;
 mod authoring;
-mod strategy_compiler;
-mod scheduler;
 mod benchmark_catalog;
 mod catalog;
 mod copilot;
 mod gateway;
 mod http_server;
 mod read_side;
+mod scheduler;
 mod screenshots;
+mod strategy_compiler;
 mod worker;
 
 use std::fs;
@@ -47,6 +47,55 @@ struct SavedWindowState {
 #[tauri::command]
 fn splash_painted(state: tauri::State<'_, SplashSync>) {
     let _ = state.painted.set(Instant::now());
+}
+
+fn workbench_window(window: &WebviewWindow) -> Result<&WebviewWindow, String> {
+    if window.label() == "main" {
+        Ok(window)
+    } else {
+        Err("Window controls are available in the workbench.".into())
+    }
+}
+
+#[tauri::command]
+async fn window_minimize(window: WebviewWindow) -> Result<(), String> {
+    workbench_window(&window)?
+        .minimize()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn window_toggle_maximize(window: WebviewWindow) -> Result<bool, String> {
+    let window = workbench_window(&window)?;
+    let maximized = window.is_maximized().map_err(|error| error.to_string())?;
+    if maximized {
+        window.unmaximize()
+    } else {
+        window.maximize()
+    }
+    .map_err(|error| error.to_string())?;
+    Ok(!maximized)
+}
+
+#[tauri::command]
+async fn window_close(window: WebviewWindow) -> Result<(), String> {
+    let window = workbench_window(&window)?;
+    save_window_state(window.app_handle(), window);
+    window.close().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn window_is_maximized(window: WebviewWindow) -> Result<bool, String> {
+    workbench_window(&window)?
+        .is_maximized()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn window_start_dragging(window: WebviewWindow) -> Result<(), String> {
+    workbench_window(&window)?
+        .start_dragging()
+        .map_err(|error| error.to_string())
 }
 
 fn window_state_path(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -330,7 +379,14 @@ fn run_gui(url: Url) -> tauri::Result<()> {
         .manage(SplashSync {
             painted: OnceLock::new(),
         })
-        .invoke_handler(tauri::generate_handler![splash_painted])
+        .invoke_handler(tauri::generate_handler![
+            splash_painted,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_is_maximized,
+            window_start_dragging
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let url = url.clone();

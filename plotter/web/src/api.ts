@@ -369,9 +369,10 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
   return requestJson<T>(path, 'POST', payload)
 }
 
-async function requestJson<T>(path: string, method: string, payload?: unknown, headers?: Record<string, string>): Promise<T> {
+async function requestJson<T>(path: string, method: string, payload?: unknown, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method,
+    signal,
     headers: { 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   })
@@ -392,7 +393,20 @@ const batchPath = (id: string, suffix = '') => `/batches/${enc(id)}${suffix}`
 const CFG = '/run-center/strategy-config'
 const TPL = '/parameter-review/templates'
 
+export type CopilotModel = { id: string; label: string }
+export type CopilotModelsResponse = {
+  ok: boolean
+  provider_id: string
+  source: 'live' | 'preset'
+  models: CopilotModel[]
+  count: number
+  requires_key?: boolean
+  message?: string
+}
+
 export const api = {
+  copilotModels: (payload: { provider_id: string; base_url?: string; api_key?: string }, signal?: AbortSignal) =>
+    requestJson<CopilotModelsResponse>('/copilot/models', 'POST', payload, undefined, signal),
   perpetualPriceChart: (runId: string, candidateId: string, signal?: AbortSignal) =>
     getJson<PerpetualPriceChart>(btPath(runId, candidateId, '/perpetual-price-chart'), signal),
   cashPriceChart: (runId: string, candidateId: string, signal?: AbortSignal, symbol?: string) =>

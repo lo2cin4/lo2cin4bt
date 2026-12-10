@@ -8,12 +8,15 @@ Instead of adding a separate SDK per model vendor, lo2cin4bt supports:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import json
 from typing import Any, Literal
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import aiohttp
 
 ProtocolKind = Literal["openai_compatible", "anthropic"]
 DEFAULT_TIMEOUT_SECONDS = 75.0
@@ -158,13 +161,90 @@ def get_preset(provider_id: str) -> ProviderPreset:
 
 def validate_base_url(base_url: str) -> str:
     cleaned = base_url.strip().rstrip("/")
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise CopilotProviderError(
-            "Base URL must be a valid http:// or https:// endpoint.",
-            status_code=400,
-        )
-    return cleaned
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        port = parsed.port
+        if (
+            cleaned.startswith(("http://", "https://"))
+            and parsed.hostname
+            and "%" not in parsed.hostname
+            and (port is None or 0 <= port <= 65535)
+            and parsed.username is None
+            and not any(
+                ch.isspace() or ord(ch) < 32 or 127 <= ord(ch) <= 159 or ch in "\\?#"
+                for ch in cleaned
+            )
+        ):
+            return cleaned
+    except ValueError:
+        pass
+    raise CopilotProviderError(
+        "Base URL must be a valid http:// or https:// endpoint.",
+        status_code=400,
+    )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_PROVIDER_HTTP = urllib.request.build_opener(_NoRedirect)
+
+
+async def discover_models(
+    preset: ProviderPreset, base: str, api_key: str | None
+) -> list[dict[str, str]]:
+    headers = {"Accept": "application/json", "User-Agent": "lo2cin4bt/2.4.0 (byok-copilot)"}
+    if preset.protocol == "anthropic":
+        headers.update({"x-api-key": api_key or "", "anthropic-version": "2023-06-01"})
+        base = base.removesuffix("/messages")
+        if base == preset.default_base_url:
+            base += "/v1"
+    elif api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    endpoints = [(f"{base}/models", "data", "id", 10)]
+    if preset.id == "ollama":
+        endpoints = [
+            (f"{base.removesuffix('/v1')}/api/tags", "models", "name", 5),
+            (f"{base}/models", "data", "id", 5),
+        ]
+
+    def clean(value: Any) -> str:
+        value = value.strip() if isinstance(value, str) else ""
+        if len(value) > 256 or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in value):
+            return ""
+        return "" if api_key and api_key in value else value
+
+    limit = 2 * 1024 * 1024
+    async with aiohttp.ClientSession(headers=headers) as client:
+        for url, field, id_field, timeout in endpoints:
+            try:
+                async with asyncio.timeout(timeout), client.get(url, allow_redirects=False) as response:
+                    if not 200 <= response.status < 300:
+                        continue
+                    raw = bytearray()
+                    async for chunk in response.content.iter_chunked(65536):
+                        raw.extend(chunk)
+                        if len(raw) > limit:
+                            break
+                payload = json.loads(raw) if len(raw) <= limit else None
+                rows = payload.get(field) if isinstance(payload, dict) else None
+                if not isinstance(rows, list):
+                    continue
+            except (aiohttp.ClientError, OSError, ValueError):
+                continue
+            catalog = {}
+            for row in rows:
+                if not isinstance(row, dict) or not (model_id := clean(row.get(id_field))):
+                    continue
+                label = clean(row.get("display_name")) if preset.protocol == "anthropic" else ""
+                catalog.setdefault(model_id, label or model_id)
+            recommended = dict.fromkeys((preset.default_model, *preset.suggested_models))
+            ranked = [model_id for model_id in recommended if model_id in catalog]
+            ranked.extend(sorted(catalog.keys() - recommended.keys()))
+            return [{"id": model_id, "label": catalog[model_id]} for model_id in ranked[:200]]
+    raise CopilotProviderError("Could not load the provider's model list.")
 
 
 def _http_post_json(
@@ -187,7 +267,7 @@ def _http_post_json(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _PROVIDER_HTTP.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:320]

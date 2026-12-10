@@ -1,14 +1,18 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { useIsFetching } from '@tanstack/react-query'
-import type { PropsWithChildren } from 'react'
+import type { CSSProperties, PropsWithChildren } from 'react'
 
 import { Link, useRouterState } from '../routing'
 
 import { useCopy } from '../i18n'
+import { memberEmbed } from '../memberEmbed'
 import { useAppStore } from '../store'
 
 const CopilotDrawer = lazy(() =>
   import('./CopilotDrawer').then((module) => ({ default: module.CopilotDrawer })),
+)
+const WorkbenchChrome = lazy(() =>
+  import('./WorkbenchChrome').then((module) => ({ default: module.WorkbenchChrome })),
 )
 
 const NAV_ITEMS = [
@@ -21,6 +25,7 @@ const NAV_ITEMS = [
 
 // These query families are driven by scheduled polling, even when first mounted.
 const pollingQuery = /^(live-status|composition-batch|selected-replay-batch)$/
+const LEFT_SIDEBAR_KEY = 'lo2cin4bt.sidebar.open'
 
 function AppLoadingProgress() {
   const fetching = useIsFetching({ predicate: query => !pollingQuery.test(String(query.queryKey[0])) })
@@ -32,6 +37,14 @@ export function AppShell({ children }: PropsWithChildren) {
   const language = useAppStore((state) => state.language)
   const setLanguage = useAppStore((state) => state.setLanguage)
   const [copilotOpen, setCopilotOpen] = useState(false)
+  const [copilotMounted, setCopilotMounted] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try {
+      return localStorage.getItem(LEFT_SIDEBAR_KEY) !== 'false'
+    } catch {
+      return true
+    }
+  })
   const [copilotWidth, setCopilotWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem('lo2cin4bt.copilot.width'))
@@ -53,13 +66,47 @@ export function AppShell({ children }: PropsWithChildren) {
     }
   }
 
-  const toggleCopilot = () => {
-    setCopilotOpen((prev) => {
-      const next = !prev
-      window.setTimeout(() => window.dispatchEvent(new Event('resize')), 200)
-      return next
-    })
-  }
+  const toggleSidebar = useCallback(() => setSidebarOpen((open) => !open), [])
+  const toggleCopilot = useCallback(() => {
+    setCopilotMounted(true)
+    setCopilotOpen((open) => !open)
+  }, [])
+
+  useEffect(() => {
+    if (memberEmbed) return
+    try {
+      localStorage.setItem(LEFT_SIDEBAR_KEY, String(sidebarOpen))
+    } catch {
+      // Storage may be disabled.
+    }
+  }, [sidebarOpen])
+
+  useEffect(() => {
+    if (memberEmbed) return
+    const shortcut = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat ||
+          event.defaultPrevented || event.isComposing ||
+          (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]'))) return
+      const key = event.key.toLowerCase()
+      if (key !== 'b' && key !== 'l') return
+      event.preventDefault()
+      if (key === 'b') toggleSidebar()
+      else toggleCopilot()
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [toggleSidebar, toggleCopilot])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => window.dispatchEvent(new Event('resize')), 200)
+    return () => window.clearTimeout(timer)
+  }, [sidebarOpen, copilotOpen, copilotResizing])
+
+  const showSidebar = memberEmbed || sidebarOpen
+  const currentView = NAV_ITEMS.find((item) => pathname === item.to || pathname.startsWith(`${item.to}/`))
+  const viewTitle = pathname === '/metrics/backtests' ? 'workflow.backtests'
+    : pathname === '/metrics/parameter-matrix' ? 'workflow.parameterMatrix'
+      : currentView?.labelKey ?? 'nav.commandCenter'
   const promotion = (
     <section className="sidebar-cta" aria-label={t('sidebarCta.label')}>
       <p className="sidebar-cta-kicker">{t('sidebarCta.question')}</p>
@@ -83,18 +130,23 @@ export function AppShell({ children }: PropsWithChildren) {
   )
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-chrome={!memberEmbed} data-left-open={showSidebar} data-resizing={copilotResizing}
+      style={{ '--copilot-width': copilotOpen ? `${copilotWidth}px` : '0px' } as CSSProperties}>
+      {!memberEmbed && (
+        <Suspense fallback={null}>
+          <WorkbenchChrome viewTitle={t(viewTitle)}
+            leftOpen={showSidebar} rightOpen={copilotOpen} toggleLeft={toggleSidebar} toggleRight={toggleCopilot} />
+        </Suspense>
+      )}
       <AppLoadingProgress />
-      <aside className="app-sidebar">
-        <div className="brand-wrap">
-          <div className="brand-title">lo2cin4bt</div>
-        </div>
+      <aside className="app-sidebar" id="workbench-sidebar" aria-hidden={!showSidebar}>
         <nav className="nav-stack">
           {NAV_ITEMS.map((item) => (
             <Link
               key={item.to}
               to={item.to}
               aria-label={t(item.labelKey)}
+              tabIndex={showSidebar ? undefined : -1}
               className={`nav-link ${pathname === item.to || pathname.startsWith(`${item.to}/`) ? 'active' : ''}`}
             >
               {'compactLabelKey' in item ? <>
@@ -103,25 +155,10 @@ export function AppShell({ children }: PropsWithChildren) {
               </> : t(item.labelKey)}
             </Link>
           ))}
-          <button
-            type="button"
-            className={`nav-link ${copilotOpen ? 'active' : ''}`}
-            onClick={toggleCopilot}
-            style={{
-              marginTop: 6,
-              border: '1px solid rgba(214, 178, 103, 0.34)',
-              background: copilotOpen ? 'rgba(214, 178, 103, 0.18)' : 'rgba(214, 178, 103, 0.08)',
-              color: '#f3dba2',
-              textAlign: 'left',
-              cursor: 'pointer',
-            }}
-          >
-            ✦ AI Copilot
-          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-promotion">{promotion}</div>
-          <div className="language-toggle" aria-label="Language">
+          {memberEmbed && <div className="language-toggle" aria-label="Language">
             <button
               className={`language-toggle-button ${language === 'en' ? 'active' : ''}`}
               onClick={() => setLanguage('en')}
@@ -136,34 +173,21 @@ export function AppShell({ children }: PropsWithChildren) {
             >
               {t('language.zhHant')}
             </button>
-          </div>
+          </div>}
         </div>
       </aside>
-      <main
-        className="app-main"
-        style={
-          copilotOpen
-            ? {
-                marginRight: copilotWidth,
-                transition: copilotResizing ? 'none' : 'margin-right 0.18s ease',
-              }
-            : { transition: 'margin-right 0.18s ease' }
-        }
-      >
+      <main className="app-main">
         {children}
       </main>
       <footer className="mobile-promotion">{promotion}</footer>
-      {copilotOpen && (
+      {copilotMounted && (
         <Suspense fallback={null}>
           <CopilotDrawer
             open={copilotOpen}
             width={copilotWidth}
             onWidthChange={handleCopilotWidthChange}
             onResizingChange={setCopilotResizing}
-            onClose={() => {
-              setCopilotOpen(false)
-              window.setTimeout(() => window.dispatchEvent(new Event('resize')), 200)
-            }}
+            onClose={() => setCopilotOpen(false)}
           />
         </Suspense>
       )}

@@ -1890,6 +1890,108 @@ def test_committed_cash_series_matches_live_worker(gateway: Gateway, include_ben
     _assert_live_read_parity(gateway, f"/api/app/metrics/{run}/series?{query}", native=True)
 
 
+def test_copilot_models_run_natively_without_python(
+    gateway_without_python: Gateway, tmp_path: Path
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.copilot import build_copilot_router
+    from app.copilot.secret_store import CopilotSecretStore
+    from app.copilot.service import CopilotService
+
+    gateway = gateway_without_python
+    path = "/api/app/copilot/models"
+    key = "catalog-test-secret"
+    app = FastAPI()
+    store = CopilotSecretStore(tmp_path / "copilot")
+    copilot = CopilotService(repo_root=REPO_ROOT, secret_store=store)
+    app.include_router(build_copilot_router(repo_root=REPO_ROOT, copilot_service=copilot))
+    requests: list[tuple[str, str | None, str | None, str | None]] = []
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append((
+                self.path, self.headers.get("Authorization"),
+                self.headers.get("x-api-key"), self.headers.get("anthropic-version"),
+            ))
+            responses = {
+                "/v1/models": (200, {"data": [{"id": "example"}, {"id": key}]}),
+                "/anthropic/models": (200, {"data": [{"id": "claude", "display_name": "Claude"}]}),
+                "/api/tags": (200, {"models": [{"name": "local"}]}),
+                "/fallback/v1/models": (200, {"data": [{"id": "fallback"}]}),
+                "/redirect/models": (302, {"message": key}),
+            }
+            status, value = responses.get(self.path, (404, {"message": key}))
+            body = json.dumps(value).encode()
+            self.send_response(status)
+            if status == 302:
+                self.send_header("Location", "/v1/models")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def check(payload: dict[str, str], status: int = 200) -> dict:
+        native_status, _, raw = _request(gateway.port, path, method="POST", payload=payload)
+        assert native_status == status, raw
+        assert key.encode() not in raw
+        python = TestClient(app).post(path, json=payload)
+        assert python.status_code == status
+        assert key not in python.text
+        result = json.loads(raw)
+        if status == 200:
+            assert result == python.json()
+        return result
+
+    assert check({"provider_id": "openai"})["requires_key"] is True
+    check({"provider_id": "custom", "base_url": "file:///test", "api_key": key}, 400)
+    check({"provider_id": key, "api_key": key}, 400)
+    check({"provider_id": "openai", "api_key": key * 40}, 422)
+    try:
+        store.set_api_key("openai", key)
+    except OSError as exc:
+        if sys.platform != "win32" or str(exc) != "Windows DPAPI CryptProtectData failed":
+            raise
+        store.config_dir.mkdir(parents=True, exist_ok=True)
+        (store.config_dir / "copilot-secrets.json").write_text(json.dumps({"openai": {
+            "scheme": "file_0600_b64_v1",
+            "ciphertext": base64.b64encode(key.encode()).decode(),
+        }}), encoding="utf-8")
+
+    with http.server.ThreadingHTTPServer((HOST, 0), Provider) as provider:
+        service = Thread(target=provider.serve_forever, daemon=True)
+        service.start()
+        origin = f"http://{HOST}:{provider.server_port}"
+        try:
+            assert check({"provider_id": "openai", "base_url": f"{origin}/v1"})[
+                "models"
+            ] == [{"id": "example", "label": "example"}]
+            assert check({"provider_id": "anthropic", "base_url": f"{origin}/anthropic", "api_key": key})[
+                "models"
+            ] == [{"id": "claude", "label": "Claude"}]
+            assert check({"provider_id": "ollama", "base_url": f"{origin}/v1"})[
+                "models"
+            ] == [{"id": "local", "label": "local"}]
+            assert check({"provider_id": "ollama", "base_url": f"{origin}/fallback/v1"})[
+                "models"
+            ] == [{"id": "fallback", "label": "fallback"}]
+            assert check({"provider_id": "custom", "base_url": f"{origin}/redirect", "api_key": key})[
+                "source"
+            ] == "preset"
+        finally:
+            provider.shutdown()
+            service.join(timeout=5)
+    assert requests.count(("/v1/models", f"Bearer {key}", None, None)) == 2
+    assert requests.count(("/anthropic/models", None, key, "2023-06-01")) == 2
+    assert requests.count(("/api/tags", None, None, None)) == 2
+    assert requests.count(("/fallback/api/tags", None, None, None)) == 2
+    assert requests.count(("/fallback/v1/models", None, None, None)) == 2
+    assert requests.count(("/redirect/models", f"Bearer {key}", None, None)) == 2
+    assert len(requests) == 12
+    assert json.loads(_request(gateway.port, HEALTH)[2])["python_worker_ready"] is False
+    assert not _python_children(gateway.pid)
+
+
 def test_copilot_chat_validates_natively(gateway_without_python: Gateway, gateway: Gateway) -> None:
     from app.mcp.server import TOOLS_SCHEMA, _validate_strategy_config_locally
 

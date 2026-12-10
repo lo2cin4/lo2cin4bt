@@ -6,7 +6,7 @@ const DEFAULT_BUDGET = Object.freeze({
   maxMainJavaScriptBytes: 270_000,
   maxChartJavaScriptBytes: 2_000_000,
   maxTotalJavaScriptBytes: 3_000_000,
-  maxTotalCssBytes: 106_000,
+  maxTotalCssBytes: 108_500, // Includes the 38px workbench titlebar and dock transitions.
 })
 
 const APPROVED_CHART_DEPENDENCIES = new Set([

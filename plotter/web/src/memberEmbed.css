@@ -50,7 +50,7 @@ html[data-embed-framed], html[data-embed-framed] body {
 }
 [data-embed="member"] .app-sidebar .nav-stack { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
 [data-embed="member"] .app-sidebar .nav-link { flex: 0 1 auto; padding: 6px 12px; }
-[data-embed="member"] :is(.app-sidebar .brand-wrap, .sidebar-promotion, .mobile-promotion, .matrix-candidate-source) { display: none; }
+[data-embed="member"] :is(.sidebar-promotion, .mobile-promotion, .matrix-candidate-source) { display: none; }
 [data-embed="member"] :is(.metrics-cosmos,.metrics-compact-backtests,.matrix-results-page) { --solid: var(--member-panel); }
 [data-embed="member"] :is(.section-card,.metrics-header-top,.research-side-panel,.trade-analysis-panel,.kpi-panel) {
   border-color: var(--member-border);

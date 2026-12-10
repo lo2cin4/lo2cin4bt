@@ -160,6 +160,52 @@ input {
 
 
 
+select option, select optgroup { color: #111111; background-color: #ffffff; }
+select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; }
+
+.app-shell[data-chrome=true] { --chrome-height: 38px; padding-top: var(--chrome-height); }
+.workbench-chrome { position: fixed; inset: 0 0 auto; z-index: 100; height: var(--chrome-height);
+  display: flex; align-items: stretch; padding-left: 5px; color: #cbd0da; background: #0d0e11;
+  border-bottom: 1px solid rgba(255,255,255,.07); user-select: none; }
+.workbench-chrome button { min-width: 32px; height: 100%; padding: 0 7px; color: inherit;
+  background: none; border: 0; cursor: pointer; font: inherit; }
+.workbench-chrome button:hover, .workbench-chrome button[aria-pressed=true] { background: #ffffff13; color: #fff; }
+.workbench-chrome .chrome-copilot[aria-pressed=true] { color: #f3dba2; }
+.workbench-chrome button:focus-visible { outline: 1px solid var(--gold); outline-offset: -2px; }
+.workbench-chrome svg { width: 16px; height: 16px; vertical-align: middle; }
+.chrome-app { position: relative; }
+.chrome-app > button { display: flex; align-items: center; gap: 4px; }
+.chrome-app img { height: 24px; width: auto; }
+.chrome-window-buttons { display: flex; }
+.chrome-window-buttons button { width: 44px; }
+.workbench-chrome .chrome-close:hover { background: #e81123; }
+.chrome-drag { flex: 1; min-width: 0; display: grid; align-items: center; padding: 0 10px; text-align: center; }
+.chrome-drag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.chrome-menu, .chrome-error { position: absolute; top: 100%; padding: 5px; border: var(--edge);
+  border-radius: 6px; background: #15171c; box-shadow: 0 8px 20px #0009; font-size: 12px; }
+.chrome-menu { display: grid; white-space: nowrap; }
+.chrome-menu button { height: auto; padding: 7px 10px; text-align: left; }
+.chrome-menu small, .chrome-menu [role=alert] { padding: 7px 10px; }
+.chrome-menu small { color: #a7aab3; border-top: var(--edge); }
+.chrome-error { right: 5px; }
+.app-shell[data-chrome=true] .app-loading-progress { top: var(--chrome-height); }
+.app-shell[data-chrome=true] .app-main { transition: margin .18s ease; }
+.app-shell[data-resizing=true] .app-main { transition: none; }
+.sidebar-promotion :is(.sidebar-cta-kicker,.sidebar-cta-copy,.sidebar-cta-community-title) { display: none; }
+@media (min-width: 1080px) {
+  .app-shell[data-chrome=true] .app-sidebar { top: var(--chrome-height);
+    height: calc(100dvh - var(--chrome-height)); transition: transform .18s ease, visibility .18s; }
+  .app-shell[data-chrome=true] .app-main { margin-right: var(--copilot-width); }
+  .app-shell[data-left-open=false] .app-sidebar { transform: translateX(-100%); visibility: hidden; }
+  .app-shell[data-left-open=false] .app-main { margin-left: 0; }
+}
+@media (max-width: 1079px) {
+  .app-shell[data-left-open=false] .app-sidebar { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-chrome=true] :is(.app-sidebar,.app-main) { transition: none; }
+}
+
 .app-sidebar {
 
   width: 204px;
@@ -195,32 +241,6 @@ input {
   flex-direction: column;
 
   gap: 12px;
-
-}
-
-
-
-.brand-wrap {
-
-  margin-bottom: 4px;
-
-}
-
-
-
-.brand-title {
-
-  font-size: 30px;
-
-  font-weight: 800;
-
-  color: var(--gold);
-
-  font-family: var(--display);
-
-  line-height: 1;
-
-  text-shadow: 0 0 24px rgba(var(--gold-rgb), 0.2);
 
 }
 
@@ -3608,7 +3628,7 @@ input {
 
 
 
-@media (max-width: 1200px) {
+@media (max-width: 1079px) {
 
   .app-shell {
 
@@ -3643,10 +3663,6 @@ input {
   }
 
 
-
-  .app-sidebar .brand-wrap { margin: 0; }
-
-  .app-sidebar .brand-title { font-size: 28px; }
 
   .app-sidebar .nav-stack { flex: 1 1 480px; flex-direction: row; flex-wrap: wrap; gap: 4px; }
 
@@ -3684,6 +3700,9 @@ input {
 
 
 
+}
+
+@media (max-width: 1200px) {
   .metrics-header-controls {
 
     grid-template-columns: 1fr;
@@ -5517,7 +5536,6 @@ a.ghost-button { text-decoration: none; }
     gap: 4px 12px;
     padding: 8px 12px;
   }
-  .app-sidebar .brand-title { font-size: 23px; }
   .app-sidebar .sidebar-bottom { grid-area: 1 / 2; }
   .app-sidebar .sidebar-promotion { display: none; }
   .app-sidebar .nav-stack {
@@ -5716,7 +5734,6 @@ a.ghost-button { text-decoration: none; }
 }
 
 /* Active batch monitor */
-.app-sidebar:has(.nav-link.active[href="/run-center"]) .brand-title { text-shadow:none; }
 .run-monitor { margin-bottom:8px; }
 .run-monitor .section-header,.run-monitor .section-body { padding:6px 10px; }
 .run-monitor .section-title { font:600 15px/1.4 var(--ui); }

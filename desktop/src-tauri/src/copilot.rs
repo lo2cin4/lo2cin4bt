@@ -96,6 +96,64 @@ struct Update {
     clear_api_key: bool,
 }
 
+#[derive(Deserialize)]
+struct Models {
+    provider_id: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
+}
+
+impl Models {
+    fn validate(&self) -> Result<(&'static Preset, &str), Error> {
+        if !(1..=64).contains(&self.provider_id.chars().count())
+            || exceeds(self.base_url.as_deref(), 512)
+            || exceeds(self.api_key.as_deref(), 512)
+        {
+            return Err(Error::validation());
+        }
+        let preset = preset(&self.provider_id).map_err(|_| Error::bad("Unsupported provider."))?;
+        let base = self.base_url.as_deref().filter(|base| !base.is_empty());
+        Ok((
+            preset,
+            provider::validate_base_url(base.unwrap_or(&preset.default_base_url))?,
+        ))
+    }
+}
+
+async fn model_catalog<F: Future<Output = Result<Vec<provider::Model>, Error>>>(
+    preset: &Preset,
+    key: Option<&str>,
+    fetch: impl FnOnce() -> F,
+) -> Value {
+    let requires_key = preset.requires_api_key && key.is_none();
+    if !requires_key {
+        if let Ok(models) = fetch().await {
+            return json!({
+                "ok": true, "provider_id": preset.id, "source": "live",
+                "count": models.len(), "models": models,
+            });
+        }
+    }
+    let models: Vec<_> = std::iter::once(&preset.default_model)
+        .chain(
+            preset
+                .suggested_models
+                .iter()
+                .filter(|id| *id != &preset.default_model),
+        )
+        .map(|id| json!({"id": id, "label": id}))
+        .collect();
+    json!({
+        "ok": false, "provider_id": preset.id, "source": "preset",
+        "requires_key": requires_key, "count": models.len(), "models": models,
+        "message": if requires_key {
+            "Enter an API key to detect models."
+        } else {
+            "Could not load the provider's model list. Choose a preset or enter a model ID."
+        },
+    })
+}
+
 impl Update {
     fn validate(&self) -> Result<Config, Error> {
         if !(1..=64).contains(&self.provider_id.chars().count())
@@ -443,6 +501,7 @@ pub(crate) enum Action {
     ReadConfig,
     UpdateConfig,
     Test,
+    Models,
     Chat,
 }
 
@@ -461,6 +520,14 @@ async fn parse_body<T: DeserializeOwned>(body: GatewayBody) -> Result<T, Error> 
 }
 
 impl Copilot {
+    fn provider_client(&self) -> Result<&Client, Error> {
+        if let Some(client) = self.client.get() {
+            return Ok(client);
+        }
+        let client = provider::client()?;
+        Ok(self.client.get_or_init(|| client))
+    }
+
     async fn with_store<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
@@ -498,6 +565,28 @@ impl Copilot {
                 let payload = parse_body(body).await?;
                 self.with_store(move |store| update(store, payload)).await
             }
+            Action::Models => {
+                let request: Models = parse_body(body).await?;
+                let (preset, base) = request.validate()?;
+                let key = match request
+                    .api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                {
+                    Some(key) => Some(key.to_owned()),
+                    None => {
+                        self.with_store(move |store| {
+                            Ok(Store::api_key(&store.secrets(), &preset.id))
+                        })
+                        .await?
+                    }
+                };
+                Ok(model_catalog(preset, key.as_deref(), || async {
+                    provider::models(self.provider_client()?, preset, base, key.as_deref()).await
+                })
+                .await)
+            }
             Action::Test | Action::Chat => {
                 let chat: Option<Chat> = if matches!(action, Action::Chat) {
                     let chat: Chat = parse_body(body).await?;
@@ -507,13 +596,7 @@ impl Copilot {
                     None
                 };
                 let session = self.session(chat.is_some()).await?;
-                let client = match self.client.get() {
-                    Some(client) => client,
-                    None => self.client.get_or_init({
-                        let client = provider::client()?;
-                        move || client
-                    }),
-                };
+                let client = self.provider_client()?;
                 let send = |request| provider::send(client.clone(), request);
                 if let Some(chat) = chat {
                     session
@@ -553,12 +636,109 @@ mod tests {
 
     fn gateway(root: std::path::PathBuf) -> Gateway {
         let worker = crate::worker::WorkerSupervisor::new(
-            root.clone(), "127.0.0.1:9".parse().unwrap(), String::new(),
+            root.clone(),
+            "127.0.0.1:9".parse().unwrap(),
+            String::new(),
         );
         Gateway::new(root, worker)
     }
 
     const KEY: &str = "sk-example-private-1234";
+
+    #[test]
+    fn openai_model_catalog_orders_recommendations_and_filters_echoed_keys() {
+        let preset = preset("openai").unwrap();
+        let payload = json!({"data": [
+            {"id": "zeta"}, {"id": "gpt-4.1-mini"}, {"id": "alpha"},
+            {"id": "alpha"}, {"id": KEY}, {"id": 42}
+        ]});
+        let models = provider::parse_models(preset, &payload, false, Some(KEY)).unwrap();
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["gpt-4.1-mini", "alpha", "zeta"]
+        );
+        assert!(!serde_json::to_string(&models).unwrap().contains(KEY));
+        let rows: Vec<_> = (0..250)
+            .map(|i| json!({"id": format!("model-{i:03}")}))
+            .collect();
+        let models = provider::parse_models(preset, &json!({"data": rows}), false, None).unwrap();
+        assert_eq!(models.len(), 200);
+        assert_eq!(models.last().unwrap().id, "model-199");
+    }
+
+    #[test]
+    fn anthropic_model_catalog_uses_display_names_without_echoing_credentials() {
+        let preset = preset("anthropic").unwrap();
+        let payload = json!({"data": [
+            {"id": "claude-1", "display_name": "Claude"},
+            {"id": "claude-2", "display_name": format!("echo {KEY}")},
+        ]});
+        let models = provider::parse_models(preset, &payload, false, Some(KEY)).unwrap();
+        assert_eq!(models[0].label, "Claude");
+        assert_eq!(models[1].label, "claude-2");
+    }
+
+    #[test]
+    fn ollama_catalog_parses_tags_and_recognizes_a_missing_array() {
+        let preset = preset("ollama").unwrap();
+        let models = provider::parse_models(
+            preset,
+            &json!({"models":[
+                {"name": "zeta"}, {"name": "qwen2.5:14b"}, {"name": "zeta"}
+            ]}),
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(models[0].id, "qwen2.5:14b");
+        assert_eq!(models[1].id, "zeta");
+        assert!(provider::parse_models(preset, &json!({"data":[]}), true, None).is_err());
+    }
+
+    #[test]
+    fn model_catalog_rejects_unsafe_url_shapes_and_unknown_provider() {
+        for url in [
+            "file:///etc/passwd",
+            "http:///host",
+            "https://user:pass@host/v1",
+            "https://@host/v1",
+            "https://host/v1?target=other",
+            "http://host\\path",
+            "https://host/#fragment",
+        ] {
+            let request = Models {
+                provider_id: "custom".into(),
+                base_url: Some(url.into()),
+                api_key: None,
+            };
+            assert_eq!(request.validate().err().unwrap().0, StatusCode::BAD_REQUEST);
+        }
+        let request = Models {
+            provider_id: KEY.into(),
+            base_url: None,
+            api_key: Some(KEY.into()),
+        };
+        assert!(!request.validate().err().unwrap().1.contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn model_catalog_falls_back_without_fetching_or_exposing_upstream_errors() {
+        let preset = preset("openai").unwrap();
+        let missing = model_catalog(preset, None, || -> std::future::Ready<_> {
+            panic!("catalog must not be fetched without required credentials");
+        })
+        .await;
+        assert_eq!(missing["requires_key"], true);
+        assert_eq!(missing["source"], "preset");
+        assert_eq!(missing["models"][0]["id"], preset.default_model);
+        let failed = model_catalog(preset, Some(KEY), || ready(Err(Error::upstream(KEY)))).await;
+        assert_eq!(failed["requires_key"], false);
+        assert_eq!(failed["source"], "preset");
+        assert!(!failed.to_string().contains(KEY));
+    }
 
     fn config(provider: &str) -> Config {
         serde_json::from_value::<Update>(json!({"provider_id": provider}))

@@ -37,7 +37,7 @@ type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & {
 
 type RouterContextValue = {
   state: RouterState
-  navigate: (options: NavigateOptions) => void
+  navigate: (options: NavigateOptions | number) => void
 }
 
 const RouterContext = createContext<RouterContextValue | null>(null)
@@ -86,7 +86,12 @@ export function BrowserRouter({ children }: PropsWithChildren) {
     return () => window.removeEventListener('popstate', syncLocation)
   }, [])
 
-  const navigate = useCallback(({ to, search, replace }: NavigateOptions) => {
+  const navigate = useCallback((options: NavigateOptions | number) => {
+    if (typeof options === 'number') {
+      window.history.go(options)
+      return
+    }
+    const { to, search, replace } = options
     const nextPath = buildPath(to, search)
     if (replace) {
       window.history.replaceState(null, '', nextPath)

@@ -7,17 +7,37 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from app.copilot import CopilotProviderError, CopilotService
 
 
-class CopilotConfigUpdateRequest(BaseModel):
+class _CopilotRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(
+                    status_code=422, detail="Request payload does not match the API contract."
+                ) from None
+
+        return handle
+
+
+class CopilotModelsRequest(BaseModel):
     provider_id: str = Field(..., min_length=1, max_length=64)
     base_url: str | None = Field(default=None, max_length=512)
+    api_key: str | None = Field(default=None, max_length=512, repr=False)
+
+
+class CopilotConfigUpdateRequest(CopilotModelsRequest):
     model: str | None = Field(default=None, max_length=256)
     temperature: float | None = Field(default=0.2, ge=0.0, le=1.5)
-    api_key: str | None = Field(default=None, max_length=512)
     clear_api_key: bool = False
 
 
@@ -38,7 +58,7 @@ def build_copilot_router(
     local_api_base: str = "http://127.0.0.1:2424",
     copilot_service: CopilotService | None = None,
 ) -> APIRouter:
-    router = APIRouter(prefix="/api/app/copilot", tags=["copilot"])
+    router = APIRouter(prefix="/api/app/copilot", tags=["copilot"], route_class=_CopilotRoute)
     service = copilot_service or CopilotService(
         repo_root=repo_root,
         base_url=os.getenv("LO2CIN4BT_PUBLIC_BASE_URL") or local_api_base,
@@ -47,6 +67,13 @@ def build_copilot_router(
     @router.get("/config")
     def get_copilot_config() -> dict[str, Any]:
         return service.get_public_config()
+
+    @router.post("/models")
+    async def get_copilot_models(payload: CopilotModelsRequest) -> dict[str, Any]:
+        try:
+            return await service.list_models(**payload.model_dump())
+        except CopilotProviderError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     @router.put("/config")
     def put_copilot_config(payload: CopilotConfigUpdateRequest) -> dict[str, Any]:
