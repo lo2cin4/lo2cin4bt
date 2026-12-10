@@ -7,13 +7,31 @@ impl Scheduler {
         root: &Path,
         submission: &Submission,
     ) -> Result<bool, String> {
+        self.dispatch_native_config(
+            id,
+            root,
+            submission,
+            "autorunner",
+            "desktop_backtest_execute",
+        )
+        .await
+    }
+
+    pub(super) async fn dispatch_native_config(
+        &self,
+        id: &str,
+        root: &Path,
+        submission: &Submission,
+        module: &'static str,
+        operation: &'static str,
+    ) -> Result<bool, String> {
         let [config] = submission.config_paths.as_slice() else {
             return Ok(false);
         };
         {
             let state = self.state.lock().unwrap();
             let batch = &state.batches[id];
-            if batch.cancel || batch.snapshot["jobs"][0]["module"] != "autorunner" {
+            if batch.cancel || batch.snapshot["jobs"][0]["module"] != module {
                 return Ok(batch.cancel);
             }
         }
@@ -40,12 +58,12 @@ impl Scheduler {
                 .ok_or("Batch config filename is invalid.")?;
             let result = strategy_compiler::mutating_operation(
                 &root,
-                "desktop_backtest_execute",
+                operation,
                 json!({"content":content,"repo_root":root,"run_id":run_id,"config_path":canonical,
                     "config_filename":filename,"server_session_id":&*scheduler.session,
                     "owner_pid":std::process::id(),"owner_process_started_at":composition::process_start()}),
                 canceled,
-                |event| scheduler.backtest_progress(&id, &event),
+                |event| scheduler.native_config_progress(&id, &event),
             );
             let mut state = scheduler.state.lock().unwrap();
             let batch = state.batches.get_mut(&id).unwrap();
@@ -53,7 +71,7 @@ impl Scheduler {
                 Ok(result) if result["status"] == "completed" && result["run_id"] == run_id => {
                     let job = &mut batch.snapshot["jobs"][0];
                     job["run_id"] = json!(run_id);
-                    job["result_refs"] = json!({"module":"autorunner","run_id":run_id,
+                    job["result_refs"] = json!({"module":module,"run_id":run_id,
                         "semantic_label":result["semantic_label"]});
                     let event = json!({"type":"job_finished","timestamp":timestamp(),
                         "job_id":job["job_id"],"run_id":run_id,"status":"completed"});
@@ -67,17 +85,21 @@ impl Scheduler {
                 }
                 Ok(result) if result["status"] == "fallback_required" && result["reason"].is_string() => Ok(false),
                 Err(error) => Err(error),
-                _ => Err("Unexpected reply at the desktop backtest execution boundary.".into()),
+                _ => Err(format!("Unexpected reply from {operation}.")),
             }
         })
         .await
         .map_err(|error| error.to_string())?
     }
 
-    fn backtest_progress(&self, id: &str, event: &Value) {
+    pub(super) fn native_config_progress(&self, id: &str, event: &Value) {
         // Engine transport acceptance precedes admission and can still lead to the worker.
         let Some(
-            stage @ ("market_data_ingress" | "market_data_seal" | "backtester" | "app_export"),
+            stage @ ("market_data_ingress"
+            | "market_data_seal"
+            | "backtester"
+            | "validation_workflow"
+            | "app_export"),
         ) = event["stage"].as_str().or_else(|| event["step"].as_str())
         else {
             return;
@@ -104,7 +126,7 @@ impl Scheduler {
         let message = event["message"]
             .as_str()
             .or_else(|| event["phase"].as_str())
-            .unwrap_or("Running native backtest");
+            .unwrap_or("Running native job");
         self.native_progress(id, stage, message, event);
     }
 }
@@ -156,13 +178,13 @@ mod tests {
             ],
         );
         let id = batch["batch_id"].as_str().unwrap();
-        scheduler.backtest_progress(id, &json!({"stage":"accepted"}));
+        scheduler.native_config_progress(id, &json!({"stage":"accepted"}));
         {
             let state = scheduler.state.lock().unwrap();
             assert_eq!(state.batches[id].snapshot["status"], "queued");
             assert!(!state.batches[id].dispatched);
         }
-        scheduler.backtest_progress(
+        scheduler.native_config_progress(
             id,
             &json!({"step":"backtester","message":"Executing candidate"}),
         );

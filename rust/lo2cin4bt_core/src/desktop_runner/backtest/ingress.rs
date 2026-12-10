@@ -86,7 +86,7 @@ fn input_path(submission: &Submission, value: &Value) -> Result<PathBuf, String>
         .join(path))
 }
 
-pub(super) struct Plan {
+pub(in crate::desktop_runner) struct Plan {
     payload: Value,
     session_table: Option<RecordBatch>,
 }
@@ -107,7 +107,7 @@ impl Plan {
     }
 }
 
-pub(super) fn plan(submission: &Submission, request: &Value) -> Result<Plan, String> {
+pub(in crate::desktop_runner) fn plan(submission: &Submission, request: &Value) -> Result<Plan, String> {
     let requirements = &request["data_requirements"];
     let options = &requirements["provider_config"];
     let clock = &requirements["bar_time"];

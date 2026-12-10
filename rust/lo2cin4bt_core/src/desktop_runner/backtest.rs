@@ -10,23 +10,23 @@ use crate::candidate_identity::canonical_parameter_suffix;
 use crate::engine_request::EngineRequestV2;
 use crate::strategy_compiler::{self, CompileError};
 
-mod ingress;
+pub(super) mod ingress;
 mod publication;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Submission {
-    content: String,
-    repo_root: PathBuf,
-    run_id: String,
-    config_path: PathBuf,
-    config_filename: String,
-    server_session_id: String,
-    owner_pid: u32,
-    owner_process_started_at: Option<f64>,
+pub(super) struct Submission {
+    pub(super) content: String,
+    pub(super) repo_root: PathBuf,
+    pub(super) run_id: String,
+    pub(super) config_path: PathBuf,
+    pub(super) config_filename: String,
+    pub(super) server_session_id: String,
+    pub(super) owner_pid: u32,
+    pub(super) owner_process_started_at: Option<f64>,
 }
 
-fn fallback(code: &str, reason: impl AsRef<str>) -> Value {
+pub(super) fn fallback(code: &str, reason: impl AsRef<str>) -> Value {
     json!({"status":"fallback_required", "code":code, "reason":reason.as_ref()})
 }
 
@@ -198,40 +198,59 @@ fn run_with_ingress(
         .as_str()
         .ok_or("Missing strategy content")?
         .trim_start_matches('\u{feff}');
-    let mut raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
+    let raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
+    let compiled = match admit_strategy(raw) {
+        Ok(compiled) => compiled,
+        Err(outcome) => return Ok(outcome),
+    };
+    execute_admitted(payload, compiled, canceled, progress, acquire)
+}
+
+pub(super) fn admit_strategy(mut raw: Value) -> Result<Value, Value> {
     if let Some(outcome) = application_boundary(&raw) {
-        return Ok(outcome);
+        return Err(outcome);
     }
     if let Err(reason) = ingress::resolve_file_provider(&mut raw) {
-        return Ok(fallback("file_ingress_contract", reason));
+        return Err(fallback("file_ingress_contract", reason));
     }
     let compiled = match strategy_compiler::compile(raw.to_string().as_bytes(), false) {
         Ok(compiled) => compiled,
         Err(CompileError::UnsupportedExtension(op)) => {
-            return Ok(fallback(
+            return Err(fallback(
                 "python_extension",
                 format!("Strategy requires Python operation {op}"),
             ));
         }
-        Err(error) => return Ok(fallback("compiler_contract", error.to_string())),
+        Err(error) => return Err(fallback("compiler_contract", error.to_string())),
     };
     let request = &compiled["engine_request"];
     let prepared = match prepared_plan(request) {
         Ok(plan) => plan,
-        Err(diagnostic) => return Ok(fallback(diagnostic.code, &diagnostic.message)),
+        Err(diagnostic) => return Err(fallback(diagnostic.code, &diagnostic.message)),
     };
     if let Some(outcome) = sidecar_boundary(&prepared) {
-        return Ok(outcome);
+        return Err(outcome);
     }
-    let config = &compiled["normalized_config"];
     if !request["simulation"]["perpetual_execution_spec"].is_null()
         || !request["simulation"]["cash_quantity_capability"].is_null()
     {
-        return Ok(fallback(
+        return Err(fallback(
             "account_publication_contract",
             "The configured account requires worker publication",
         ));
     }
+    Ok(compiled)
+}
+
+fn execute_admitted(
+    payload: Value,
+    compiled: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+    acquire: &IngressRunner<'_>,
+) -> Result<Value, String> {
+    let request = &compiled["engine_request"];
+    let config = &compiled["normalized_config"];
     let parameters = match candidate_parameters(&compiled) {
         Ok(rows) if !rows.is_empty() => rows,
         Ok(_) => return Ok(fallback("candidate_contract", "Empty candidate set")),

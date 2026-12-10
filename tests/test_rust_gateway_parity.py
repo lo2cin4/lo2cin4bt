@@ -644,6 +644,53 @@ def test_wfa_submission_rejects_invalid_windowing_without_python(tmp_path: Path)
 
 
 @pytest.mark.parametrize(
+    "optimizer", [{"type": "grid", "selection_method": "dense_kmeans"}, {"type": "optuna"}],
+    ids=["kmeans", "optuna"],
+)
+def test_cold_wfa_fallback_stays_cancelable_without_app_artifacts(
+    tmp_path: Path, optimizer: dict[str, str],
+) -> None:
+    root = tmp_path / "repo"
+    wrapper = root / "workspace/wfa/fallback.json"
+    strategy = root / "workspace/runs/strategy.json"
+    wrapper.parent.mkdir(parents=True)
+    strategy.parent.mkdir(parents=True)
+    (root / "main.py").touch()
+    shutil.copyfile(
+        REPO_ROOT / "tests/fixtures/perpetual/strategy-run-config-binding.json", strategy,
+    )
+    wrapper.write_text(json.dumps({
+        "schema_version": "wfa_run",
+        "strategy_run_path": "workspace/runs/strategy.json",
+        "platform": {"workflow_id": "walk_forward_analysis"},
+        "optimizer": optimizer,
+        "windowing": {"size_mode": "fixed", "train_size": 4, "test_size": 2},
+    }), encoding="utf-8")
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path, worker_blocked=True, repo_root=root) as gateway:
+            status, _, body = _request(
+                gateway.port, "/api/app/batches", method="POST",
+                payload={"module": "validation_workflow", "config_paths": ["workspace/wfa/fallback.json"]},
+            )
+            assert status == 200, body
+            batch = json.loads(body)
+            batch_path = f"/api/app/batches/{batch['batch_id']}"
+            status, _, body = _request(gateway.port, f"{batch_path}/cancel", method="POST", payload={})
+            assert status == 200, body
+            status, _, body = _request(gateway.port, batch_path)
+            assert status == 200, body
+            batch = json.loads(body)
+            assert batch["status"] == "canceled"
+            assert batch["jobs"][0]["run_id"] is None
+            assert not json.loads(_request(gateway.port, HEALTH)[2])["python_worker_ready"]
+            for directory in ("run_snapshots", "run_registry", "artifact_manifests", "result_packages"):
+                assert not list((root / "outputs/app" / directory).glob("*"))
+
+
+@pytest.mark.parametrize(
     ("config_path", "status"),
     [
         (

@@ -21,6 +21,7 @@ use crate::read_side::selected_replay;
 mod backtest;
 mod composition;
 mod replay;
+mod wfa;
 
 const MAX_EVENTS: usize = 500;
 const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -392,6 +393,9 @@ impl Scheduler {
             let Ok(mut submission) = serde_json::from_slice::<Submission>(&body.to_bytes()) else {
                 return invalid_request();
             };
+            if submission.module == "validation_workflow" {
+                submission.module = "wfa".into();
+            }
             if !["autorunner", "wfa", "statanalyser", "mixed"].contains(&submission.module.as_str())
             {
                 return invalid_request();
@@ -560,7 +564,9 @@ impl Scheduler {
         let work = match work {
             Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
             Work::Config { ref root, ref submission } => {
-                if self.check_backtest_dispatch(id, root, submission).await? {
+                if self.check_backtest_dispatch(id, root, submission).await?
+                    || self.check_wfa_dispatch(id, root, submission).await?
+                {
                     return Ok(());
                 }
                 work
@@ -869,22 +875,15 @@ fn preflight(
             parse_config(&text)?
         } else {
             let parsed = parse_config(&text)?;
-            if module == "wfa" {
-                let validation = compiler.request(&root, "validate_wfa_config", parsed.clone())
-                    .map_err(|failure| match failure {
-                        strategy_compiler::Failure::Unavailable(message) => AdmissionError(
-                            StatusCode::SERVICE_UNAVAILABLE, "engine_unavailable", message,
-                        ),
-                        _ => AdmissionError::invalid("Invalid WFA configuration."),
-                    })?;
-                let reference = validation["result"]["strategy_run_path"]
-                    .as_str()
-                    .ok_or_else(|| AdmissionError::invalid(
-                        validation["error"]["message"].as_str().unwrap_or("Invalid WFA configuration.")
-                    ))?;
+            if let Some(reference) = if module == "wfa" {
+                wfa::strategy_reference(&root, compiler, &parsed)?
+            } else {
+                None
+            } {
                 let normalized = reference.replace('\\', "/");
                 let relative = Path::new(&normalized);
-                if relative
+                if normalized.contains([':', '\0'])
+                    || relative
                     .extension()
                     .is_none_or(|suffix| !suffix.eq_ignore_ascii_case("json"))
                     || !relative

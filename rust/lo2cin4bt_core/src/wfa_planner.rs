@@ -183,7 +183,7 @@ fn validate_search(search: &Value, workflow: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_config(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_config_bytes(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     if !file
@@ -200,11 +200,16 @@ fn read_config(path: &Path) -> Result<Value, String> {
     if data.len() as u64 > MAX_CONFIG_BYTES {
         return Err("WFA JSON file exceeds the read budget.".into());
     }
+    Ok(data)
+}
+
+fn read_config(path: &Path) -> Result<Value, String> {
+    let data = read_config_bytes(path)?;
     serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data))
         .map_err(|error| error.to_string())
 }
 
-fn strategy_source(root: &Path, wrapper: &Path, reference: &str) -> Result<PathBuf, String> {
+pub(crate) fn strategy_source(root: &Path, wrapper: &Path, reference: &str) -> Result<PathBuf, String> {
     let normalized = reference.replace('\\', "/");
     let relative = Path::new(&normalized);
     let examples = root.join(EXAMPLES);
