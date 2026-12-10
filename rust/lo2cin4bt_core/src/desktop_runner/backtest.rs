@@ -47,7 +47,10 @@ fn application_boundary(raw: &Value) -> Option<Value> {
             "The configured broker data source requires its Python SDK",
         ));
     }
-    if !matches!(provider, Some("csv" | "parquet" | "file")) {
+    if !matches!(
+        provider,
+        Some("csv" | "parquet" | "file" | "yfinance" | "binance" | "coinbase")
+    ) {
         return Some(fallback(
             "provider_contract",
             "The configured data source has no verified desktop ingress",
@@ -55,7 +58,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     }
     if !matches!(
         raw["platform"]["workflow_id"].as_str(),
-        Some("single_backtest")
+        Some("single_backtest" | "parameter_matrix")
     ) {
         return Some(fallback(
             "workflow_contract",
@@ -86,7 +89,7 @@ fn prepared_plan(request: &Value) -> Result<Value, crate::preflight::Diagnostic>
     )
 }
 
-fn sidecar_boundary(request: &Value, plan: &Value) -> Option<Value> {
+fn sidecar_boundary(plan: &Value) -> Option<Value> {
     plan["required_evidence"]
         .as_array()?
         .iter()
@@ -94,17 +97,45 @@ fn sidecar_boundary(request: &Value, plan: &Value) -> Option<Value> {
             let role = item.as_str()?;
             match role {
                 "execution_rows" | "session_windows" => None,
-                "execution_stream.account_inputs"
-                    if request["data_requirements"]["provider"] == "binance" =>
-                {
-                    None
-                }
                 _ => Some(fallback(
                     "unsupported_sidecar",
                     format!("Desktop ingress cannot produce {role} for this request"),
                 )),
             }
         })
+}
+
+fn candidate_parameters(compiled: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
+    let config = &compiled["normalized_config"];
+    if let Some(selection) = config["combo_limits"]["execution_selection"].as_array() {
+        return selection
+            .iter()
+            .cloned()
+            .map(|row| serde_json::from_value(row).map_err(|error| error.to_string()))
+            .collect();
+    }
+    let domains = config["parameter_domains"]
+        .as_object()
+        .ok_or("Missing parameter domains")?;
+    if compiled["workflow_id"] == "parameter_matrix" {
+        match domains.len() {
+            0 => {}
+            1 => {
+                let (name, spec) = domains.iter().next().unwrap();
+                let (_, values) =
+                    strategy_compiler::axis(spec).map_err(|error| error.to_string())?;
+                return Ok(values
+                    .into_iter()
+                    .map(|value| BTreeMap::from([(name.clone(), value)]))
+                    .collect());
+            }
+            _ => return Err("Multi-axis matrices require explicit execution_selection".into()),
+        }
+    }
+    Ok(vec![config["resolved_params"]
+        .as_object()
+        .map(|row| row.clone().into_iter().collect())
+        .unwrap_or_default()])
 }
 
 fn resolve_candidate(base: &Value, parameters: &BTreeMap<String, Value>) -> Result<Value, String> {
@@ -143,6 +174,23 @@ pub(crate) fn run(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
+    run_with_ingress(
+        payload,
+        canceled,
+        progress,
+        &super::market_data_ingress::run,
+    )
+}
+
+type IngressRunner<'a> =
+    dyn Fn(Value, &dyn Fn() -> bool, &dyn Fn(Value)) -> Result<Value, String> + 'a;
+
+fn run_with_ingress(
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+    acquire: &IngressRunner<'_>,
+) -> Result<Value, String> {
     if canceled() {
         return Err("Backtest canceled".into());
     }
@@ -172,28 +220,64 @@ pub(crate) fn run(
         Ok(plan) => plan,
         Err(diagnostic) => return Ok(fallback(diagnostic.code, &diagnostic.message)),
     };
-    if let Some(outcome) = sidecar_boundary(request, &prepared) {
+    if let Some(outcome) = sidecar_boundary(&prepared) {
         return Ok(outcome);
     }
     let config = &compiled["normalized_config"];
-    let parameters = config["resolved_params"]
-        .as_object()
-        .map(|row| row.clone().into_iter().collect())
-        .unwrap_or_default();
-    let candidate = match resolve_candidate(request, &parameters) {
-        Ok(candidate) => candidate,
+    if !request["simulation"]["perpetual_execution_spec"].is_null()
+        || !request["simulation"]["cash_quantity_capability"].is_null()
+    {
+        return Ok(fallback(
+            "account_publication_contract",
+            "The configured account requires worker publication",
+        ));
+    }
+    let parameters = match candidate_parameters(&compiled) {
+        Ok(rows) if !rows.is_empty() => rows,
+        Ok(_) => return Ok(fallback("candidate_contract", "Empty candidate set")),
         Err(reason) => return Ok(fallback("candidate_contract", reason)),
     };
-    if let Err(diagnostic) = prepared_plan(&candidate) {
-        return Ok(fallback(diagnostic.code, &diagnostic.message));
+    let mut candidates = Vec::with_capacity(parameters.len());
+    let mut identities = std::collections::BTreeSet::new();
+    for row in parameters {
+        if canceled() {
+            return Err("Backtest canceled".into());
+        }
+        let candidate = match resolve_candidate(request, &row) {
+            Ok(candidate) => candidate,
+            Err(reason) => return Ok(fallback("candidate_contract", reason)),
+        };
+        if !identities.insert(candidate["request_id"].as_str().unwrap().to_owned()) {
+            return Ok(fallback(
+                "candidate_contract",
+                "Duplicate candidate identity",
+            ));
+        }
+        match prepared_plan(&candidate) {
+            Ok(plan) => {
+                if let Some(outcome) = sidecar_boundary(&plan) {
+                    return Ok(outcome);
+                }
+            }
+            Err(diagnostic) => return Ok(fallback(diagnostic.code, &diagnostic.message)),
+        }
+        candidates.push(candidate);
     }
     let submission: Submission =
         serde_json::from_value(payload).map_err(|error| error.to_string())?;
-    let ingress = match ingress::plan(&submission, &candidate) {
+    let ingress = match ingress::plan(&submission, &candidates[0]) {
         Ok(plan) => plan,
-        Err(reason) => return Ok(fallback("file_ingress_contract", reason)),
+        Err(reason) => return Ok(fallback("ingress_contract", reason)),
     };
-    publication::execute(&submission, config, candidate, ingress, canceled, progress)
+    publication::execute(
+        &submission,
+        config,
+        candidates,
+        ingress,
+        canceled,
+        progress,
+        acquire,
+    )
 }
 
 #[cfg(test)]

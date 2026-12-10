@@ -32,7 +32,6 @@ pub(super) struct Charts<'a> {
     pub chart: &'a Path,
     pub snapshot: &'a Path,
     pub run: &'a str,
-    pub candidate: &'a str,
     pub now: &'a str,
     pub canceled: &'a dyn Fn() -> bool,
     pub records: &'a mut Vec<Value>,
@@ -72,8 +71,8 @@ impl Charts<'_> {
     pub(super) fn publish(
         &mut self,
         config: &Value,
-        request: &Value,
-        matrix_row: &Value,
+        requests: &[Value],
+        matrix: &Value,
         summary: &Value,
         tables: &Map<String, Value>,
         paths: &Value,
@@ -81,6 +80,8 @@ impl Charts<'_> {
     ) -> Result<(), String> {
         checkpoint(self.canceled)?;
         fs::create_dir(self.chart.join("shared_series")).map_err(error)?;
+        let request = &requests[0];
+        let matrix_rows = matrix["rows"].as_array().ok_or("Missing matrix rows")?;
         let equity = string(&paths["execution_equity_curve"])?;
         let raw_clock = &request["data_requirements"]["bar_time"];
         let stream = raw_clock["streams"]
@@ -143,23 +144,9 @@ impl Charts<'_> {
                 .push(artifact(self.app, path, kind, None, self.canceled)?);
         }
         let metadata = read_json(metadata_path)?;
-        let metrics = &metadata[0];
-        if metrics["Backtest_id"] != self.candidate {
-            return Err("Metrics candidate identity differs".into());
-        }
-        let mut row = matrix_row.clone();
-        let fields = row.as_object_mut().ok_or("Invalid metrics row")?;
-        for (name, value) in metrics.as_object().ok_or("Invalid metrics metadata")? {
-            let target = if name == "Annualized_return (CAGR)" {
-                "cagr".into()
-            } else if name == "BAH_Annualized_return (CAGR)" {
-                "bah_cagr".into()
-            } else {
-                name.to_ascii_lowercase()
-            };
-            if !value.is_null() {
-                fields.insert(target, value.clone());
-            }
+        let metadata = metadata.as_array().ok_or("Invalid metrics metadata")?;
+        if metadata.len() != requests.len() {
+            return Err("Metrics candidate count differs".into());
         }
         let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
             File::open(metrics_path).map_err(error)?,
@@ -167,8 +154,7 @@ impl Charts<'_> {
         .map_err(error)?
         .build()
         .map_err(error)?;
-        let mut times = Vec::new();
-        let mut equity = Vec::new();
+        let mut curves = std::collections::BTreeMap::<String, (Vec<Value>, Vec<Value>)>::new();
         for batch in reader {
             checkpoint(self.canceled)?;
             let batch = batch.map_err(error)?;
@@ -178,16 +164,71 @@ impl Charts<'_> {
             let nav = batch
                 .column_by_name("Equity_value")
                 .ok_or("Missing equity values")?;
+            let ids = batch
+                .column_by_name("Backtest_id")
+                .ok_or("Missing metrics row identity")?;
             for index in 0..batch.num_rows() {
+                let id = crate::detail::detail_arrow_value(ids.as_ref(), index)?;
+                let (times, equity) = curves.entry(string(&id)?.to_owned()).or_default();
                 times.push(crate::detail::detail_arrow_value(time.as_ref(), index)?);
                 equity.push(crate::detail::detail_arrow_value(nav.as_ref(), index)?);
             }
         }
-        row["date_range_start"] = times.first().cloned().ok_or("No equity observations")?;
-        row["date_range_end"] = times.last().cloned().unwrap();
-        let annualization = &metrics["Annualization"];
+        let annualization = &metadata[0]["Annualization"];
         let canonical = display(&self.snapshot.join("canonical_result_bundle.json"));
-        let reference = self.put("chart_xy", json!({"x":times,"y":equity}))?;
+        let mut rows = Vec::with_capacity(requests.len());
+        let mut series = Vec::with_capacity(requests.len());
+        let mut review_rows = Vec::with_capacity(requests.len());
+        for request in requests {
+            let id = string(&request["strategy"]["strategy_id"])?;
+            let matrix_row = matrix_rows
+                .iter()
+                .find(|row| row["backtest_id"] == id)
+                .ok_or("Matrix candidate identity differs")?;
+            let metrics = metadata
+                .iter()
+                .find(|row| row["Backtest_id"] == id)
+                .ok_or("Metrics candidate identity differs")?;
+            let (times, equity) = curves.remove(id).ok_or("Missing candidate equity")?;
+            let mut row = matrix_row.clone();
+            let fields = row.as_object_mut().ok_or("Invalid metrics row")?;
+            for (name, value) in metrics.as_object().ok_or("Invalid metrics metadata")? {
+                let target = if name == "Annualized_return (CAGR)" {
+                    "cagr".into()
+                } else if name == "BAH_Annualized_return (CAGR)" {
+                    "bah_cagr".into()
+                } else {
+                    name.to_ascii_lowercase()
+                };
+                if !value.is_null() {
+                    fields.insert(target, value.clone());
+                }
+            }
+            row["date_range_start"] = times.first().cloned().ok_or("No equity observations")?;
+            row["date_range_end"] = times.last().cloned().unwrap();
+            let reference = self.put("chart_xy", json!({"x":times,"y":equity}))?;
+            series.push(json!({"backtest_id":id,"label":id,"data_ref":reference}));
+            let candidate_tables = tables
+                .get(id)
+                .and_then(Value::as_object)
+                .ok_or("Missing candidate detail tables")?;
+            let audit =
+                self.publish_detail(id, request, &row, &strategy, candidate_tables, hashes)?;
+            if request["workflow"]["workflow_id"] == "parameter_matrix" {
+                let mut review = matrix_row.clone();
+                for metric in ["calmar", "sortino"] {
+                    review[metric] = row[metric].clone();
+                }
+                for (key, value) in audit {
+                    review[key] = value;
+                }
+                review_rows.push(review);
+            }
+            rows.push(row);
+        }
+        if !curves.is_empty() {
+            return Err("Metrics contain unrequested candidates".into());
+        }
         let mut categories = Map::new();
         let available: Vec<_> = [
             ("sharpe", "Top 3 Sharpe", "sharpe"),
@@ -214,11 +255,11 @@ impl Charts<'_> {
             let id = format!("top_3_{key}");
             categories.insert(
                 id.clone(),
-                if row[metric].is_number() {
-                    json!([self.candidate])
-                } else {
-                    json!([])
-                },
+                json!(ranked(&rows, metric)
+                    .into_iter()
+                    .take(3)
+                    .map(|row| &row["backtest_id"])
+                    .collect::<Vec<_>>()),
             );
             json!({"id":id,"label":label})
         })
@@ -232,12 +273,12 @@ impl Charts<'_> {
                 "default_category":"top_3_sharpe","available_categories":available,
                 "categories":categories,"generated_at":self.now,
                 "benchmark_status":{"status":"not_configured","reason_code":"benchmark_not_configured","message":"No benchmark is configured."},
-                "source_hashes":hashes,"artifact_source_refs":[canonical],"rows":[row],
-                "portfolio":{"summary":row,"matrix_summary":{"row_count":1,"variant_count":1,"retained_result_count":1,
-                    "compact_result_count":0,"coverage":"all_candidates"},"run_count":1,
+                "source_hashes":hashes,"artifact_source_refs":[canonical],"rows":rows,
+                "portfolio":{"summary":rows[0],"matrix_summary":{"row_count":rows.len(),"variant_count":rows.len(),"retained_result_count":matrix["retained_result_count"],
+                    "compact_result_count":matrix["compact_result_count"],"coverage":"all_candidates"},"run_count":rows.len(),
                     "run_detail_endpoint_template":format!("/api/app/metrics/{}/portfolio-runs/{{candidate_id}}",self.run)}
             },
-            "series":[{"backtest_id":self.candidate,"label":self.candidate,"data_ref":reference}],"benchmark_series":null
+            "series":series,"benchmark_series":null
         });
         let path = self.chart.join("metrics_overview_payload.json");
         write_json(&path, &index)?;
@@ -248,20 +289,40 @@ impl Charts<'_> {
             None,
             self.canceled,
         )?);
+        if request["workflow"]["workflow_id"] == "parameter_matrix" {
+            super::matrix::publish(self, matrix, &review_rows)?;
+        }
+        Ok(())
+    }
+
+    fn publish_detail(
+        &mut self,
+        candidate: &str,
+        request: &Value,
+        row: &Value,
+        strategy: &Value,
+        tables: &Map<String, Value>,
+        hashes: &Value,
+    ) -> Result<Map<String, Value>, String> {
+        let canonical = display(&self.snapshot.join("canonical_result_bundle.json"));
         let context = json!({
-            "run_id":self.run,"backtest_id":self.candidate,"label":self.candidate,"asset":"PORTFOLIO","result_type":"portfolio",
+            "run_id":self.run,"backtest_id":candidate,"label":candidate,"asset":"PORTFOLIO","result_type":"portfolio",
             "time":[],"session_labels":[],"open":[],"high":[],"low":[],"close":[],"equity":[],
             "strategy_summary":strategy,"parameter_summary":request["workflow"]["resolved_parameters"],
             "data_quality":{"expected_symbols":request["data_requirements"]["symbols"],
                 "loaded_symbols":request["data_requirements"]["symbols"],"missing_symbols":[]},
             "metrics_matrix":row,"source_hashes":hashes,"artifact_source_refs":[canonical],"generated_at":self.now
         });
-        let mut detail = crate::detail::project_columnar_backtest_detail_for_storage(serde_json::from_value(json!({
-            "context":context,"columnar_source":{"run_id":self.run,"candidate_id":self.candidate,
-                "managed_root":self.snapshot.join("managed_artifacts"),"tables":tables},
-            "response_budget":{"curve_limit":2000,"initial_row_limit":50}
-        })).map_err(error)?)?;
+        let mut detail = crate::detail::project_columnar_backtest_detail_for_storage(
+            serde_json::from_value(json!({
+                "context":context,"columnar_source":{"run_id":self.run,"candidate_id":candidate,
+                    "managed_root":self.snapshot.join("managed_artifacts"),"tables":tables},
+                "response_budget":{"curve_limit":2000,"initial_row_limit":50}
+            }))
+            .map_err(error)?,
+        )?;
         detail["projection_revision"] = json!("indexed_detail.v3");
+        let audit = super::matrix::interval_metrics(&detail["rebalance_rows"]);
         let mut refs = Map::new();
         let mut shared = Map::new();
         if let Some(data) = detail
@@ -309,20 +370,40 @@ impl Charts<'_> {
             }
             refs.insert(field.into(), descriptor);
         }
-        let path = self.chart.join("backtest_detail.json");
+        let path = self.chart.join(format!(
+            "backtest_detail_{:x}.json",
+            Sha256::digest(candidate.as_bytes())
+        ));
         write_json(
             &path,
             &json!({"schema_version":"backtest_detail_index.v2",
-            "contract_id":"lo2cin4bt.backtest_detail_index.v2","run_id":self.run,"backtest_id":self.candidate,
+            "contract_id":"lo2cin4bt.backtest_detail_index.v2","run_id":self.run,"backtest_id":candidate,
             "payload":detail,"section_refs":refs,"shared_series_refs":shared}),
         )?;
         self.records.push(artifact(
             self.app,
             &path,
             "backtest_detail_bundle_json",
-            Some(self.candidate),
+            Some(candidate),
             self.canceled,
         )?);
-        Ok(())
+        Ok(audit)
     }
+}
+
+pub(super) fn ranked<'a>(rows: &'a [Value], metric: &str) -> Vec<&'a Value> {
+    let mut ranked: Vec<_> = rows.iter().filter(|row| row[metric].is_number()).collect();
+    ranked.sort_by(|left, right| {
+        right[metric]
+            .as_f64()
+            .unwrap()
+            .partial_cmp(&left[metric].as_f64().unwrap())
+            .unwrap()
+            .then_with(|| {
+                left["backtest_id"]
+                    .as_str()
+                    .cmp(&right["backtest_id"].as_str())
+            })
+    });
+    ranked
 }

@@ -101,7 +101,10 @@ impl ResultReads {
         let value = match &query {
             Query::Backtest(_, candidate, view) => backtests::project(&mut source, candidate, view),
             Query::Portfolio(_, candidate) => parameter_matrix::portfolio(&mut source, candidate),
-            Query::FixedMatrix(_, view) => parameter_matrix::fixed_matrix(&mut source, repo, *view),
+            Query::FixedMatrix(_, view) => {
+                parameter_matrix::committed_matrix(&mut source, repo, *view)
+                    .or_else(|| parameter_matrix::fixed_matrix(&mut source, repo, *view))
+            }
         }?;
         let evidence = source.evidence;
         if !unchanged(root, &evidence) {

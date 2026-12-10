@@ -67,6 +67,38 @@ pub(super) fn portfolio(source: &mut Source<'_>, candidate: &str) -> Option<Valu
     }))
 }
 
+pub(super) fn committed_matrix(source: &mut Source<'_>, repo: &Path, view: View) -> Option<Value> {
+    if !matches!(view, View::Default { .. }) {
+        return None;
+    }
+    let workspace = repo.join("workspace");
+    let wfa = workspace.join("wfa");
+    safe_directory(&workspace)?;
+    match wfa.symlink_metadata() {
+        Ok(_) => safe_directory(&wfa)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    if file_generation(&wfa.join("parameter-review-templates.json")) != Some(None) {
+        return None;
+    }
+    let payload = source.artifact(&source.chart("parameter_matrix_payload.json"))?;
+    if payload["schema_version"] != "3.8"
+        || payload["contract_id"] != "lo2cin4bt-app-parameter-heatmap-payload-v2"
+        || payload["run_id"] != source.run
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    for row in payload["rows"].as_array()? {
+        let id = row["backtest_id"].as_str()?;
+        if !source.has_candidate(id) || !ids.insert(id) {
+            return None;
+        }
+    }
+    Some(payload)
+}
+
 // A fixed run has no candidates to rank. The worker owns matrix research,
 // including filtering/scoring and the default template store when present.
 pub(super) fn fixed_matrix(source: &mut Source<'_>, repo: &Path, view: View) -> Option<Value> {

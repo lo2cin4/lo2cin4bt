@@ -1874,7 +1874,7 @@ def test_unified_market_data_ingress_cli_matches_app_contracts(tmp_path: Path, p
 @pytest.mark.parametrize(
     ("feature", "code"),
     [("python_extension", "python_extension"), ("broker_sdk", "broker_sdk"),
-     ("network", "provider_contract"), ("matrix", "workflow_contract")],
+     ("unsupported_provider", "provider_contract"), ("rolling", "workflow_contract")],
 )
 def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: str) -> None:
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
@@ -1887,9 +1887,11 @@ def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: s
         config["computed_fields"][0]["op"] = "extension.dual-threshold.confirm"
     elif feature == "broker_sdk":
         config["data"]["provider"] = "ibkr"
-    elif feature == "matrix":
+    elif feature == "rolling":
         config["data"]["provider"] = "csv"
-        config["platform"]["workflow_id"] = "parameter_matrix"
+        config["platform"]["workflow_id"] = "rolling_validation"
+    else:
+        config["data"]["provider"] = "unsupported"
     result = _ENGINE_SERVICE_CLIENT.request(
         "execute", {"content": json.dumps(config)}, operation="desktop_backtest_execute",
     )
@@ -1898,15 +1900,22 @@ def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: s
     assert result["reason"]
 
 
-def test_cold_native_single_csv_matches_python_autorunner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("workflow", "explicit_selection"),
+    [("single_backtest", False), ("parameter_matrix", False), ("parameter_matrix", True)],
+    ids=["single", "single-axis", "explicit-grid"],
+)
+def test_cold_native_csv_matches_python_autorunner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, explicit_selection: bool,
 ) -> None:
     import pyarrow.parquet as pq
     from jsonschema import Draft202012Validator
     from websockets.sync.client import connect
 
+    from app.api.service import AppAPIService
     from app.runtime.result_package import ResultPackageStore
     from app.runtime.runtime import AppRuntimeService
+    from runtime_contracts.windows_path_io import io_path
     from tests.support.bounded_historical_candidate_fixture import _fixture_config, _write_csv_inputs
 
     root = tmp_path / "native"
@@ -1921,10 +1930,23 @@ def test_cold_native_single_csv_matches_python_autorunner(
     )
     fields, dates = _write_csv_inputs(config_dir, periods=85)
     config, path = _fixture_config(config_dir, fields, dates, filename="single.json")
-    config["platform"].update(workflow_id="single_backtest", run_type="test")
+    config["platform"].update(workflow_id=workflow, run_type="test")
     config.update(parameter_domains={}, combo_limits={})
     for field, period in zip(config["computed_fields"], (2, 9), strict=True):
         field["period"] = period
+    suffixes = ["fixed"]
+    if workflow == "parameter_matrix":
+        config["parameter_domains"] = {"short_ma": {"type": "set", "values": [2, 5]}}
+        config["computed_fields"][0]["period"] = {"param_ref": "short_ma"}
+        suffixes = ["short_ma_2", "short_ma_5"]
+    if explicit_selection:
+        config["parameter_domains"]["long_ma"] = {"type": "set", "values": [8, 9]}
+        config["computed_fields"][1]["period"] = {"param_ref": "long_ma"}
+        config["combo_limits"]["execution_selection"] = [
+            {"short_ma": 2, "long_ma": 8}, {"short_ma": 5, "long_ma": 9},
+        ]
+        suffixes = ["long_ma_8_short_ma_2", "long_ma_9_short_ma_5"]
+    candidates = [f"{config['metadata']['strategy_id']}:{workflow}:{suffix}" for suffix in suffixes]
     raw = json.dumps(config).encode()
     path.write_bytes(raw)
 
@@ -1956,43 +1978,50 @@ def test_cold_native_single_csv_matches_python_autorunner(
                 while time.monotonic() < deadline:
                     event = json.loads(stream.recv(timeout=10))
                     events.append(event)
-                    if event["type"] == "job_finished":
+                    if event["type"] in {"job_finished", "job_failed", "job_canceled"}:
                         break
             native_seconds = time.perf_counter() - started
             assert events[-1]["type"] == "job_finished", events
             assert events[-1]["status"] == "completed", events
             assert any(event.get("stage") == "backtester" for event in events), events
+            if workflow == "parameter_matrix":
+                progress = [event.get("progress") or {} for event in events]
+                assert {1, 2} <= {event.get("candidate_completed") for event in progress}
+                assert sum(event.get("step") == "market_data_ingress" for event in progress) == 1
             run = events[-1]["run_id"]
             status, _, body = _request(gateway.port, f"/api/app/batches/{batch['batch_id']}")
             assert status == 200, body
             completed = json.loads(body)
             assert completed["status"] == "completed" and completed["jobs"][0]["run_id"] == run
             app_root = root / "outputs/app"
-            candidate = f"{config['metadata']['strategy_id']}:single_backtest:fixed"
-            backtest = quote(candidate, safe="")
             outs = {}
-            for key, endpoint in {
+            endpoints = {
                 "command": "/api/app/command-center",
                 "selector": "/api/app/metrics/runs",
                 "overview": f"/api/app/metrics/{run}/overview",
-                "series": f"/api/app/metrics/{run}/series?{urlencode({'candidate_ids': candidate})}",
-                "detail": f"/api/app/backtests/{run}/{backtest}",
+                "series": f"/api/app/metrics/{run}/series?{urlencode({'candidate_ids': ','.join(candidates)})}",
+                **{f"detail_{i}": f"/api/app/backtests/{run}/{quote(candidate, safe='')}"
+                   for i, candidate in enumerate(candidates)},
                 "ai": f"/api/app/ai-readable/{run}",
-            }.items():
+            }
+            if workflow == "parameter_matrix":
+                endpoints["matrix"] = f"/api/app/metrics/{run}/parameter-matrix"
+            for key, endpoint in endpoints.items():
                 headers.clear()
                 status, _, body = _request(gateway.port, endpoint, response_headers=headers)
                 assert status == 200 and headers.get(READ_SIDE_HEADER) == "native", (endpoint, headers, body)
                 outs[key] = json.loads(body)
             assert run in {row["run_id"] for row in outs["command"]["successful_runs"]}
-            assert run in {row["run_id"] for row in outs["selector"]}
-            assert outs["series"]["series"][0]["backtest_id"] == candidate
-            assert outs["detail"]["backtest_id"] == candidate
+            assert next(row for row in outs["selector"] if row["run_id"] == run)["candidate_count"] == len(candidates)
+            assert {item["backtest_id"] for item in outs["series"]["series"]} == set(candidates)
+            for i, candidate in enumerate(candidates):
+                assert outs[f"detail_{i}"]["backtest_id"] == candidate
             assert outs["ai"]["run_id"] == run
             assert json.loads(_request(gateway.port, HEALTH)[2])["python_worker_ready"] is False
             assert not marker.exists()
 
     package = ResultPackageStore(app_root).load_committed(run)
-    assert [row["candidate_id"] for row in package["candidates"]] == [candidate]
+    assert [row["candidate_id"] for row in package["candidates"]] == candidates
     canonical = json.loads(
         (app_root / "run_snapshots" / run / "canonical_result_bundle.json").read_bytes(),
     )
@@ -2016,16 +2045,155 @@ def test_cold_native_single_csv_matches_python_autorunner(
 
     key = "portfolio_matrix_summary_json"
     keys = ("total_return", "cagr", "max_drawdown", "sharpe", "trade_count", "final_equity")
-    native_row, = json.loads(artifact_path(app_root, package, key).read_bytes())["rows"]
-    python_row, = json.loads(artifact_path(python_app, python_package, key).read_bytes())["rows"]
-    native_stats = {key: native_row[key] for key in keys}
-    assert native_stats == {key: python_row[key] for key in keys}
+
+    def stats(app, result_package):
+        return {row["backtest_id"]: {name: row[name] for name in keys}
+                for row in json.loads(artifact_path(app, result_package, key).read_bytes())["rows"]}
+
+    native_stats = stats(app_root, package)
+    assert native_stats == stats(python_app, python_package)
+    if workflow == "parameter_matrix":
+        expected = AppAPIService(python_root, product_root=REPO_ROOT).parameter_matrix(baseline["run_id"])
+        matrix = outs["matrix"]
+        for field in ("schema_version", "contract_id", "execution_counts", "ranking_config", "axis_values"):
+            assert matrix[field] == expected[field], field
+        matrix_fields = (
+            *keys, "backtest_id", "params", "rank", "trade_outcome_basis", "result_materialization",
+            "rebalance_count", "win_rate", "profit_factor", "local_plateau_score", "robust_score", "stability_score",
+        )
+        assert [{field: row[field] for field in matrix_fields} for row in matrix["rows"]] == [
+            {field: row[field] for field in matrix_fields} for row in expected["rows"]
+        ]
+        native_index = Path(matrix["shared_artifact_metadata"]["index_path"])
+        baseline_index = Path(expected["shared_artifact_metadata"]["index_path"])
+
+        native_rows = pq.ParquetFile(io_path(native_index)).read().to_pylist()
+        python_rows = pq.ParquetFile(io_path(baseline_index)).read().to_pylist()
+
+        def index_facts(rows):
+            return sorted((row["candidate_id"], row["table_name"], row["row_count"]) for row in rows)
+
+        assert index_facts(native_rows) == index_facts(python_rows)
+        for role in canonical["bundle_paths"]:
+            native_path, = {row["path"] for row in native_rows if row["table_name"] == role}
+            python_path, = {row["path"] for row in python_rows if row["table_name"] == role}
+            native_result_table = pq.ParquetFile(io_path(Path(native_path))).read()
+            python_result_table = pq.ParquetFile(io_path(Path(python_path))).read()
+            assert native_result_table.equals(python_result_table, check_metadata=True), role
+        python_canonical = json.loads(
+            artifact_path(python_app, python_package, "canonical_result_bundle_json").read_bytes(),
+        )
+        assert canonical["result_hashes"] == python_canonical["result_hashes"]
+        print(f"Exact result hashes and {len(canonical['bundle_paths'])} shared result Parquet tables")
     kind = "metricstracker_parquet"
-    native_table = pq.read_table(artifact_path(app_root, package, kind))
-    python_table = pq.read_table(artifact_path(python_app, python_package, kind))
-    assert native_table.equals(python_table)
-    print(f"single CSV: native={native_seconds:.6f}s python={python_seconds:.6f}s "
+    native_table = pq.ParquetFile(io_path(artifact_path(app_root, package, kind))).read()
+    python_table = pq.ParquetFile(io_path(artifact_path(python_app, python_package, kind))).read()
+    assert native_table.equals(python_table, check_metadata=True)
+    print(f"{workflow} CSV: native={native_seconds:.6f}s python={python_seconds:.6f}s "
           f"ws_events={len(events)} native_reads={len(outs)} metrics_rows={native_table.num_rows} {native_stats}")
+
+
+def test_cold_native_csv_backtests_compose_without_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from uuid import uuid4
+
+    from websockets.sync.client import connect
+
+    from tests.support.bounded_historical_candidate_fixture import _fixture_config, _write_csv_inputs
+
+    root = tmp_path / "native"
+    configs = root / "workspace/runs"
+    configs.mkdir(parents=True)
+    marker = root / "python-started"
+    (root / "main.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8",
+    )
+    fields, dates = _write_csv_inputs(configs, periods=85)
+    paths = []
+    for short in (2, 5):
+        config, path = _fixture_config(configs, fields, dates, filename=f"sma-{short}.json")
+        config["metadata"]["strategy_id"] = f"chain_sma_{short}"
+        config["platform"].update(workflow_id="single_backtest", run_type="test")
+        config.update(parameter_domains={}, combo_limits={})
+        for field, period in zip(config["computed_fields"], (short, 9), strict=True):
+            field["period"] = period
+        path.write_text(json.dumps(config), encoding="utf-8")
+        paths.append(path)
+
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(REPO_ROOT.parent / ".cache/rust-target"))
+    assert not (root / ".venv").exists()
+    ports = _ephemeral_ports()
+
+    def native(path, payload=None, headers=None):
+        response_headers = {}
+        status, content_type, body = _request(
+            ports[0], path, method="GET" if payload is None else "POST", payload=payload,
+            headers=headers, response_headers=response_headers,
+        )
+        assert (status, response_headers.get(READ_SIDE_HEADER)) == (200, "native"), (path, body)
+        return json.loads(body) if "json" in content_type else body
+
+    def complete(batch):
+        url = f"{HOST}:{ports[0]}"
+        with connect(f"ws://{url}/api/app/batches/{batch['batch_id']}/stream", origin=f"http://{url}") as stream:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                event = json.loads(stream.recv(timeout=10))
+                if event["type"] in {"job_finished", "job_failed", "job_canceled"}:
+                    assert event["status"] == "completed", event
+                    return event["run_id"]
+        pytest.fail("Native workflow did not complete")
+
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as gateway:
+            assert not json.loads(gateway.health_body)["python_worker_ready"]
+            sources = []
+            base = "/api/app/compositions"
+            for path in paths:
+                run = complete(native("/api/app/batches", {"module": "autorunner", "config_paths": [str(path)]}))
+                candidates = native(f"{base}/sources/{run}/candidates")["rows"]
+                candidate, = candidates
+                snapshot = root / "outputs/app/run_snapshots" / run
+                bundle = json.loads((snapshot / "canonical_result_bundle.json").read_bytes())
+                result, = bundle["candidates"]
+                assert result["strategy_id"] == candidate["candidate_id"]
+                registry = native(f"/api/app/ai-readable/{run}")["run_registry"]
+                config_bytes = json.dumps(
+                    result["config"], sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                ).encode()
+                sources.append({"identity": {
+                    "run_id": run,
+                    "candidate_id": candidate["candidate_id"],
+                    "parameter_hash": hashlib.sha256(config_bytes).hexdigest(),
+                    "data_version": registry["market_data_bundle_id"],
+                    "result_hash": result["run_validation"]["result_validation"]["result_hash"].removeprefix("sha256:"),
+                }, "weight_bps": 5000})
+            composition = complete(native(base, {
+                "schema_version": "strategy_composition_job.v1",
+                "name": "Native CSV equal weight SMA",
+                "sources": sources,
+                "config": {
+                    "schema_version": "strategy_composition.v1",
+                    "mode": "initial_only",
+                    "rebalance_schedule": None,
+                    "rebalance_fee_bps": 0,
+                    "risk_free_rate_annual": 0.04,
+                    "rolling_window": 5,
+                    "rolling_pairs": [[0, 1]],
+                    "valuation_mode": "unconverted_return_index",
+                },
+            }, headers={"Idempotency-Key": uuid4().hex}))
+            result = f"{base}/{composition}"
+            assert native(result)["weights_bps"] == [5000, 5000]
+            assert native(result + "/charts")
+            assert native(result + "/tables/composition_equity")["rows"][0]["equity"] == 100
+            assert native(result + "/export")
+            assert not json.loads(_request(ports[0], HEALTH)[2])["python_worker_ready"]
+            assert not marker.exists()
+            print(f"Chained composition {composition} completed with two committed CSV sources at 5000/5000 bps")
 
 
 def test_selected_replay_native_admission_and_execution(

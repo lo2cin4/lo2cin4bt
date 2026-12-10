@@ -1,8 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use arrow_array::{RecordBatch, StringArray, TimestampNanosecondArray};
+use arrow_schema::{DataType, Field, Schema, TimeUnit};
+use parquet::arrow::ArrowWriter;
 use serde_json::{json, Map, Value};
 
 use super::Submission;
+use crate::static_exchange_calendars::{
+    static_calendar_metadata, static_sessions_in_range, StaticCalendarId,
+};
 
 const TEMPLATE: &str = include_str!(
     "../../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
@@ -79,7 +86,28 @@ fn input_path(submission: &Submission, value: &Value) -> Result<PathBuf, String>
         .join(path))
 }
 
-pub(super) fn plan(submission: &Submission, request: &Value) -> Result<Value, String> {
+pub(super) struct Plan {
+    payload: Value,
+    session_table: Option<RecordBatch>,
+}
+
+impl Plan {
+    pub(super) fn materialize(mut self, snapshot: &Path) -> Result<Value, String> {
+        if let Some(batch) = self.session_table {
+            let path = snapshot.join("ingress_session_windows.parquet");
+            let file = std::fs::File::create_new(&path).map_err(super::publication::error)?;
+            let mut writer = ArrowWriter::try_new(file, batch.schema(), None)
+                .map_err(super::publication::error)?;
+            writer.write(&batch).map_err(super::publication::error)?;
+            writer.close().map_err(super::publication::error)?;
+            self.payload["session_window_authority"]["table_path"] = json!(path);
+        }
+        self.payload["output_dir"] = json!(snapshot.join("market_data_bundle"));
+        Ok(self.payload)
+    }
+}
+
+pub(super) fn plan(submission: &Submission, request: &Value) -> Result<Plan, String> {
     let requirements = &request["data_requirements"];
     let options = &requirements["provider_config"];
     let clock = &requirements["bar_time"];
@@ -95,36 +123,26 @@ pub(super) fn plan(submission: &Submission, request: &Value) -> Result<Value, St
         .as_str()
         .ok_or("Missing execution calendar")?;
     let mut authority = options["session_window_authority"].clone();
-    if authority["calendar_id"] != calendar {
-        return Err("File execution requires a matching session window authority".into());
-    }
-    authority["table_path"] = json!(input_path(submission, &authority["table_path"])?);
-    let mut fields = Map::new();
-    let mut provider = None;
-    for field in OHLCV {
-        let value = &options[field];
-        let path = input_path(submission, file_path(value))?;
-        let format = format(&path)?;
-        if provider
-            .replace(format)
-            .is_some_and(|previous| previous != format)
-        {
-            return Err("Mixed file formats require the worker".into());
-        }
-        fields.insert(field.into(), json!({"path":path,"format":format,
-            "time_column":value["time_column"].as_str().filter(|s| !s.is_empty()).unwrap_or("Time")}));
-    }
-    let provider = provider.unwrap();
-    if requirements["provider"] != "file" && requirements["provider"] != provider {
-        return Err("Primary provider and OHLCV file formats differ".into());
-    }
-    if stream["source"]["provider_id"] != provider && stream["source"]["provider_id"] != "file" {
-        return Err("Execution stream provider and OHLCV file formats differ".into());
+    let provider = requirements["provider"]
+        .as_str()
+        .ok_or("Missing provider")?;
+    if stream["source"]["provider_id"] != provider {
+        return Err("Execution stream provider differs from the primary provider".into());
     }
     if !requirements["request_coverage"].is_null() {
         return Err("Explicit request coverage requires the worker".into());
     }
-    let connector = format!("{provider}_rust_v1");
+    let connector = if provider == "yfinance" {
+        crate::yahoo_market_data_ingress::YAHOO_CONNECTOR_ID.to_owned()
+    } else {
+        format!("{provider}_rust_v1")
+    };
+    let local = matches!(provider, "csv" | "parquet");
+    let source = if local {
+        file_source(submission, options, stream_id, provider, &connector)?
+    } else {
+        network_source(submission, requirements, stream, &connector)?
+    };
     let mut manifest: Value = serde_json::from_str(TEMPLATE).map_err(super::publication::error)?;
     let columns = &stream["timestamp_semantics"];
     let bar = &stream["bar_spec"];
@@ -147,6 +165,20 @@ pub(super) fn plan(submission: &Submission, request: &Value) -> Result<Value, St
     let calendar_table = format!("session_windows.{calendar}");
     let calendar_file = format!("session_windows_{}.parquet", calendar.to_ascii_lowercase());
     let mut table = manifest["tables"]["session_windows"]["XNYS"].clone();
+    let session_table = if authority.is_null() && !local {
+        let (evidence, batch) = static_authority(requirements, session, &table["ordered_fields"])?;
+        authority = evidence;
+        manifest["calendars"][calendar]["rules_version"] = authority["rules_version"].clone();
+        manifest["calendars"][calendar]["logical_rows_hash"] =
+            authority["logical_rows_hash"].clone();
+        Some(batch)
+    } else {
+        if authority["calendar_id"] != calendar {
+            return Err("Execution requires a matching session window authority".into());
+        }
+        authority["table_path"] = json!(input_path(submission, &authority["table_path"])?);
+        None
+    };
     table["table_id"] = json!(calendar_table);
     table["path"] = json!(calendar_file);
     manifest["tables"]["session_windows"] = json!({calendar:table});
@@ -162,14 +194,180 @@ pub(super) fn plan(submission: &Submission, request: &Value) -> Result<Value, St
             calendar_table:[{"kind":"file_chunk","unit_id":calendar_file,"ordinal":1,"logical_rows_hash":zero}]
         }
     });
-    Ok(json!({
-        "schema_version":"desktop_market_data_ingress.v1","run_id":submission.run_id,"module":"autorunner",
-        "draft_manifest":manifest,"session_window_authority":authority,"batch_rows":8192,
-        "source":{"provider":provider,"request":{
-            "schema_version":format!("{provider}_market_data_ingress_request.v1"),
-            "mode":"wide_ohlcv","source_identity":{"source_id":stream_id,"provider_id":provider,"connector_id":connector},
-            "field_paths":fields,"max_decoded_batch_bytes":64 * 1024 * 1024,
-            "cancellation":{"token_id":submission.run_id,"checkpoint":"between_batches"}
-        }}
-    }))
+    Ok(Plan {
+        payload: json!({
+            "schema_version":"desktop_market_data_ingress.v1","run_id":submission.run_id,"module":"autorunner",
+            "draft_manifest":manifest,"session_window_authority":authority,"batch_rows":8192,
+            "source":source
+        }),
+        session_table,
+    })
+}
+
+fn static_authority(
+    requirements: &Value,
+    session: &Value,
+    fields: &Value,
+) -> Result<(Value, RecordBatch), String> {
+    let error = super::publication::error;
+    let id =
+        StaticCalendarId::parse_strict(session["calendar_id"].as_str().ok_or("Missing calendar")?)
+            .map_err(error)?;
+    let metadata = static_calendar_metadata(id.clone());
+    if session["timezone"] != metadata.timezone {
+        return Err("Execution timezone differs from the registered calendar".into());
+    }
+    if requirements["calendar"].is_object()
+        || !requirements["calendar_overrides"].is_null()
+        || !requirements["asset_calendars"].is_null()
+    {
+        return Err("Custom execution calendars require worker orchestration".into());
+    }
+    let start = provider_date(requirements, "start_date")?.date_naive();
+    let end_inclusive =
+        (provider_date(requirements, "end_date")? - chrono::Duration::nanoseconds(1)).date_naive();
+    let windows = static_sessions_in_range(id, start, end_inclusive).map_err(error)?;
+    if windows.is_empty() || windows.len() > 40_000 {
+        return Err("Execution calendar is empty or exceeds the native session budget".into());
+    }
+    let timestamp = DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()));
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("calendar_id", DataType::Utf8, false),
+        Field::new("session_label", DataType::Utf8, false),
+        Field::new("open_timestamp", timestamp.clone(), false),
+        Field::new("close_timestamp", timestamp, false),
+        Field::new("session_kind", DataType::Utf8, false),
+    ]));
+    let timestamps = |close| {
+        let values = windows
+            .iter()
+            .map(|window| {
+                if close {
+                    window.close_utc
+                } else {
+                    window.open_utc
+                }
+                .timestamp_nanos_opt()
+                .ok_or("Calendar timestamp exceeds nanosecond bounds")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, String>(TimestampNanosecondArray::from(values).with_timezone("UTC"))
+    };
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec![
+                metadata.calendar_id.as_str();
+                windows.len()
+            ])),
+            Arc::new(StringArray::from_iter_values(
+                windows.iter().map(|window| &window.session_label),
+            )),
+            Arc::new(timestamps(false)?),
+            Arc::new(timestamps(true)?),
+            Arc::new(StringArray::from(vec!["regular"; windows.len()])),
+        ],
+    )
+    .map_err(super::publication::error)?;
+    let fields = serde_json::from_value(fields.clone()).map_err(super::publication::error)?;
+    let hash = crate::market_data_logical_hash::logical_record_batch_hash(&batch, fields)?;
+    Ok((
+        json!({"calendar_id":metadata.calendar_id,"rules_version":metadata.source_rules_version,
+        "logical_rows_hash":hash}),
+        batch,
+    ))
+}
+
+fn provider_date(requirements: &Value, key: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    let value = requirements[key]
+        .as_str()
+        .ok_or("Missing provider request window")?;
+    crate::strategy_compiler::instant(value).map_err(super::publication::error)
+}
+
+fn file_source(
+    submission: &Submission,
+    options: &Value,
+    stream_id: &Value,
+    provider: &str,
+    connector: &str,
+) -> Result<Value, String> {
+    let mut fields = Map::new();
+    for field in OHLCV {
+        let value = &options[field];
+        let path = input_path(submission, file_path(value))?;
+        if format(&path)? != provider {
+            return Err("Primary provider and OHLCV file formats differ".into());
+        }
+        fields.insert(field.into(), json!({"path":path,"format":provider,
+            "time_column":value["time_column"].as_str().filter(|s| !s.is_empty()).unwrap_or("Time")}));
+    }
+    Ok(json!({"provider":provider,"request":{
+        "schema_version":format!("{provider}_market_data_ingress_request.v1"),
+        "mode":"wide_ohlcv","source_identity":{"source_id":stream_id,"provider_id":provider,"connector_id":connector},
+        "field_paths":fields,"max_decoded_batch_bytes":64 * 1024 * 1024,
+        "cancellation":{"token_id":submission.run_id,"checkpoint":"between_batches"}
+    }}))
+}
+
+fn network_source(
+    submission: &Submission,
+    requirements: &Value,
+    stream: &Value,
+    connector: &str,
+) -> Result<Value, String> {
+    let provider = requirements["provider"]
+        .as_str()
+        .ok_or("Missing provider")?;
+    let settings = &requirements["provider_config"]["provider_options"];
+    if settings.as_object().is_some_and(|settings| {
+        settings
+            .iter()
+            .any(|(key, value)| provider != "binance" || key != "market_type" || value != "spot")
+    }) || !stream["source"]["market_type"].is_null() && stream["source"]["market_type"] != "spot"
+    {
+        return Err("Network options require unsupported provider evidence".into());
+    }
+    let date = |key| {
+        provider_date(requirements, key)
+            .map(|instant| instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+    };
+    let start = date("start_date")?;
+    let end = date("end_date")?;
+    let spec = &stream["bar_spec"];
+    let step = spec["step"]
+        .as_u64()
+        .filter(|step| *step > 0)
+        .ok_or("Missing bar step")?;
+    let unit = spec["unit"].as_str().ok_or("Missing bar unit")?;
+    if provider == "yfinance" {
+        if unit != "day"
+            || step != 1
+            || requirements["bar_time"]["price_model"]["price_basis"] != "raw"
+        {
+            return Err("Yahoo Finance desktop ingress requires raw daily bars".into());
+        }
+        return Ok(
+            json!({"provider":provider,"start":start,"end_exclusive":end,
+            "source_identity":stream["stream_id"],"max_attempts":3}),
+        );
+    }
+    let (suffix, seconds) = match unit {
+        "second" => ("s", 1),
+        "minute" => ("m", 60),
+        "hour" => ("h", 3600),
+        "day" => ("d", 86400),
+        _ => return Err("Unsupported exchange bar unit".into()),
+    };
+    let mut request = json!({"schema_version":format!("{provider}_market_data_ingress_request.v1"),
+        "provider_id":provider,"connector_id":connector,"source_identity":stream["stream_id"],
+        "start":start,"end":end,"max_live_bytes":64 * 1024 * 1024,"max_attempts":3,
+        "cancellation":{"token_id":submission.run_id,"checkpoint":"between_batches"}});
+    if provider == "binance" {
+        request["interval"] = json!(format!("{step}{suffix}"));
+    } else {
+        request["granularity_seconds"] =
+            json!(step.checked_mul(seconds).ok_or("Bar step overflow")?);
+    }
+    Ok(json!({"provider":provider,"request":request}))
 }

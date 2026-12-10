@@ -122,6 +122,18 @@ pub(crate) fn run(
     })
 }
 
+#[cfg(test)]
+pub(super) fn run_with_yahoo_transport(
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+    transport: &mut impl YahooChartTransport,
+) -> Result<Value, String> {
+    execute(serde_json::from_value(payload).map_err(err)?, canceled, progress, |input| {
+        yahoo_execution(input, transport, false)
+    })
+}
+
 struct YahooExecution<'a> {
     stream: &'a crate::market_data_kernel::ExecutionStream,
     resolver: &'a ExecutionTimeResolver,

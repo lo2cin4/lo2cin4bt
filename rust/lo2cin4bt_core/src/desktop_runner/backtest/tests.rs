@@ -22,23 +22,15 @@ fn unsupported_sources_and_workflows_fall_back_before_compilation() {
 
 #[test]
 fn sidecar_admission_checks_compiler_evidence_roles() {
-    let request = json!({"data_requirements":{"provider":"binance"}});
     let plan = |role| json!({"required_evidence":["execution_rows","session_windows",role]});
-    assert!(sidecar_boundary(&request, &plan("execution_stream.account_inputs")).is_none());
     for role in [
         "reference_rows.rate",
         "stock_basis_action_evidence",
         "cash_execution_evidence",
+        "execution_stream.account_inputs",
     ] {
         assert_eq!(
-            sidecar_boundary(&request, &plan(role)).unwrap()["code"],
-            "unsupported_sidecar"
-        );
-    }
-    for provider in ["csv", "parquet", "yfinance", "coinbase"] {
-        let request = json!({"data_requirements":{"provider":provider}});
-        assert_eq!(
-            sidecar_boundary(&request, &plan("execution_stream.account_inputs")).unwrap()["code"],
+            sidecar_boundary(&plan(role)).unwrap()["code"],
             "unsupported_sidecar"
         );
     }
@@ -85,8 +77,6 @@ fn resolved_perpetual_candidates_rebind_account_identity_and_hash() {
         assert_ne!(result["request_hash"], compiled["request_hash"]);
         prepared_plan(&result).unwrap();
     }
-    config["data"]["provider"] = json!("csv");
-    assert_eq!(submit(&config)["code"], "workflow_contract");
 }
 
 #[test]
@@ -174,4 +164,126 @@ fn cancellation_during_ingress_removes_the_owned_snapshot() {
             0
         );
     }
+}
+
+#[test]
+fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let config_path = root.path().join("yahoo.json");
+    let mut config: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/weight_baseline/qqq_sma_cross.json"
+    ))
+    .unwrap();
+    config["platform"]["workflow_id"] = json!("single_backtest");
+    config["universe"]["symbols"] = json!(["AAA"]);
+    config["parameter_domains"] = json!({});
+    config["combo_limits"] = json!({});
+    config["simulation"]["account"]["balance_mode"] = json!("normalized_equity");
+    config["computed_fields"][0]["period"] = json!(2);
+    config["computed_fields"][1]["period"] = json!(3);
+    config["data"].as_object_mut().unwrap().remove("benchmark");
+    config["data"]["start_date"] = json!("2024-03-08");
+    config["data"]["end_date"] = json!("2024-03-14");
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    assert!(![2424, 2425].contains(&listener.local_addr().unwrap().port()));
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut connection = loop {
+            match listener.accept() {
+                Ok((connection, _)) => break connection,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("Yahoo mock was not contacted: {error}"),
+            }
+        };
+        connection.set_nonblocking(false).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&connection);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(
+            line.starts_with("GET /AAA?") && line.contains("interval=1d"),
+            "{line}"
+        );
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let timestamps = [
+            "2024-03-08T14:30:00Z",
+            "2024-03-11T13:30:00Z",
+            "2024-03-12T13:30:00Z",
+            "2024-03-13T13:30:00Z",
+        ]
+        .map(|time| {
+            chrono::DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .timestamp()
+        });
+        let body = json!({"chart":{"error":null,"result":[{
+            "meta":{"symbol":"AAA","currency":"USD","exchangeTimezoneName":"America/New_York"},
+            "timestamp":timestamps,
+            "indicators":{"quote":[{"open":[100,101,99,105],"high":[110,110,110,110],
+                "low":[90,90,90,90],"close":[101,99,105,108],"volume":[1000,1000,1000,1000]}],
+                "adjclose":[{"adjclose":[101,99,105,108]}]}
+        }]}})
+        .to_string();
+        write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let result = run_with_ingress(
+        json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-yahoo",
+            "config_path":config_path,"config_filename":"yahoo.json","server_session_id":"test",
+            "owner_pid":std::process::id(),"owner_process_started_at":null}),
+        &|| false,
+        &|_| {},
+        &|plan, canceled, progress| {
+            let mut transport =
+                crate::yahoo_market_data_ingress::YahooReqwestTransport::with_base_url(&url)
+                    .map_err(publication::error)?;
+            super::super::market_data_ingress::run_with_yahoo_transport(
+                plan,
+                canceled,
+                progress,
+                &mut transport,
+            )
+        },
+    );
+    assert_eq!(
+        result.as_ref().unwrap()["status"],
+        "completed",
+        "{result:?}"
+    );
+    server.join().unwrap();
+    let app = root.path().join("outputs/app");
+    let registry =
+        super::super::selected_replay::read_json(&app.join("run_registry/native-yahoo.json"))
+            .unwrap();
+    let package =
+        super::super::selected_replay::read_json(&app.join("result_packages/native-yahoo.json"))
+            .unwrap();
+    assert_eq!(registry["status"], "completed");
+    assert_eq!(package["status"], "committed");
+    assert_eq!(package["candidates"].as_array().unwrap().len(), 1);
+    let manifest = super::super::selected_replay::read_json(Path::new(
+        registry["market_data_bundle_manifest"].as_str().unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(manifest["execution_stream"]["provider_id"], "yfinance");
+    assert_eq!(manifest["tables"]["execution_rows"]["row_count"], 4);
 }

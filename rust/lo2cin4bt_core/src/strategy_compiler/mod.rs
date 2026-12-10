@@ -3,6 +3,8 @@ mod normalize;
 mod plan;
 mod schema;
 
+pub(crate) use plan::axis;
+
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
@@ -302,7 +304,7 @@ fn date(s: &str) -> Result<NaiveDate, CompileError> {
         .ok_or_else(|| invalid(format!("invalid YYYY-MM-DD date: {s}")))
 }
 
-fn instant(s: &str) -> Result<DateTime<Utc>, CompileError> {
+pub(crate) fn instant(s: &str) -> Result<DateTime<Utc>, CompileError> {
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Ok(t.to_utc());
     }
