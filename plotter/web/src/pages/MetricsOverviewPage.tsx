@@ -976,7 +976,6 @@ function RankedMetricsOverview({ overviewQuery }: {
           {!cashOverview && !nativeOverview && <input className="text-input" placeholder={thresholdText(language, 'Win Rate')} value={minWinRate} onChange={(event) => { setMinWinRate(event.target.value); setPage(1) }} />}
           {!cashOverview && <input className="text-input" placeholder={thresholdText(language, nativeOverview ? 'Actual Fills' : 'Trades')} value={minTradeCount} onChange={(event) => { setMinTradeCount(event.target.value); setPage(1) }} />}
         </div>}
-        {cashOverview && <InfoHint label={language==='zh-Hant'?'交易品質':'Trade quality'} body={language==='zh-Hant'?'交易品質只顯示目前選取的回測，不能用來篩選整張表。':'Trade quality is shown only for the selected backtest and cannot be used to filter the whole table.'} />}
         <p className="mobile-table-hint">{t('common.scrollTable')}</p>
         <div className="data-table-wrap" role="region" aria-label={t('metricsOverview.strategyTable')} tabIndex={0}>
           <table className="data-table strategy-results overview-strategy-table">

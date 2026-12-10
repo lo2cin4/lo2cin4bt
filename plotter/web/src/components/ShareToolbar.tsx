@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { api } from '../api'
+import { api, AppApiError } from '../api'
 import type { Language } from '../i18n'
 import { useAppStore } from '../store'
 
@@ -33,6 +33,7 @@ export function ShareToolbar() {
   const [captureState, setCaptureState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
   const [capturePath, setCapturePath] = useState('')
   const [captureCount, setCaptureCount] = useState(0)
+  const [captureError, setCaptureError] = useState('')
   const labels = copy[language as Language]
 
   return (
@@ -57,6 +58,7 @@ export function ShareToolbar() {
         onClick={async () => {
           setCaptureState('running')
           setCapturePath('')
+          setCaptureError('')
           try {
             const result = await api.captureScreenshotBundle({
               run_id: selectedMetricsRunId,
@@ -66,7 +68,8 @@ export function ShareToolbar() {
             setCapturePath(String(result.output_dir || ''))
             setCaptureCount(result.files.length)
             setCaptureState('done')
-          } catch {
+          } catch (error) {
+            if (error instanceof AppApiError) setCaptureError(error.detail)
             setCaptureState('error')
           }
         }}
@@ -79,6 +82,7 @@ export function ShareToolbar() {
               ? labels.captureFailed
               : labels.capture}
       </button>
+      {captureError && <p className="share-capture-error" role="alert">{captureError}</p>}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useIsFetching } from '@tanstack/react-query'
 import type { CSSProperties, PropsWithChildren } from 'react'
 
@@ -34,6 +34,7 @@ function AppLoadingProgress() {
 
 export function AppShell({ children }: PropsWithChildren) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const mainRef = useRef<HTMLElement>(null)
   const language = useAppStore((state) => state.language)
   const setLanguage = useAppStore((state) => state.setLanguage)
   const [copilotOpen, setCopilotOpen] = useState(false)
@@ -70,6 +71,17 @@ export function AppShell({ children }: PropsWithChildren) {
   const toggleCopilot = useCallback(() => {
     setCopilotMounted(true)
     setCopilotOpen((open) => !open)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+  }, [pathname])
+
+  useEffect(() => {
+    const previous = window.history.scrollRestoration
+    window.history.scrollRestoration = 'manual'
+    return () => { window.history.scrollRestoration = previous }
   }, [])
 
   useEffect(() => {
@@ -122,8 +134,10 @@ export function AppShell({ children }: PropsWithChildren) {
       <div className="sidebar-cta-community">
         <div className="sidebar-cta-community-title">{t('sidebarCta.community')}</div>
         <div className="sidebar-cta-community-buttons">
-          <a href="https://t.me/lo2cin4group" target="_blank" rel="noreferrer">Telegram</a>
-          <a href="https://discord.gg/sSnZuq3DNu" target="_blank" rel="noreferrer">Discord</a>
+          <a href="https://t.me/lo2cin4group" target="_blank" rel="noreferrer"
+            aria-label={t('sidebarCta.telegram')} title={t('sidebarCta.telegram')}>Telegram</a>
+          <a href="https://discord.gg/sSnZuq3DNu" target="_blank" rel="noreferrer"
+            aria-label={t('sidebarCta.discord')} title={t('sidebarCta.discord')}>Discord</a>
         </div>
       </div>
     </section>
@@ -176,7 +190,7 @@ export function AppShell({ children }: PropsWithChildren) {
           </div>}
         </div>
       </aside>
-      <main className="app-main">
+      <main className="app-main" ref={mainRef}>
         {children}
       </main>
       <footer className="mobile-promotion">{promotion}</footer>

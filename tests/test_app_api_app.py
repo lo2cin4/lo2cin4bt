@@ -1422,6 +1422,27 @@ def test_frontend_static_assets_can_appear_after_app_start(tmp_path: Path) -> No
     assert "window.__lo2cin4bt_test" in asset.text
 
 
+def test_screenshot_node_discovers_portable_install_without_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.service import _resolve_screenshot_node
+
+    repo = tmp_path / "data/trading/lo2cin4bt/Repo"
+    repo.mkdir(parents=True)
+    node = tmp_path / "env/tools/nodejs/node.exe"
+    node.parent.mkdir(parents=True)
+    node.touch()
+    override = tmp_path / "custom-node.exe"
+    override.touch()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setenv("LO2CIN4BT_NODE_EXE", str(tmp_path / "missing.exe"))
+    monkeypatch.chdir(repo)
+
+    assert _resolve_screenshot_node(repo, windows=True) == str(node)
+    monkeypatch.setenv("LO2CIN4BT_NODE_EXE", str(override))
+    assert _resolve_screenshot_node(repo, windows=True) == str(override)
+
+
 @pytest.mark.parametrize(
     "result_type", ["portfolio", "single_asset", "cash_spot", "cash_ledger_only"]
 )
@@ -1464,21 +1485,15 @@ def test_screenshot_bundle_uses_run_scoped_output_and_requires_all_pngs(
     runner = tmp_path / "scripts" / "capture_screenshot_bundle.mjs"
     runner.parent.mkdir(parents=True, exist_ok=True)
     runner.write_text("", encoding="utf-8")
-    expected_names = {
-        "equity_curve.png",
-        "list.png",
-        "parameter_matrix.png",
-        "best_summary.png",
-        "metrics1.png",
-        "risk1.png",
-        "risk2.png",
-        "metrics2.png",
-        "metrics3.png",
-        "metrics4.png",
-    }
+    expected_names = {"equity_curve.png", "list.png", "parameter_matrix.png", "best_summary.png", "metrics2.png"}
+    if result_type in {"portfolio", "single_asset"}:
+        expected_names.add("risk1.png")
+    if result_type == "portfolio":
+        expected_names.update({"metrics1.png", "risk2.png", "metrics3.png", "metrics4.png"})
 
     def fake_run(command, **kwargs):
         assert "--capture-plan" not in command
+        assert command[command.index("--result-type") + 1] == result_type
         output_dir = Path(command[command.index("--output-dir") + 1])
         output_dir.mkdir(parents=True, exist_ok=True)
         for filename in expected_names:
@@ -1505,7 +1520,7 @@ def test_screenshot_bundle_uses_run_scoped_output_and_requires_all_pngs(
     assert manifest["run_id"] == run_id
     assert manifest["backtest_id"] == "candidate:one"
     assert manifest["mosaic"] is True
-    assert len(manifest["files"]) == 10
+    assert set(manifest["files"]) == expected_names
 
 
 @pytest.fixture

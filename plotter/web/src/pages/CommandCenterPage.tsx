@@ -165,9 +165,11 @@ export function CommandCenterPage() {
   const successfulRuns = Array.isArray(history.data?.successful_runs)
     ? history.data.successful_runs as SuccessfulRun[]
     : noRuns
-  const { latest, counts } = useMemo(() => {
+  const { latest, counts, sinceDate } = useMemo(() => {
     let latest: SuccessfulRun | undefined
     let latestTime = -Infinity
+    let earliestTime = Infinity
+    let sinceDate = ''
     const counts = { all: successfulRuns.length, autorunner: 0, validation_workflow: 0 }
     for (const run of successfulRuns) {
       if (run.module === 'autorunner' || run.module === 'validation_workflow') counts[run.module]++
@@ -176,8 +178,14 @@ export function CommandCenterPage() {
         latest = run
         latestTime = time
       }
+      const created = run.created_at || ''
+      const createdTime = Date.parse(created)
+      if (createdTime < earliestTime && /^\d{4}-\d{2}-\d{2}/.test(created)) {
+        earliestTime = createdTime
+        sinceDate = created.slice(0, 10)
+      }
     }
-    return { latest, counts }
+    return { latest, counts, sinceDate }
   }, [successfulRuns])
 
   const query = search.trim().toLowerCase()
@@ -222,20 +230,8 @@ export function CommandCenterPage() {
 
   const activeBatches = Array.isArray(data.active_batches) ? data.active_batches : []
   const live = data.resource_snapshot
-  const archive = history.data?.resource_snapshot
-  const breakdown = (counts?: Record<string, number>) => [
-    [t('workflow.factorAnalysis'), counts?.statanalyser ?? 0],
-    [t('workflow.backtests'), counts?.autorunner ?? 0],
-    [t('workflow.walkForward'), counts?.validation_workflow ?? 0],
-  ].map(([label, count]) => label + ' ' + count).join(' · ')
-
   const featured = latest && runHistoryLabel(latest, t, language)
   const destination = latest && runDestination(latest)
-  const systemDetails = archive && [
-    t('commandCenter.completedBreakdown') + ' · ' + breakdown(archive.completed_by_module),
-    t('commandCenter.failedBreakdown') + ' · ' + breakdown(archive.failed_by_module),
-    t('commandCenter.latestResult') + ' · ' + displayTimestamp(archive.latest_result_time),
-  ].join('\n')
 
   return (
     <div className="command-center-page">
@@ -287,13 +283,9 @@ export function CommandCenterPage() {
           </div>
           <dl className="cc-status">
             <div><dt>{t('commandCenter.running')}</dt><dd>{live.active_batch_count}</dd></div>
-            <div><dt>{t('commandCenter.completedJobs')}</dt><dd>{archive?.successful_runs ?? '—'}</dd></div>
-            <div><dt>{t('commandCenter.failed')}</dt><dd>{archive?.failed_runs ?? '—'}</dd></div>
+            <div><dt>{t('commandCenter.completedJobs')}</dt><dd>{history.data ? counts.all : '—'}</dd></div>
           </dl>
-          <small className="muted" title={systemDetails}>
-            {t('commandCenter.capacity')} {live.scheduler_capacity} · {t('commandCenter.cpu')} {live.cpu_count}
-            {systemDetails && <> · {t('commandCenter.moduleDetails')}</>}
-          </small>
+          {sinceDate && <time className="muted cc-since" dateTime={sinceDate}>{t('commandCenter.since').replace('{date}', sinceDate)}</time>}
         </section>
       </div>
 
@@ -353,7 +345,7 @@ export function CommandCenterPage() {
             <tr role="row">
               <th scope="col" className="cc-flow">{t('commandCenter.workflow')}</th>
               <th scope="col">{t('commandCenter.configFile')}</th>
-              <th scope="col">{t('common.status')}</th>
+              <th scope="col" className="cc-state">{t('common.status')}</th>
               <th scope="col" className="cc-time muted">{t('commandCenter.created')}</th>
               <th scope="col" className="cc-view">{t('commandCenter.view')}</th>
             </tr>

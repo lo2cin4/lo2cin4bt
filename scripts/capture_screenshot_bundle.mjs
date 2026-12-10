@@ -2,8 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-
-import { chromium } from '../plotter/web/node_modules/playwright/index.mjs'
+import { stripVTControlCharacters } from 'node:util'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '..')
@@ -14,6 +13,10 @@ function argument(name) {
     throw new Error(`Missing required argument: ${name}`)
   }
   return process.argv[index + 1]
+}
+
+function optionalArgument(name, fallback) {
+  return process.argv.includes(name) ? argument(name) : fallback
 }
 
 function routeUrl(baseUrl, route, runId, backtestId, mosaic) {
@@ -34,11 +37,10 @@ function routeUrl(baseUrl, route, runId, backtestId, mosaic) {
 async function waitForCaptureReady(page, sectionIds) {
   await page.waitForFunction((ids) => ids.every((id) => {
     const element = document.querySelector(`[data-screenshot-section="${id}"]`)
-    return element && element.getBoundingClientRect().height > 0
+    return element?.checkVisibility() && element.getBoundingClientRect().height > 0
+      && !element.querySelector('.chart-loading,.page-loading,.inline-loading')
+      && Array.from(element.querySelectorAll('.js-plotly-plot')).every(plot => Array.isArray(plot.data))
   }), sectionIds, { timeout: 30_000 })
-  await page.waitForFunction(() => !document.querySelector('.page-loading'), null, { timeout: 30_000 })
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('.js-plotly-plot')).every((plot) => Array.isArray(plot.data)), null, { timeout: 30_000 })
-  await page.waitForTimeout(300)
 }
 
 async function loadCapturePlan(filename, runId, backtestId) {
@@ -77,7 +79,7 @@ function nativeCaptureStatus({runId,backtestId,sectionId}) {
   if (state === 'unavailable') return reason.trim() ? {state,reason} : {state:'error',reason:'unavailable_without_reason'}
   if (state !== 'ready') return {state:'error',reason:reason || 'capture_invalid_or_error_state'}
   const bounds = section.getBoundingClientRect()
-  if (bounds.width <= 0 || bounds.height <= 0 || section.querySelector('.chart-loading,.page-loading')
+  if (!section.checkVisibility() || bounds.width <= 0 || bounds.height <= 0 || section.querySelector('.chart-loading,.page-loading')
     || !Array.from(section.querySelectorAll('.js-plotly-plot')).every(plot=>Array.isArray(plot.data))) return false
   return {state:'ready'}
 }
@@ -138,6 +140,43 @@ async function captureSectionGroup(page, sectionIds, outputPath, verifyNative) {
   }
 }
 
+async function launchCaptureBrowser() {
+  let chromium
+  try {
+    ({ chromium } = await import('../plotter/web/node_modules/playwright/index.mjs'))
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    throw new Error('Playwright is required for screenshot capture. Install the frontend dependencies in plotter/web.')
+  }
+
+  const installs = process.platform === 'win32'
+    ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean)
+    : []
+  const executables = [process.env.LO2CIN4BT_CHROME_PATH,
+    ...installs.map(directory => path.join(directory, 'Google/Chrome/Application/chrome.exe')),
+    ...installs.map(directory => path.join(directory, 'Microsoft/Edge/Application/msedge.exe')),
+  ].filter(Boolean)
+  const options = []
+  for (const executablePath of new Set(executables)) {
+    try {
+      await fs.access(executablePath)
+      options.push({ executablePath })
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+    }
+  }
+  options.push({}) // Playwright-managed Chromium.
+  let detail
+  for (const option of options) {
+    try {
+      return await chromium.launch({ headless: true, ...option })
+    } catch (error) {
+      detail ??= error.message.split('\n')[0]
+    }
+  }
+  throw new Error(`Could not launch a browser for screenshot capture. Install Chrome, Edge or Playwright Chromium, or set LO2CIN4BT_CHROME_PATH to a Chromium executable. ${detail}`)
+}
+
 async function main() {
   const baseUrl = argument('--base-url').replace(/\/$/, '')
   const runId = argument('--run-id')
@@ -147,32 +186,21 @@ async function main() {
   const plan = process.argv.includes('--capture-plan') ? await loadCapturePlan(argument('--capture-plan'),runId,backtestId) : null
   const contractPath = path.join(repoRoot, 'app', 'contracts', 'screenshot-bundle-v1.contract.json')
   const contract = plan || JSON.parse(await fs.readFile(contractPath, 'utf8'))
-  const chromeCandidates = [
-    process.env.LO2CIN4BT_CHROME_PATH,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-  ].filter(Boolean)
-  let executablePath
-  for (const candidate of chromeCandidates) {
-    try {
-      await fs.access(candidate)
-      executablePath = candidate
-      break
-    } catch {
-      // Continue to Playwright's bundled browser when available.
-    }
-  }
+  const resultType = optionalArgument('--result-type', 'portfolio')
+  const captures = contract.captures.filter(item => !item.result_types || item.result_types.includes(resultType))
   await fs.mkdir(outputDir, { recursive: true })
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
-  const page = await context.newPage()
+  const browser = await launchCaptureBrowser()
   const captured = []
   const skipped = []
   try {
+    const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
+    const page = await context.newPage()
     let activeRoute = ''
-    for (const capture of contract.captures) {
+    for (const capture of captures) {
       if (capture.route !== activeRoute) {
-        await page.goto(routeUrl(baseUrl, capture.route, runId, backtestId, mosaic), { waitUntil: 'networkidle', timeout: 30_000 })
+        await page.goto(routeUrl(baseUrl, capture.route, runId, backtestId, mosaic), { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        // A fixed titlebar can overlap a section when Chromium scrolls it into view.
+        await page.addStyleTag({ content: '.workbench-chrome { visibility: hidden }' })
         activeRoute = capture.route
       }
       const outputPath = path.join(outputDir, capture.filename)
@@ -203,6 +231,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  process.stderr.write(String(error?.stack || error))
+  process.stderr.write(stripVTControlCharacters(String(error?.message || error)))
   process.exitCode = 1
 })

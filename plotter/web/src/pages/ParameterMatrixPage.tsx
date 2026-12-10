@@ -891,9 +891,9 @@ export function ParameterMatrixPage() {
   if (query.error || fullQuery.error || !identitiesMatch) return <div className="page-stack"><MissingState message={t('parameterMatrix.noMatrix')} /><button className="inline-action-button shortlist-action-button" onClick={() => { query.refetch(); fullQuery.refetch() }}>{pm('重試', 'Retry')}</button></div>
   if (!payload) return <div className="page-error">{pm('無法載入參數研究資料。', 'Unable to load parameter research data.')}</div>
   if (payload.availability === 'no_parameter_domain') {
-    return <div className="page-stack"><p>{payload.source_row_count === 1 ? pm('本次只跑一套設定，沒有參數比較。','This run used one configuration; there is no parameter comparison.') : formatNoParameterReason(payload.reason, language)}</p><button className="inline-action-button" onClick={() => navigate({to:'/metrics/backtests',search:{runId}})}>{pm('查看回測','View backtest')}</button></div>
+    return <div className="page-stack" data-screenshot-section="parameter_matrix"><p>{payload.source_row_count === 1 ? pm('本次只跑一套設定，沒有參數比較。','This run used one configuration; there is no parameter comparison.') : formatNoParameterReason(payload.reason, language)}</p><button className="inline-action-button" onClick={() => navigate({to:'/metrics/backtests',search:{runId}})}>{pm('查看回測','View backtest')}</button></div>
   }
-  if ((payload.param_axes || []).length < 2 && !isTableOnlyParameterReview) return <MissingState message={t('parameterMatrix.notEnoughParams')} />
+  if ((payload.param_axes || []).length < 2 && !isTableOnlyParameterReview) return <div data-screenshot-section="parameter_matrix"><MissingState message={t('parameterMatrix.notEnoughParams')} /></div>
 
   const cellMetric = <label className="research-control-card"><div className="research-control-label">{pm('格內顯示', 'Cell metric')}</div><select className="text-input" value={objective} onChange={(event) => {objectiveSelection.current={runId,manual:true};setObjective(event.target.value)}}>{enrichmentPending && !(payload.objectives || []).includes(objective) && <option value={objective}>{dl(objective)}</option>}{(payload.objectives || []).map((item) => <option key={item} value={item}>{dl(item)}</option>)}</select></label>
 
@@ -1047,7 +1047,7 @@ export function ParameterMatrixPage() {
         <p className="mobile-table-hint">{t('common.scrollTable')}</p>
         <div className="matrix-comparison-scroll" role="region" aria-label={pm('組合比較','Candidate comparison')} tabIndex={0}><table className="data-table matrix-comparison-table craft-table" data-testid="matrix-comparison"><thead><tr>
           <th>{pm('參數','Parameters')}</th><th aria-sort={comparisonDirection==='desc'?'descending':'ascending'}><button className="matrix-sort-button" onClick={()=>setComparisonDirection(current=>current==='desc'?'asc':'desc')}>{dl(objective)} <span className="table-sort-indicator" key={comparisonDirection} aria-hidden="true">{comparisonDirection === 'asc' ? '▲' : '▼'}</span></button> <InfoHint label={pm('比較尺度','Comparison scale')} body={pm('全清單共用零基準與尺度；負值向左，缺值不畫條。排序不改保存排名。','All displayed candidates share one zero baseline and scale. Negative values extend left; missing values have no bar. Sorting does not change saved rank.')} /></th>
-          <th>{dl('total_return')}</th><th>{dl('max_drawdown')}</th><th>{tradeQualityLabel}</th>{portfolioIntervals && <th>{pm('調倉次數','Rebalance count')}</th>}<th>{pm('操作','Actions')}</th>
+          <th>{dl('total_return')}</th><th>{dl('max_drawdown')}</th><th>{tradeQualityLabel}</th>{portfolioIntervals && <th>{pm('調倉次數','Rebalance count')}</th>}<th className="table-center">{pm('操作','Actions')}</th>
         </tr></thead><tbody>{comparisonPageRows.map(row=>{
           const value=comparisonNumber(row[objective]),bar=comparisonScale.bar(value),params=(row.params || row.semantic_combo || {}) as Record<string,unknown>
           return <tr key={row.backtest_id} className={row.backtest_id===selectedCellRow?.backtest_id || row.backtest_id===detailCandidateId?'matrix-comparison-selected':''}>
@@ -1057,7 +1057,7 @@ export function ParameterMatrixPage() {
             <td className={`craft-key ${metricTone('max_drawdown',row.max_drawdown)}`} title={row.max_drawdown == null ? undefined : String(row.max_drawdown)}>{formatPercentMetric(row.max_drawdown)}</td>
             <td>{enrichmentPending ? t('common.loading.parameterMatrix') : <ExecutedMatrixTradeSummary runId={runId} row={row as unknown as HeatmapRow} resultType={String(row.result_type || payload.result_type || '')} zh={language==='zh-Hant'} />}</td>
             {portfolioIntervals && <td className="craft-dim">{formatMetric(row.rebalance_count)}</td>}
-            <td><div className="candidate-actions"><button className="inline-action-button" onClick={()=>openCandidateDetail(row.backtest_id)}>{pm('明細','Details')}</button><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}>{pm('回測','Backtest')}</button></div></td>
+            <td className="table-center"><div className="candidate-actions"><button className="inline-action-button" onClick={()=>openCandidateDetail(row.backtest_id)}>{pm('明細','Details')}</button><button className="inline-action-button" onClick={()=>navigate({to:'/metrics/backtests',search:{runId,backtestId:row.backtest_id}})}>{pm('回測','Backtest')}</button></div></td>
           </tr>
         })}</tbody></table></div>
         {comparisonSorted.length===0 && <p className="helper-text" role="status">{pm('沒有符合目前條件的組合。','No candidates match the current conditions.')}</p>}

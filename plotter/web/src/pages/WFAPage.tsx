@@ -1110,13 +1110,13 @@ export function WFAPage() {
               <thead>
                 <tr>
                   <th>{wfaLabelWithHelp(t('wfa.family'), 'family')}</th>
-                  <th>{wfaLabelWithHelp(wf('獨立參數組', 'Unique Sets'), 'unique_sets')}</th>
-                  <th>{isRollingValidation ? wf('驗證視窗', 'Validated windows') : wfaLabelWithHelp(t('wfa.selectedWindows'), 'selected_windows')}</th>
+                  <th className="wfa-number">{wfaLabelWithHelp(wf('獨立參數組', 'Unique Sets'), 'unique_sets')}</th>
+                  <th className="wfa-number">{isRollingValidation ? wf('驗證視窗', 'Validated windows') : wfaLabelWithHelp(t('wfa.selectedWindows'), 'selected_windows')}</th>
                   <th>{wfaLabelWithHelp(wf('代表組合', 'Representative Set'), 'representative_set')}</th>
-                  <th>{wfaLabelWithHelp(wf('平均 OOS 夏普', 'Avg OOS Sharpe'), 'avg_oos_sharpe')}</th>
-                  <th>{wfaLabelWithHelp(wf('平均 OOS 卡瑪', 'Avg OOS Calmar'), 'avg_oos_calmar')}</th>
-                  <th>{wfaLabelWithHelp(isOosRatioLabel, 'average_oos_is')}</th>
-                  <th>
+                  <th className="wfa-number">{wfaLabelWithHelp(wf('平均 OOS 夏普', 'Avg OOS Sharpe'), 'avg_oos_sharpe')}</th>
+                  <th className="wfa-number">{wfaLabelWithHelp(wf('平均 OOS 卡瑪', 'Avg OOS Calmar'), 'avg_oos_calmar')}</th>
+                  <th className="wfa-number">{wfaLabelWithHelp(isOosRatioLabel, 'average_oos_is')}</th>
+                  <th className="wfa-number">
                     {wf('穩定度', 'Stability')}
                     <InfoHint
                       side="left"
@@ -1130,13 +1130,13 @@ export function WFAPage() {
                 {(query.data.cluster_summary.clusters || []).map((cluster: any) => (
                   <tr key={cluster.cluster_id}>
                     <td>{cluster.cluster_id}</td>
-                    <td>{cluster.unique_set_count ?? cluster.size}</td>
-                    <td>{cluster.selected_window_count ?? '-'}</td>
+                    <td className="wfa-number">{cluster.unique_set_count ?? cluster.size}</td>
+                    <td className="wfa-number">{cluster.selected_window_count ?? '-'}</td>
                     <td><span className="mosaic-private-text" data-private-strategy>{mosaic ? wf('已遮罩', 'Hidden') : comboLabel(cluster.representative_params || {}, language)}</span></td>
-                    <td>{cluster.mean_oos_sharpe?.toFixed?.(2) ?? '-'}</td>
-                    <td>{cluster.mean_oos_calmar?.toFixed?.(2) ?? '-'}</td>
-                    <td>{cluster.mean_oos_is_ratio?.toFixed?.(2) ?? '-'}</td>
-                    <td>{cluster.stability_std?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{cluster.mean_oos_sharpe?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{cluster.mean_oos_calmar?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{cluster.mean_oos_is_ratio?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{cluster.stability_std?.toFixed?.(2) ?? '-'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1153,13 +1153,13 @@ export function WFAPage() {
                   <th>{wfaLabelWithHelp(wf('語義組合', 'Semantic Set'), 'semantic_set')}</th>
                   <th>{wfaLabelWithHelp(t('wfa.family'), 'family')}</th>
                   <th>{wfaLabelWithHelp(t('wfa.selectionEvidence'), 'selection_evidence')}</th>
-                  <th>{wfaLabelWithHelp(t('wfa.selectedWindows'), 'selected_windows')}</th>
-                  <th>{metricLabelWithHelp(averageIsMetricLabel)}</th>
-                  <th>{metricLabelWithHelp(averageOosMetricLabel)}</th>
-                  <th>{metricLabelWithHelp(wf('樣本外(OOS) > 0', 'OOS > 0'), oosPositiveHelpBody)}</th>
-                  <th>{wfaLabelWithHelp(t('wfa.worstOos'), 'worst_oos')}</th>
-                  {totalRiskGateEvents > 0 ? <th>{wfaLabelWithHelp(t('wfa.riskGates'), 'risk_gates')}</th> : null}
-                  <th>{wfaLabelWithHelp(t('wfa.robustScore'), 'robust_score')}</th>
+                  <th className="wfa-number">{wfaLabelWithHelp(t('wfa.selectedWindows'), 'selected_windows')}</th>
+                  <th className="wfa-number">{metricLabelWithHelp(averageIsMetricLabel)}</th>
+                  <th className="wfa-number">{metricLabelWithHelp(averageOosMetricLabel)}</th>
+                  <th className="wfa-number">{metricLabelWithHelp(wf('樣本外(OOS) > 0', 'OOS > 0'), oosPositiveHelpBody)}</th>
+                  <th className="wfa-number">{wfaLabelWithHelp(t('wfa.worstOos'), 'worst_oos')}</th>
+                  {totalRiskGateEvents > 0 ? <th className="wfa-number">{wfaLabelWithHelp(t('wfa.riskGates'), 'risk_gates')}</th> : null}
+                  <th className="wfa-number">{wfaLabelWithHelp(t('wfa.robustScore'), 'robust_score')}</th>
                   <th>
                     {t('wfa.reviewResult')}
                     <InfoHint
@@ -1180,18 +1180,18 @@ export function WFAPage() {
                       </td>
                       <td>{group.clusterId !== null && group.clusterId !== undefined ? group.clusterId : '-'}</td>
                       <td>{isRollingValidation ? wf('固定策略，沒有排名', 'Fixed policy; no ranking') : selectionEvidenceLabel(group.inclusionReason, language)}</td>
-                      <td>{group.selectedWindowCount ?? group.rows.length}</td>
-                      <td>{(selectedMetricFamily === 'sharpe' ? group.avg_is_sharpe : group.avg_is_calmar)?.toFixed?.(2) ?? '-'}</td>
-                    <td>{(selectedMetricFamily === 'sharpe' ? group.avg_oos_sharpe : group.avg_oos_calmar)?.toFixed?.(2) ?? '-'}</td>
-                    <td>{formatPercent(group.rows.length ? group.rows.filter((row) => {
+                      <td className="wfa-number">{group.selectedWindowCount ?? group.rows.length}</td>
+                      <td className="wfa-number">{(selectedMetricFamily === 'sharpe' ? group.avg_is_sharpe : group.avg_is_calmar)?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{(selectedMetricFamily === 'sharpe' ? group.avg_oos_sharpe : group.avg_oos_calmar)?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{formatPercent(group.rows.length ? group.rows.filter((row) => {
                       const value = row[oosKey]
                       return typeof value === 'number' && Number.isFinite(value) && value > 0
                     }).length / group.rows.length : null)}</td>
-                    <td>{formatMetric(group.rows.map((row) => row[oosKey]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value)).reduce<number | null>((worst, value) => worst === null || value < worst ? value : worst, null))}</td>
+                    <td className="wfa-number">{formatMetric(group.rows.map((row) => row[oosKey]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value)).reduce<number | null>((worst, value) => worst === null || value < worst ? value : worst, null))}</td>
                     {totalRiskGateEvents > 0 ? (
-                      <td>{group.rows.reduce((sum, row) => sum + (Number(row.oos_risk_gate_event_count || 0) || 0), 0)}</td>
+                      <td className="wfa-number">{group.rows.reduce((sum, row) => sum + (Number(row.oos_risk_gate_event_count || 0) || 0), 0)}</td>
                     ) : null}
-                    <td>{group.robust_score?.toFixed?.(2) ?? '-'}</td>
+                    <td className="wfa-number">{group.robust_score?.toFixed?.(2) ?? '-'}</td>
                     <td>
                       {group.accepted ? t('wfa.pass') : group.acceptanceReasons.length ? t('wfa.needsReview') : '-'}
                       <InfoHint

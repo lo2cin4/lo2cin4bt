@@ -120,6 +120,40 @@ def _matrix_executable_hash(process, path: Path) -> str:
     return digest
 
 
+def _resolve_screenshot_node(repo_root: Path, *, windows: bool = os.name == "nt") -> str:
+    def is_executable(path: Path) -> bool:
+        return path.is_file() and (windows or os.access(path, os.X_OK))
+
+    override = os.getenv("LO2CIN4BT_NODE_EXE")
+    if override:
+        path = Path(override).expanduser()
+        if is_executable(path):
+            return str(path.resolve())
+
+    if node := shutil.which("node"):
+        return node
+
+    portable = Path("env/tools/nodejs") / ("node.exe" if windows else "bin/node")
+    for parent in (repo_root, *repo_root.parents):
+        if is_executable(path := parent / portable):
+            return str(path)
+
+    if windows:
+        for variable, relative in (
+            ("ProgramFiles", "nodejs/node.exe"),
+            ("ProgramFiles(x86)", "nodejs/node.exe"),
+            ("LOCALAPPDATA", "Programs/nodejs/node.exe"),
+        ):
+            if directory := os.getenv(variable):
+                if is_executable(path := Path(directory) / relative):
+                    return str(path)
+
+    raise RuntimeError(
+        "Node.js is required to capture screenshot bundles. Install Node.js or set "
+        "LO2CIN4BT_NODE_EXE to its executable."
+    )
+
+
 class AppAPIService:
     def __init__(self, repo_root: Path, *, product_root: Path | None = None):
         self.repo_root = Path(repo_root).resolve()
@@ -338,7 +372,9 @@ class AppAPIService:
         self.registry.load_registry_entry(run_id)
         backtest_id = self._canonical_backtest_id(run_id, backtest_id)
         detail = self.backtest_detail(run_id, backtest_id)
-        result_type = detail.get('result_type')
+        result_type = detail.get('result_type') or 'single_asset'
+        if detail.get('contract_id') == 'lo2cin4bt-app-portfolio-detail-payload-v1':
+            result_type = 'portfolio'
         if (detail.get('run_id', run_id) != run_id
             or detail.get('backtest_id', detail.get('candidate_id', backtest_id)) != backtest_id):
             raise ValueError('Screenshot detail identity differs from selected candidate')
@@ -354,23 +390,23 @@ class AppAPIService:
         if not contract_path.exists() or not runner_path.exists():
             raise FileNotFoundError("Screenshot bundle contract or runner is missing")
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
-        captures = [item for item in contract.get('captures', [])
-                    if not native or materialization in item.get('materializations', [])]
+        capture_definitions = contract.get('captures', [])
+        if native:
+            captures = [item for item in capture_definitions if materialization in item.get('materializations', [])]
+        else:
+            captures = [item for item in capture_definitions if 'result_types' not in item or result_type in item['result_types']]
         expected_filenames = [
             str(item.get("filename", ""))
             for item in captures
             if isinstance(item, dict) and item.get("filename")
         ]
         if (not expected_filenames or len(set(expected_filenames)) != len(expected_filenames)
-            or any(not re.fullmatch(r'[A-Za-z0-9_-]+\.png', name) for name in expected_filenames)
-            or not native and len(expected_filenames) != 10):
+            or any(not re.fullmatch(r'[A-Za-z0-9_-]+\.png', name) for name in expected_filenames)):
             raise ValueError(
                 "Screenshot bundle contract has invalid or duplicate PNG files"
             )
 
-        node_executable = shutil.which("node")
-        if not node_executable:
-            raise RuntimeError("Node.js is required to capture screenshot bundles")
+        node_executable = _resolve_screenshot_node(self.repo_root)
         capture_id = (
             f"{datetime.now().astimezone().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}"
         )
@@ -394,6 +430,8 @@ class AppAPIService:
         ]
         if final_dir.exists() or staging_dir.exists():
             raise FileExistsError('Screenshot destination already exists')
+        if not native:
+            command.extend(['--result-type', result_type])
         try:
             if native:
                 staging_dir.mkdir()
@@ -408,7 +446,8 @@ class AppAPIService:
                 command,
                 cwd=self.repo_root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=180,
                 check=False,
             )

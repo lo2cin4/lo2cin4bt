@@ -1475,18 +1475,18 @@ function PortfolioBacktestDetail({
                   <thead>
                     <tr>
                       <th>{bt('年份', 'Year')}</th>
-                      <th>{bt('報酬', 'Return')}</th>
-                      <th>{bt('期初資金', 'Start Equity')}</th>
-                      <th>{bt('期末資金', 'End Equity')}</th>
+                      <th className="table-number">{bt('報酬', 'Return')}</th>
+                      <th className="table-number">{bt('期初資金', 'Start Equity')}</th>
+                      <th className="table-number">{bt('期末資金', 'End Equity')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {yearlyReturnRows.map((row: any) => (
                       <tr key={row.period}>
                         <td>{row.period}</td>
-                        <td className={toneClass('total_return', row.return)}>{formatMetric('total_return', row.return)}</td>
-                        <td>{formatNumber(row.start_equity)}</td>
-                        <td>{formatNumber(row.end_equity)}</td>
+                        <td className={`table-number ${toneClass('total_return', row.return)}`}>{formatMetric('total_return', row.return)}</td>
+                        <td className="table-number">{formatNumber(row.start_equity)}</td>
+                        <td className="table-number">{formatNumber(row.end_equity)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1692,11 +1692,11 @@ function PortfolioBacktestDetail({
                   <tr>
                     <th>{eventTimeColumnLabel}</th>
                     <th>{eventAssetsLabel}</th>
-                    <th>{eventCountColumnLabel}</th>
-                    <th>{eventTurnoverLabel}</th>
-                    <th>{bt('成本率', 'Cost Rate')}</th>
-                    <th>{bt('交易成本', 'Trade Cost')}</th>
-                    <th>{bt('資金值', 'Equity')}</th>
+                    <th className="table-number">{eventCountColumnLabel}</th>
+                    <th className="table-number">{eventTurnoverLabel}</th>
+                    <th className="table-number">{bt('成本率', 'Cost Rate')}</th>
+                    <th className="table-number">{bt('交易成本', 'Trade Cost')}</th>
+                    <th className="table-number">{bt('資金值', 'Equity')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1704,11 +1704,11 @@ function PortfolioBacktestDetail({
                     <tr key={`${row.Time || row.time}-${index}`}>
                       <td>{formatExchangeTime(row)}</td>
                       <td><span className="mosaic-private-text" data-private-strategy>{rowText(rowValue(row, 'Selected_assets', 'selected_assets', 'Target_assets', 'target_assets'))}</span></td>
-                      <td>{formatWhole(rowValue(row, 'Selected_count', 'selected_count', 'Holdings_count', 'holdings_count'))}</td>
-                      <td>{formatMetric('total_return', rowValue(row, 'Turnover', 'turnover'))}</td>
-                      <td>{formatRatePercent(rowValue(row, 'Cost_rate', 'cost_rate'))}</td>
-                      <td>{formatFixed(rowValue(row, 'Trade_cost', 'trade_cost'))}</td>
-                      <td>{formatFixed(rowValue(row, 'Equity_value', 'equity_value'))}</td>
+                      <td className="table-number">{formatWhole(rowValue(row, 'Selected_count', 'selected_count', 'Holdings_count', 'holdings_count'))}</td>
+                      <td className="table-number">{formatMetric('total_return', rowValue(row, 'Turnover', 'turnover'))}</td>
+                      <td className="table-number">{formatRatePercent(rowValue(row, 'Cost_rate', 'cost_rate'))}</td>
+                      <td className="table-number">{formatFixed(rowValue(row, 'Trade_cost', 'trade_cost'))}</td>
+                      <td className="table-number">{formatFixed(rowValue(row, 'Equity_value', 'equity_value'))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1749,11 +1749,11 @@ function PortfolioBacktestDetail({
                 <th>{eventTimeColumnLabel}</th>
                 <th>{bt('資產', 'Asset')}</th>
                 <th>{bt('動作', 'Action')}</th>
-                <th>{bt('調整前權重', 'Before Weight')}</th>
-                <th>{bt('目標權重', 'Target Weight')}</th>
-                <th>{bt('交易變化', 'Trade Delta')}</th>
-                <th>{bt('成本', 'Cost')}</th>
-                <th>{bt('單筆盈利', 'Trade PnL')}</th>
+                <th className="table-number">{bt('調整前權重', 'Before Weight')}</th>
+                <th className="table-number">{bt('目標權重', 'Target Weight')}</th>
+                <th className="table-number">{bt('交易變化', 'Trade Delta')}</th>
+                <th className="table-number">{bt('成本', 'Cost')}</th>
+                <th className="table-number">{bt('單筆盈利', 'Trade PnL')}</th>
               </tr>
             </thead>
             <tbody>
@@ -1762,11 +1762,11 @@ function PortfolioBacktestDetail({
                   <td>{formatExchangeTime(row)}</td>
                   <td><span className="mosaic-private-text" data-private-strategy>{row.Asset || row.asset || '-'}</span></td>
                   <td>{row.Action || row.action || '-'}</td>
-                  <td>{formatMetric('total_return', row.Before_weight ?? row.before_weight)}</td>
-                  <td>{formatMetric('total_return', row.Target_weight ?? row.target_weight)}</td>
-                  <td>{formatMetric('total_return', row.Trade_delta ?? row.trade_delta)}</td>
-                  <td>{asNumber(row.Allocated_cost ?? row.allocated_cost)?.toFixed(2) ?? '-'}</td>
-                  <td>{formatOptionalPercent(row.Trade_pnl_pct ?? row.trade_pnl_pct)}</td>
+                  <td className="table-number">{formatMetric('total_return', row.Before_weight ?? row.before_weight)}</td>
+                  <td className="table-number">{formatMetric('total_return', row.Target_weight ?? row.target_weight)}</td>
+                  <td className="table-number">{formatMetric('total_return', row.Trade_delta ?? row.trade_delta)}</td>
+                  <td className="table-number">{asNumber(row.Allocated_cost ?? row.allocated_cost)?.toFixed(2) ?? '-'}</td>
+                  <td className="table-number">{formatOptionalPercent(row.Trade_pnl_pct ?? row.trade_pnl_pct)}</td>
                 </tr>
               ))}
             </tbody>
@@ -1849,8 +1849,8 @@ function CashNativeProjection({ runId, backtestId, language }: { runId: string; 
     {query.error ? <p className="page-error">{zh ? "無法讀取明細。" : "Details could not be read."}</p> : null}
     {query.data?.available === false ? <p>{zh ? "這份舊結果未保存這類明細。" : "This older result did not retain these details."}</p> : null}
     {query.data?.available ? <><p>{zh ? "本頁／全部" : "This page / all"}: {query.data.rows.length} / {query.data.pagination?.row_count}</p>
-      <div className="table-scroll"><table className="data-table"><thead><tr>{fields.map(([key,chinese,english]) => <th key={key}>{zh ? chinese : english}</th>)}</tr></thead><tbody>{query.data.rows.map(row => <tr key={String(row.event_id ?? row.fill_id ?? row.cycle_id ?? row.order_id) + ':' + String(row.record_order)} tabIndex={0} onKeyDown={event=>{if(event.key==='Enter')setSelected(row)}} onClick={() => setSelected(row)}>
-        {fields.map(([key]) => <td key={key}>{['order_id','fill_id','cycle_id'].includes(key) && value(row,key)!=='—' ? <TrackingId value={value(row,key)} language={language} /> : value(row,key)}</td>)}
+      <div className="table-scroll"><table className="data-table"><thead><tr>{fields.map(([key,chinese,english]) => <th key={key} className={key.endsWith('_atoms') ? 'table-number' : undefined}>{zh ? chinese : english}</th>)}</tr></thead><tbody>{query.data.rows.map(row => <tr key={String(row.event_id ?? row.fill_id ?? row.cycle_id ?? row.order_id) + ':' + String(row.record_order)} tabIndex={0} onKeyDown={event=>{if(event.key==='Enter')setSelected(row)}} onClick={() => setSelected(row)}>
+        {fields.map(([key]) => <td key={key} className={key.endsWith('_atoms') ? 'table-number' : undefined}>{['order_id','fill_id','cycle_id'].includes(key) && value(row,key)!=='—' ? <TrackingId value={value(row,key)} language={language} /> : value(row,key)}</td>)}
       </tr>)}</tbody></table></div>
       <div className="account-record-pager"><button className="ghost-button" disabled={page === 1} onClick={() => setPage(page - 1)}>{zh ? '上一頁' : 'Previous'}</button><button className="ghost-button" disabled={!query.data.pagination?.has_next} onClick={() => setPage(page + 1)}>{zh ? '下一頁' : 'Next'}</button></div>
       </> : null}
@@ -2005,7 +2005,7 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
     queryFn:({signal})=>api.metricsSeries(runId,[candidateId],signal),enabled:valid,retry:false,...TRANSIENT_QUERY})
   const seriesValid=validCashPerformanceSeries(link,query.data),series=seriesValid?query.data?.series?.[0]:null
   const row=valid?overview.rows.find((r:any)=>r.backtest_id===candidateId):null
-  return <BacktestPerformance language={language} actions={<InfoHint label={text('帳戶淨值','Account value')} body={text('帳戶淨值是現金加持倉的總值。此曲線使用已核對的績效資料，與下方未換算的原始帳本數值分開。','Account value is cash plus the value of positions. This curve uses verified performance data, separately from the unconverted ledger values below.')} />} summary={<div>
+  return <BacktestPerformance language={language} actions={<InfoHint label={text('帳戶淨值','Account value')} body={text('帳戶淨值是現金加持倉的總值。此曲線使用已核對的績效資料，與下方未換算的原始帳本數值分開。','Account value is cash plus the value of positions. This curve uses verified performance data, separately from the unconverted ledger values below.')} />} summary={<div data-screenshot-section="best_summary">
     {!link?.available ? <p data-testid="cash-performance-unavailable" role={link && link.status==='error'?'alert':'status'} title={link?.reason}>{text('未提供通過核驗的正式績效報告；帳本與估值表仍保留。','No verified formal performance report; ledger and valuation tables remain available.')}</p>
       : !valid ? <p role="alert" className="page-error" data-testid="cash-performance-error">{text('績效報告與所選結果不符，暫不顯示指標或曲線。','The performance report does not match the selected result; metrics and curve are not shown.')}</p> :
 <><BacktestIdentity language={language} testId="cash-snapshot-identity" title={detail.strategy_summary?.display_label || detail.label || candidateId}>
@@ -2185,6 +2185,7 @@ export function BacktestsPage() {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const search = useRouterState({ select: (state) => state.location.search }) as Record<string, string | undefined>
+  const screenshotCapture = search.captureScreenshot === '1'
   const mosaic = useAppStore((state) => state.shareMosaicMode) || search.captureMosaic === '1'
   const selectedMetricsRunId = useAppStore((state) => state.selectedMetricsRunId)
   const setSelectedMetricsRunId = useAppStore((state) => state.setSelectedMetricsRunId)
@@ -2284,16 +2285,17 @@ export function BacktestsPage() {
     ...TRANSIENT_QUERY,
   })
   const deferredDetail = initialDetailQuery.data?.data_delivery?.mode === 'portfolio_candidate_summary'
+  const loadFullDetail = deferredDetail && (screenshotCapture || expandedCandidate === candidateKey)
   const detailQuery = useQuery({
     queryKey: ['backtest-detail', runId, backtestId],
     queryFn: ({ signal }) => api.backtestDetail(runId, backtestId, signal),
-    enabled: Boolean(deferredDetail && expandedCandidate === candidateKey),
+    enabled: loadFullDetail,
     ...TRANSIENT_QUERY,
   })
   const loadedDetail = deferredDetail ? detailQuery.data : initialDetailQuery.data
   useEffect(() => {
-    if (loadedDetail || (deferredDetail && expandedCandidate === candidateKey)) preloadPlotly()
-  }, [loadedDetail, deferredDetail, expandedCandidate, candidateKey])
+    if (loadedDetail || loadFullDetail) preloadPlotly()
+  }, [loadedDetail, loadFullDetail])
 
   const outcomeSection = loadedDetail?.result_type === 'portfolio' ? 'closed_trade_rows' : 'trade_rows'
   const outcomeTotalRows = nonNegativeCount(loadedDetail?.data_delivery?.sections?.[outcomeSection]?.total_rows)
@@ -2447,7 +2449,7 @@ export function BacktestsPage() {
   if (!detail) return detailError(null)
   if (detail?.result_type === 'cash_ledger_only') {
     const formalAvailable=validCashPerformanceContext(detail,overviewQuery.data,runId,backtestId)
-    return <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language}>{sections => <BacktestReportLayout
+    return <CashNativeAnalysis detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language}>{sections => <BacktestReportLayout captureRiskTrades
         performance={<CashNativePerformance detail={detail} overview={overviewQuery.data} runId={runId} candidateId={backtestId} language={language} />}
         price={<NativePricePanel key={JSON.stringify([runId,backtestId])} kind="cash" runId={runId} candidateId={backtestId} language={language} />}
         riskReturns={sections.riskReturns} trades={sections.trades}
@@ -2514,7 +2516,7 @@ export function BacktestsPage() {
   const benchmarkKeys = ['bah_total_return', 'bah_cagr', 'bah_sharpe', 'bah_calmar', 'excess_return']
 
   const performanceHero = () => (
-      <section data-screenshot-section={native ? 'perpetual_summary' : undefined} data-capture-state={native ? 'ready' : undefined}>{native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格比較不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : null}
+      <section data-screenshot-section={native ? 'perpetual_summary' : 'best_summary'} data-capture-state={native ? 'ready' : undefined}>{native ? <InfoHint label={t('backtests.contextPanels')} body={bt('未提供的指標不可用；成交筆數、已平倉交易與舊版交易次數的定義不同，不互相代填。市場價格比較不代表買入持有績效。','Unprovided metrics are unavailable. Fill counts and completed trades have different definitions from legacy trade counts and cannot replace them. Market price references are not buy-and-hold performance.')} /> : null}
         <div className="snapshot-hero-shell">
           <BacktestIdentity language={language} title={detail.strategy_summary?.display_label || detail.label}>
               {native ? nativeHeader.map(([label, value]) => (
@@ -2552,7 +2554,7 @@ export function BacktestsPage() {
   )
 
   const tradeSummary = native ? <SelectedNativeAnalysis detail={detail} runId={runId} candidateId={backtestId} language={language} /> : null
-  if (native) return <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language} tradeSummary={memberEmbed ? tradeSummary : undefined}>
+  if (native) return <PerpetualBacktestSections key={`${runId}:${backtestId}`} runId={runId} candidateId={backtestId} detail={detail} language={language} screenshotCapture={screenshotCapture} tradeSummary={memberEmbed ? tradeSummary : undefined}>
     {(sections) => <BacktestReportLayout className="perpetual-native-capture" nativeIdentity={{runId,candidateId:backtestId}}
       performance={<BacktestPerformance language={language} summary={performanceHero()} curve={sections.equity} benchmark={<AccountBenchmarkSummary detail={detail} strategy={{backtest_id:backtestId,...metrics}} runId={runId} candidateId={backtestId} language={language} />} />}
       price={sections.price} riskReturns={sections.equityReport}
@@ -2563,7 +2565,7 @@ export function BacktestsPage() {
   const equitySeries = detail.equity_series || []
   const ohlcRows = detail.ohlc || []
 
-  return <BacktestReportLayout
+  return <BacktestReportLayout captureRiskTrades
     performance={<BacktestPerformance language={language} summary={performanceHero()} curve={<SectionCard
         title={t('backtests.equityVsBenchmark')}
         actions={
@@ -2761,34 +2763,34 @@ export function BacktestsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>{bt('排名', 'Rank')}</th>
+                <th className="table-center">{bt('排名', 'Rank')}</th>
                 <th>{bt('資產', 'Asset')}</th>
                 <th>{bt('方向', 'Side')}</th>
                 <th>{bt('入場時間', 'Entry Time')}</th>
                 <th>{bt('出場時間', 'Exit Time')}</th>
-                <th>{bt('入場價格', 'Entry Price')}</th>
-                <th>{bt('出場價格', 'Exit Price')}</th>
-                <th>{bt('持有期', 'Holding Period')}</th>
-                <th>{bt('每單位價差盈虧', 'Price PnL / Unit')}</th>
-                <th>{bt('交易報酬', 'Trade Return')}</th>
-                <th>{bt('資金值', 'Equity')}</th>
+                <th className="table-number">{bt('入場價格', 'Entry Price')}</th>
+                <th className="table-number">{bt('出場價格', 'Exit Price')}</th>
+                <th className="table-number">{bt('持有期', 'Holding Period')}</th>
+                <th className="table-number">{bt('每單位價差盈虧', 'Price PnL / Unit')}</th>
+                <th className="table-number">{bt('交易報酬', 'Trade Return')}</th>
+                <th className="table-number">{bt('資金值', 'Equity')}</th>
                 <th>{bt('狀態', 'Status')}</th>
               </tr>
             </thead>
             <tbody>
               {pageRows.map((row: any) => (
                 <tr key={row.trade_group_id}>
-                  <td>{row.rank}</td>
+                  <td className="table-center">{row.rank}</td>
                   <td>{row.asset}</td>
                   <td>{row.side}</td>
                   <td>{row.entry_time}</td>
                   <td>{row.exit_time}</td>
-                  <td>{row.entry_price?.toFixed?.(2) ?? row.entry_price}</td>
-                  <td>{row.exit_price?.toFixed?.(2) ?? row.exit_price}</td>
-                  <td>{row.holding_period?.toFixed?.(0) ?? row.holding_period}</td>
-                  <td>{row.price_pnl?.toFixed?.(2) ?? row.price_pnl}</td>
-                  <td>{row.trade_return?.toFixed?.(2) ?? row.trade_return}</td>
-                  <td>{row.equity_value?.toFixed?.(2) ?? row.equity_value}</td>
+                  <td className="table-number">{row.entry_price?.toFixed?.(2) ?? row.entry_price}</td>
+                  <td className="table-number">{row.exit_price?.toFixed?.(2) ?? row.exit_price}</td>
+                  <td className="table-number">{row.holding_period?.toFixed?.(0) ?? row.holding_period}</td>
+                  <td className="table-number">{row.price_pnl?.toFixed?.(2) ?? row.price_pnl}</td>
+                  <td className="table-number">{row.trade_return?.toFixed?.(2) ?? row.trade_return}</td>
+                  <td className="table-number">{row.equity_value?.toFixed?.(2) ?? row.equity_value}</td>
                   <td>{tradeStatusLabel(row.status, language)}</td>
                 </tr>
               ))}

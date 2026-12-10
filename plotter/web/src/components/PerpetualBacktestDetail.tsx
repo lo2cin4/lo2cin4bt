@@ -786,10 +786,11 @@ function cycleQueryFromInputs(inputs: typeof emptyCycleInputs, scale: number): {
 type PerpetualSections = Record<'background' | 'equity' | 'price' | 'sourceCost' | 'marketReference' | 'tradeQuality' | 'equityReport' | 'ledger', ReactNode>
 
 // Native blocks; BacktestsPage owns the single detail-page layout.
-export function PerpetualBacktestSections({ runId, candidateId, detail, language, children, tradeSummary }: {
+export function PerpetualBacktestSections({ runId, candidateId, detail, language, children, tradeSummary, screenshotCapture }: {
   runId: string; candidateId: string; detail: PerpetualDetail; language: 'en' | 'zh-Hant'
   children: (sections: PerpetualSections) => ReactNode
   tradeSummary?: ReactNode
+  screenshotCapture?: boolean
 }) {
   const benchmark = useNativeBenchmark(detail,runId,candidateId)
   const pair = benchmark.valid && benchmark.report?.available ? benchmark.report : null
@@ -799,7 +800,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
   const queryClient = useQueryClient()
   const text = (chinese: string, english: string) => zh ? chinese : english
   const [section, setSection] = useState<PerpetualSection>('perpetual_fills')
-  const [recordsOpen,setRecordsOpen] = useState(false)
+  const [recordsOpen,setRecordsOpen] = useState(Boolean(screenshotCapture))
   const [pagination, setPagination] = useState<{ identity: string; cursor?: string; history: Array<string | undefined> }>({ identity: '', history: [] })
   const [equityScale, setEquityScale] = useState<'linear' | 'log'>('linear')
   const [pageSize, setPageSize] = useState(50)
@@ -982,9 +983,9 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
             layout={makeChartLayout({xTitle:text('成交時間（UTC）','Fill time (UTC)'),yTitle:text('成交價格','Fill price')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'280px'}}
             onClick={(event:any) => { const row=event.points?.[0]?.customdata; if(row) setSelected(row) }} />
         </div> : null}
-        <div className="data-table-wrap paged-table-wrap account-record-table"><table className="data-table"><thead><tr>{columns.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
+        <div className="data-table-wrap paged-table-wrap account-record-table"><table className="data-table"><thead><tr>{columns.map(([key, label]) => <th key={key} className={key.endsWith('_atoms') ? 'table-number' : undefined}>{label}</th>)}</tr></thead>
           <tbody>{pageData.rows.map(row => <tr key={String(row.fill_id ?? row.cycle_id ?? row.order_id ?? row.journal_cursor ?? row.observation_time_ns) + ':' + String(row.sequence_decimal ?? row.event_time_ns ?? '')} tabIndex={0} data-testid="perpetual-row" onClick={() => setSelected(row)} onKeyDown={event => { if (event.key === 'Enter') setSelected(row) }}>
-            {columns.map(([key]) => <td key={key} title={String(row[key] ?? '—')}>{key === 'completed'
+            {columns.map(([key]) => <td key={key} className={key.endsWith('_atoms') ? 'table-number' : undefined} title={String(row[key] ?? '—')}>{key === 'completed'
               ? row[key] === true ? text('已平倉', 'Closed') : row[key] === false ? text('未平倉', 'Open') : '—'
               : (key === 'fill_id' || (key === 'order_id' && row[key] != null)) ? <TrackingId value={String(row[key])} language={language} /> : ledgerDisplayValue(key, row[key], scales, language)}</td>)}
           </tr>)}</tbody></table></div>

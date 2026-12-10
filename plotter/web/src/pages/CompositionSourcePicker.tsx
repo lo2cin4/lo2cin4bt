@@ -157,8 +157,11 @@ export function CompositionSourcePicker({ allocations, active, editable, onAdd, 
               ? <div className="composition-library-name" title={row.label + ' · ' + row.run_id}><strong>{row.label}</strong><small>{metadata}</small></div>
               : <button type="button" className="ghost-button composition-library-name" title={row.label + ' · ' + row.run_id}
                   aria-expanded={expanded} onClick={() => { setRun(expanded ? null : row); setCandidatePage(1); setCandidateSearch('') }}>
-                  <strong>{expanded ? '▾ ' : '▸ '}{row.label}</strong>
-                  <small>{metadata}{count ? ' · ' + text('已選 ' + count, count + ' selected') : ''}</small>
+                  <span className="composition-library-label">
+                    <strong>{row.label}</strong>
+                    <small>{metadata}{count ? ' · ' + text('已選 ' + count, count + ' selected') : ''}</small>
+                  </span>
+                  <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
                 </button>}
             {single && action(row, row.run_id, count > 0)}
           </div>

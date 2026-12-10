@@ -10,6 +10,7 @@ import { SectionCard } from '../components/SectionCard'
 import { StatusBadge } from '../components/StatusBadge'
 import { useAppStore } from '../store'
 import type { Language } from '../i18n'
+import { localizeExampleNote } from '../i18n/exampleNotes'
 import { badgeLabel, jobLogLineLabel, operationErrorLabel } from '../uiVocabulary'
 import { formatStructuredProgressLabel } from './runProgress'
 import { formatRunLogLine, selectJobLogEntries } from './runLogs'
@@ -1073,7 +1074,7 @@ export function RunCenterPage() {
                     {selectionSummary && <small className="muted">{selectionSummary}</small>}
                     {Array.isArray(single.summary?.notes) && single.summary.notes
                       .filter((note): note is string => typeof note === 'string' && note.length > 0)
-                      .map((note, index) => <p key={index}>{note}</p>)}
+                      .map((note, index) => <p key={index}>{single.catalog_kind === 'builtin' ? localizeExampleNote(note, language) : note}</p>)}
                   </div>
                 ) : (
                   <ul className="run-selected-list">
