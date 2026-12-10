@@ -18,10 +18,11 @@ use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, watch};
-use tokio::time::{sleep, timeout, Instant};
+use tokio::sync::broadcast;
+use tokio::time::{sleep, timeout};
 
 use crate::{authoring, catalog, copilot, http_server, read_side};
+use crate::worker::{WorkerError, WorkerSupervisor};
 
 const HEALTH: &str = "/api/app/health";
 const FOCUS: &str = "/api/app/ui/focus";
@@ -34,7 +35,6 @@ pub(crate) const WORKER_VALIDATE: &str = "/api/app/internal/copilot/validate-con
 pub(crate) const WORKER_TOOL_HEADER: &str = "x-lo2cin4bt-worker-tool";
 const READ_PROJECTION_HEADER: &str = "x-lo2cin4bt-read-projection";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const WORKER_TIMEOUT: Duration = Duration::from_secs(25);
 const REVIEW_PREVIEW_BODY_LIMIT: usize = 64 * 1024;
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss:";
 const ALLOWED_UI_ROUTES: &[&str] = &[
@@ -54,8 +54,7 @@ pub(crate) type GatewayResponse = Response<GatewayBody>;
 
 pub(crate) struct Gateway {
     root: PathBuf,
-    worker: SocketAddr,
-    worker_ready: watch::Receiver<bool>,
+    worker: WorkerSupervisor,
     public_port: Option<u16>,
     session_id: String,
     started_at: String,
@@ -139,18 +138,13 @@ impl Gateway {
         self.scheduler.clone()
     }
 
-    pub(crate) fn new(
-        root: PathBuf,
-        worker: SocketAddr,
-        worker_ready: watch::Receiver<bool>,
-    ) -> Self {
+    pub(crate) fn new(root: PathBuf, worker: WorkerSupervisor) -> Self {
         let session_id = format!("app-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let started_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-        let scheduler = crate::scheduler::Scheduler::new(worker, worker_ready.clone(), &session_id, &started_at);
+        let scheduler = crate::scheduler::Scheduler::new(worker.clone(), &session_id, &started_at);
         Self {
             root,
             worker,
-            worker_ready,
             public_port: None,
             session_id,
             started_at,
@@ -349,7 +343,7 @@ impl Gateway {
             "gateway": "rust_in_process_v1",
             "server_session_id": self.session_id,
             "server_started_at": self.started_at,
-            "python_worker_ready": *self.worker_ready.borrow(),
+            "python_worker_ready": self.worker.is_ready(),
         })
     }
 
@@ -450,29 +444,29 @@ impl Gateway {
     }
 
     pub(crate) async fn proxy(&self, request: Request<GatewayBody>) -> GatewayResponse {
-        proxy_worker(self.worker, &self.worker_ready, request).await
+        proxy_worker(&self.worker, &self.scheduler, request).await
     }
 }
 
 pub(crate) async fn proxy_worker(
-    worker: SocketAddr, worker_ready: &watch::Receiver<bool>, mut request: Request<GatewayBody>,
+    worker: &WorkerSupervisor,
+    scheduler: &crate::scheduler::Scheduler,
+    request: Request<GatewayBody>,
 ) -> GatewayResponse {
-        let deadline = Instant::now() + WORKER_TIMEOUT;
-        let stream = loop {
-            if *worker_ready.borrow() {
-                if let Ok(Ok(stream)) =
-                    timeout(POLL_INTERVAL, TcpStream::connect(worker)).await
-                {
-                    break stream;
-                }
-            }
-            if Instant::now() >= deadline {
-                return error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Python worker is unavailable.",
-                );
-            }
-            sleep(POLL_INTERVAL).await;
+    if let Err(failure) = worker.ensure_started(scheduler).await {
+        return error(StatusCode::SERVICE_UNAVAILABLE, failure.message());
+    }
+    proxy_ready_worker(worker, request).await
+}
+
+pub(crate) async fn proxy_ready_worker(
+    worker: &WorkerSupervisor, mut request: Request<GatewayBody>,
+) -> GatewayResponse {
+        if !worker.is_ready() {
+            return error(StatusCode::SERVICE_UNAVAILABLE, WorkerError::Unavailable.message());
+        }
+        let Ok(Ok(stream)) = timeout(POLL_INTERVAL, TcpStream::connect(worker.address())).await else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, WorkerError::Unavailable.message());
         };
 
         // Send origin-form to the fixed loopback upstream. Preserve Host and
@@ -831,8 +825,8 @@ mod tests {
     use serde_json::Value;
 
     fn gateway(root: &Path) -> Gateway {
-        let (_, readiness) = watch::channel(false);
-        Gateway::new(root.to_owned(), "127.0.0.1:9".parse().unwrap(), readiness)
+        let worker = WorkerSupervisor::new(root.to_owned(), "127.0.0.1:9".parse().unwrap(), String::new());
+        Gateway::new(root.to_owned(), worker)
     }
 
     fn request(method: Method, path: &str, body: &'static str) -> Request<GatewayBody> {
@@ -906,8 +900,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_is_native_during_cold_start() {
-        let (ready, readiness) = watch::channel(false);
-        let gateway = Gateway::new(".".into(), "127.0.0.1:9".parse().unwrap(), readiness);
+        let gateway = gateway(Path::new("."));
         let response = timeout(
             Duration::from_millis(100),
             gateway.handle(request(Method::GET, HEALTH, "")),
@@ -929,11 +922,7 @@ mod tests {
             chrono::DateTime::parse_from_rfc3339(cold["server_started_at"].as_str().unwrap())
                 .is_ok()
         );
-        ready.send(true).unwrap();
-        let warm = payload(gateway.handle(request(Method::GET, HEALTH, "")).await).await;
-        assert_eq!(warm["python_worker_ready"], true);
-        assert_eq!(warm["server_session_id"], cold["server_session_id"]);
-        assert_eq!(warm["server_started_at"], cold["server_started_at"]);
+        assert_eq!(payload(gateway.handle(request(Method::GET, HEALTH, "")).await).await, cold);
     }
 
     #[tokio::test]

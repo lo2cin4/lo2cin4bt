@@ -137,8 +137,7 @@ mod tests {
 
     #[tokio::test]
     async fn canceled_config_never_starts_native_admission() {
-        let (_ready, readiness) = watch::channel(false);
-        let scheduler = Scheduler::new("127.0.0.1:1".parse().unwrap(), readiness, "test", "test");
+        let scheduler = Scheduler::for_test();
         let root = tempfile::tempdir().unwrap();
         let submission = || Submission {
             module: "autorunner".into(),
@@ -163,8 +162,7 @@ mod tests {
 
     #[test]
     fn running_backtest_cancellation_keeps_the_job_unpublished() {
-        let (_ready, readiness) = watch::channel(false);
-        let scheduler = Scheduler::new("127.0.0.1:1".parse().unwrap(), readiness, "test", "test");
+        let scheduler = Scheduler::for_test();
         let root = tempfile::tempdir().unwrap();
         let (batch, _) = scheduler.enqueue(
             root.path().to_owned(),

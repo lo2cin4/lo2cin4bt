@@ -4,8 +4,6 @@ import csv
 import hashlib
 import io
 import json
-import os
-import subprocess
 import sys
 import time
 import zipfile
@@ -19,13 +17,13 @@ from websockets.sync.client import connect
 
 from tests.support.bounded_historical_candidate_fixture import _fixture_config, _write_csv_inputs
 from tests.test_rust_gateway_parity import (
-    HEALTH,
     HOST,
     READ_SIDE_HEADER,
     REPO_ROOT,
     _ephemeral_ports,
     _request,
-    _stop_gateway,
+    _start_gateway,
+    _wait_for_worker,
     _write_isolated_worker,
 )
 
@@ -46,45 +44,9 @@ def release_gateway(root, tmp_path):
         pytest.skip("Windows release desktop binary required")
     ports = _ephemeral_ports()
     assert not set(ports) & {2424, 2425}
-    env = {
-        **os.environ,
-        "LO2CIN4BT_HOST": HOST,
-        "LO2CIN4BT_PORT": str(ports[0]),
-        "LO2CIN4BT_PYTHON_PORT": str(ports[1]),
-        "LO2CIN4BT_REPO_ROOT": str(root),
-        "LO2CIN4BT_COPILOT_CONFIG_DIR": str(tmp_path / "copilot"),
-        "CARGO_TARGET_DIR": str(REPO_ROOT.parent / ".cache/rust-target"),
-        "CARGO_NET_OFFLINE": "true",
-    }
-    started = time.monotonic()
-    process = subprocess.Popen(
-        [binary, "--headless"], cwd=root, env=env,
-        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    listening = None
-    health = {}
-    try:
-        while process.poll() is None and time.monotonic() - started < 45:
-            try:
-                status, _, body = _request(ports[0], HEALTH, timeout=1)
-            except OSError:
-                time.sleep(0.05)
-                continue
-            if listening is None:
-                listening = time.monotonic() - started
-            health = json.loads(body)
-            if status == 200 and health.get("python_worker_ready"):
-                print(f"gateway ports={ports} listening={listening:.3f}s "
-                      f"worker ready={time.monotonic() - started:.3f}s", flush=True)
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail(f"Desktop worker did not become ready on {ports}: "
-                        f"exit={process.poll()}, listening={listening}, health={health}")
-        yield ports[0]
-    finally:
-        _stop_gateway(process, ports)
+    with _start_gateway(ports, tmp_path, repo_root=root, detached=True, binary=binary) as gateway:
+        _wait_for_worker(gateway)
+        yield gateway.port
 
 
 def request(port, path, *, payload=None, native=False, headers=None, log=True):
@@ -109,7 +71,7 @@ def finish_batch(port, batch, started, *, live_status=False, native=True):
     origin = f"http://{HOST}:{port}"
     count = 0
     transitions = ["queued"]
-    with connect(f"ws://{HOST}:{port}{path}/stream", origin=origin) as stream:
+    with connect(f"ws://{HOST}:{port}{path}/stream", origin=origin, close_timeout=1) as stream:
         assert stream.response.status_code == 101
         first = json.loads(stream.recv(timeout=5))
         assert first["type"] == "batch_snapshot"
@@ -327,7 +289,8 @@ def exercise_workflows(port, root, configs):
     assert analysis_run in run_ids(request(port, RESULTS, native=True)["rows"])
 
 
-def test_live_desktop_workflows(tmp_path):
+def test_live_desktop_workflows(tmp_path, monkeypatch):
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(REPO_ROOT.parent / ".cache/rust-target"))
     root = tmp_path / "repo"
     run_dir, wfa_dir, dataset = (root / "workspace" / name for name in ("runs", "wfa", "datasets"))
     for path in (run_dir, wfa_dir, dataset):

@@ -134,9 +134,13 @@ fn apply_optimal_window_geometry(app: &tauri::AppHandle, window: &WebviewWindow)
 }
 
 fn locate_repo_root() -> Option<PathBuf> {
+    fn is_workspace(path: &Path) -> bool {
+        path.join("main.py").is_file() || path.join("plotter/web/dist/index.html").is_file()
+    }
+
     if let Ok(explicit) = std::env::var("LO2CIN4BT_REPO_ROOT") {
         let candidate = PathBuf::from(explicit);
-        if candidate.join("main.py").is_file() {
+        if is_workspace(&candidate) {
             return Some(candidate);
         }
     }
@@ -153,7 +157,7 @@ fn locate_repo_root() -> Option<PathBuf> {
         let mut cursor: Option<&Path> = Some(start.as_path());
         for _ in 0..8 {
             if let Some(dir) = cursor {
-                if dir.join("main.py").is_file() {
+                if is_workspace(dir) {
                     return Some(dir.to_path_buf());
                 }
                 cursor = dir.parent();
@@ -212,7 +216,7 @@ fn read_port(name: &str) -> io::Result<Option<u16>> {
 }
 
 async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Result<()> {
-    use tokio::{net::TcpListener, sync::watch, time::timeout};
+    use tokio::{net::TcpListener, time::timeout};
 
     let listener = match TcpListener::bind(settings.gateway).await {
         Ok(listener) => listener,
@@ -243,17 +247,16 @@ async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Resu
     let root = locate_repo_root().ok_or_else(|| {
         io::Error::other("Unable to find the repository. Set LO2CIN4BT_REPO_ROOT.")
     })?;
-    let (ready, readiness) = watch::channel(false);
-    let gateway = gateway::Gateway::new(root.clone(), settings.worker, readiness);
+    let worker = worker::WorkerSupervisor::new(root.clone(), settings.worker, url.to_owned());
+    let gateway = gateway::Gateway::new(root.clone(), worker.clone());
     let scheduler = gateway.scheduler();
     tokio::spawn(gateway.serve(listener));
-    tokio::spawn(worker::supervise(
-        root,
-        settings.worker,
-        url.to_owned(),
-        ready,
-        scheduler,
-    ));
+    scheduler.prewarm_compiler(&root);
+    if std::env::var("LO2CIN4BT_PYTHON_WORKER_MODE").as_deref() == Ok("eager") {
+        tokio::spawn(async move {
+            let _ = worker.ensure_started(&scheduler).await;
+        });
+    }
     Ok(())
 }
 

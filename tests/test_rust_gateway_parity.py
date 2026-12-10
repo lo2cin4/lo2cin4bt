@@ -24,6 +24,7 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.parse import quote, urlencode, urljoin
 
+import psutil
 import pytest
 
 from tests.test_composition_benchmark_import import mock_ingress as mock_ingress
@@ -34,6 +35,9 @@ HEALTH = "/api/app/health"
 FOCUS = "/api/app/ui/focus"
 COPILOT_CONFIG = "/api/app/copilot/config"
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+# FastAPI decodes this path to its health endpoint. The gateway sees a distinct
+# path and forwards it, giving parity tests a read-only worker wake request.
+WORKER_HEALTH = "/api/app/%68ealth"
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,19 @@ class Gateway:
     health_body: bytes
     health_seconds: float
     log: Path
+    pid: int
+    boot_seconds: float
+
+
+def _python_children(pid: int) -> list[psutil.Process]:
+    children = []
+    for process in psutil.Process(pid).children(recursive=True):
+        try:
+            if process.name().lower().startswith("python"):
+                children.append(process)
+        except psutil.NoSuchProcess:
+            continue
+    return children
 
 
 def _desktop_binary() -> Path:
@@ -109,7 +126,7 @@ def _request(
 
 
 def _cold_health(
-    process: subprocess.Popen[bytes], port: int, worker_port: int, log: Path
+    process: subprocess.Popen[bytes], port: int, worker_port: int, log: Path, launched: float,
 ) -> Gateway:
     deadline = time.monotonic() + 15
     while process.poll() is None and time.monotonic() < deadline:
@@ -127,7 +144,8 @@ def _cold_health(
             with connection.getresponse() as response:
                 body = response.read()
                 return Gateway(
-                    port, worker_port, response.status, body, time.perf_counter() - started, log
+                    port, worker_port, response.status, body, time.perf_counter() - started, log,
+                    process.pid, time.perf_counter() - launched,
                 )
         finally:
             connection.close()
@@ -168,8 +186,8 @@ def _start_gateway(
     worker_blocked: bool = False,
     repo_root: Path = REPO_ROOT,
     detached: bool = False,
+    binary: Path | None = None,
 ) -> Iterator[Gateway]:
-    binary = _desktop_binary()
     port, worker_port = ports
     env = {
         **os.environ,
@@ -180,12 +198,15 @@ def _start_gateway(
         "LO2CIN4BT_COPILOT_CONFIG_DIR": str(directory / "copilot"),
         "CARGO_NET_OFFLINE": "true",
     }
+    env.pop("LO2CIN4BT_PYTHON_WORKER_MODE", None)
     log = directory / "gateway.log"
     directory.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
+        executable = binary or _desktop_binary()
+        launched = time.perf_counter()
         process = subprocess.Popen(
-            [binary, "--headless"],
-            cwd=REPO_ROOT,
+            [executable, "--headless"],
+            cwd=repo_root if binary else REPO_ROOT,
             env=env,
             stdin=None if detached else subprocess.DEVNULL,
             stdout=None if detached else output,
@@ -198,7 +219,7 @@ def _start_gateway(
             ),
         )
         try:
-            yield _cold_health(process, port, worker_port, log)
+            yield _cold_health(process, port, worker_port, log, launched)
         finally:
             _stop_gateway(process, (port,) if worker_blocked else ports)
 
@@ -430,17 +451,11 @@ def test_focus_security_and_state(gateway: Gateway) -> None:
 
 
 def _wait_for_worker(gateway: Gateway) -> None:
-    deadline = time.monotonic() + 60
-    while True:
-        status, _, body = _request(gateway.port, HEALTH, timeout=5)
-        assert status == 200, body
-        if json.loads(body)["python_worker_ready"]:
-            break
-        assert time.monotonic() < deadline, (
-            "Python worker did not become ready.\n"
-            + gateway.log.read_text(encoding="utf-8", errors="replace")
-        )
-        time.sleep(0.1)
+    status, _, body = _request(gateway.port, HEALTH, timeout=5)
+    assert status == 200, body
+    if not json.loads(body)["python_worker_ready"]:
+        status, _, body = _request(gateway.port, WORKER_HEALTH, timeout=30)
+        assert status == 200, (body, gateway.log.read_text(encoding="utf-8", errors="replace"))
 
 
 def test_run_lists_and_config_catalog_match_python(gateway: Gateway) -> None:
@@ -492,21 +507,31 @@ def _assert_live_read_parity(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows detached process flags")
 def test_detached_console_real_workspace(tmp_path: Path) -> None:
-    started = time.perf_counter()
+    assert (REPO_ROOT / ".venv/Scripts/python.exe").is_file()
     with _start_gateway(_ephemeral_ports(), tmp_path, detached=True) as gateway:
-        while True:
-            status, _, body = _request(gateway.port, HEALTH, timeout=1)
-            elapsed = time.perf_counter() - started
-            diagnostic = REPO_ROOT / "outputs/app/desktop_worker.log"
-            assert status == 200 and elapsed < 10, (
-                f"Detached worker readiness after {elapsed:.3f}s",
-                body,
-                diagnostic.read_bytes()[-4096:] if diagnostic.is_file() else b"",
-            )
-            if json.loads(body)["python_worker_ready"]:
-                break
+        cold = json.loads(gateway.health_body)
+        assert cold["python_worker_ready"] is False
+        assert _request(gateway.port, COPILOT_CONFIG)[0] == 200
+        idle_until = time.monotonic() + 0.25
+        while time.monotonic() < idle_until:
+            assert not _python_children(gateway.pid)
+            assert json.loads(_request(gateway.port, HEALTH)[2]) == cold
             time.sleep(0.025)
-        print(f"Detached worker ready in {elapsed:.3f}s")
+        rss = psutil.Process(gateway.pid).memory_info().rss
+        print(f"Default launch: {gateway.boot_seconds:.3f}s, desktop RSS={rss} bytes, Python processes=0")
+        started = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(lambda _: _request(gateway.port, WORKER_HEALTH, timeout=10), range(4)))
+        elapsed = time.perf_counter() - started
+        assert all(status == 200 for status, _, _ in responses), responses
+        assert all(response == responses[0] for response in responses)
+        assert responses[0] == _request(gateway.worker_port, HEALTH)
+        python_processes = _python_children(gateway.pid)
+        launchers = [process for process in python_processes if process.ppid() == gateway.pid]
+        assert len(launchers) == 1
+        warm = json.loads(_request(gateway.port, HEALTH)[2])
+        assert warm == cold | {"python_worker_ready": True}
+        print(f"Detached on-demand worker served 4 concurrent fallback requests in {elapsed:.3f}s")
         for path in (
             "/api/app/command-center",
             "/api/app/metrics/runs",
@@ -516,6 +541,8 @@ def test_detached_console_real_workspace(tmp_path: Path) -> None:
             "/api/app/run-center/configs",
         ):
             _assert_live_read_parity(gateway, path, native=None)
+    _, running = psutil.wait_procs(python_processes, timeout=5)
+    assert not running, running
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows detached process flags")
@@ -537,6 +564,8 @@ def test_detached_worker_retries_and_captures_stderr(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     with _start_gateway(_ephemeral_ports(), tmp_path, repo_root=repo, detached=True) as gateway:
+        assert json.loads(gateway.health_body)["python_worker_ready"] is False
+        assert not (repo / "first-attempt").exists()
         _wait_for_worker(gateway)
         diagnostic = (repo / "outputs/app/desktop_worker.log").read_bytes()
         assert b"Python worker attempt 1" in diagnostic
@@ -2328,6 +2357,22 @@ def test_cold_native_csv_matches_python_autorunner(
           f"ws_events={len(events)} native_reads={len(outs)} metrics_rows={native_table.num_rows} {native_stats}")
 
 
+def _committed_composition_source(root: Path, run: str, candidate: str, registry: dict) -> dict:
+    snapshot = root / "outputs/app/run_snapshots" / run
+    bundle = json.loads((snapshot / "canonical_result_bundle.json").read_bytes())
+    result, = [row for row in bundle["candidates"] if row["strategy_id"] == candidate]
+    config_bytes = json.dumps(
+        result["config"], sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+    ).encode()
+    return {"identity": {
+        "run_id": run,
+        "candidate_id": candidate,
+        "parameter_hash": hashlib.sha256(config_bytes).hexdigest(),
+        "data_version": registry["market_data_bundle_id"],
+        "result_hash": result["run_validation"]["result_validation"]["result_hash"].removeprefix("sha256:"),
+    }, "weight_bps": 5000}
+
+
 def test_cold_native_csv_backtests_compose_without_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2391,21 +2436,8 @@ def test_cold_native_csv_backtests_compose_without_python(
                 run = complete(native("/api/app/batches", {"module": "autorunner", "config_paths": [str(path)]}))
                 candidates = native(f"{base}/sources/{run}/candidates")["rows"]
                 candidate, = candidates
-                snapshot = root / "outputs/app/run_snapshots" / run
-                bundle = json.loads((snapshot / "canonical_result_bundle.json").read_bytes())
-                result, = bundle["candidates"]
-                assert result["strategy_id"] == candidate["candidate_id"]
                 registry = native(f"/api/app/ai-readable/{run}")["run_registry"]
-                config_bytes = json.dumps(
-                    result["config"], sort_keys=True, ensure_ascii=False, separators=(",", ":"),
-                ).encode()
-                sources.append({"identity": {
-                    "run_id": run,
-                    "candidate_id": candidate["candidate_id"],
-                    "parameter_hash": hashlib.sha256(config_bytes).hexdigest(),
-                    "data_version": registry["market_data_bundle_id"],
-                    "result_hash": result["run_validation"]["result_validation"]["result_hash"].removeprefix("sha256:"),
-                }, "weight_bps": 5000})
+                sources.append(_committed_composition_source(root, run, candidate["candidate_id"], registry))
             composition = complete(native(base, {
                 "schema_version": "strategy_composition_job.v1",
                 "name": "Native CSV equal weight SMA",
@@ -2745,13 +2777,7 @@ def test_native_composition_submissions_without_python(tmp_path: Path) -> None:
         return value
 
     with _start_gateway(_ephemeral_ports(), tmp_path / "fastapi", repo_root=root) as reference:
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
-            if json.loads(_request(reference.port, HEALTH)[2])["python_worker_ready"]:
-                break
-            time.sleep(.05)
-        else:
-            pytest.fail(reference.log.read_text(encoding="utf-8", errors="replace"))
+        _wait_for_worker(reference)
         py_initial, py_initial_ms = finish(reference.worker_port, path, job, native=False)
         py_analysis, py_analysis_ms = finish(reference.worker_port, path + "/analysis", analysis(py_initial), native=False)
         selection = _request(

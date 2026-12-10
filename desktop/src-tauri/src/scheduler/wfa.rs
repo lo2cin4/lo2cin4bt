@@ -60,8 +60,7 @@ mod tests {
 
     #[tokio::test]
     async fn canceled_wfa_does_not_dispatch() {
-        let (_ready, readiness) = watch::channel(false);
-        let scheduler = Scheduler::new("127.0.0.1:1".parse().unwrap(), readiness, "test", "test");
+        let scheduler = Scheduler::for_test();
         let root = tempfile::tempdir().unwrap();
         let submission = || Submission {
             module: "wfa".into(),

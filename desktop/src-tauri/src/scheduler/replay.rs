@@ -114,8 +114,7 @@ mod tests {
 
     #[test]
     fn native_replay_emits_job_start_and_progress_only_for_replay_steps() {
-        let (_ready, readiness) = watch::channel(false);
-        let scheduler = Scheduler::new("127.0.0.1:1".parse().unwrap(), readiness, "test", "test");
+        let scheduler = Scheduler::for_test();
         let root = tempfile::tempdir().unwrap();
         let candidate = "strategy:parameter_matrix:fixed";
         selected_replay::fixture(

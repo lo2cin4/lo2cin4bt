@@ -129,6 +129,12 @@ fn current_engine(repo: &Path) -> Result<()> {
             .map_err(|_| ENGINE)?
             .join("rust/lo2cin4bt_core")
     };
+    // Standalone releases ship the engine alongside the desktop executable.
+    // The engine must still support the benchmark import service operation.
+    if !workspace.is_dir() && strategy_compiler::bundled_executable(repo).as_ref() == Some(&binary)
+    {
+        return Ok(());
+    }
     for relative in ["Cargo.toml", "Cargo.lock"] {
         if workspace
             .join(relative)

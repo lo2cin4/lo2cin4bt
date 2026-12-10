@@ -84,7 +84,7 @@ impl Scheduler {
             |_| {},
         )?;
         if result["fallback"] == true {
-            if !*self.ready.borrow() {
+            if !self.worker.is_ready() {
                 // Keep the worker proxy's availability response for compatibility jobs.
                 eprintln!(
                     "Composition submission requires compatibility admission: {}",
@@ -101,7 +101,7 @@ impl Scheduler {
             // A compatibility submission can have a valid receipt owned by
             // the running FastAPI session. The shared claim prevents enqueue
             // even if that worker has already pruned its batch.
-            if *self.ready.borrow()
+            if self.worker.is_ready()
                 && matches!(
                     result["body"]["error"]["code"].as_str(),
                     Some("composition_submission_unavailable" | "composition_analysis_submission_unavailable")
@@ -345,8 +345,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_composition_json_matches_route_specific_errors() {
-        let (_sender, receiver) = watch::channel(false);
-        let scheduler = Scheduler::new("127.0.0.1:1".parse().unwrap(), receiver, "test", "test");
+        let scheduler = Scheduler::for_test();
         let root = tempfile::tempdir().unwrap();
         for (endpoint, name) in [
             ("/api/app/compositions", "Composition"),
@@ -394,8 +393,7 @@ mod tests {
 
     #[test]
     fn composition_queued_cancellation_removes_work_before_dispatch() {
-        let (_sender, receiver) = watch::channel(false);
-        let scheduler = Scheduler::new("127.0.0.1:1".parse().unwrap(), receiver, "test", "test");
+        let scheduler = Scheduler::for_test();
         let root = tempfile::tempdir().unwrap();
         let job = json!({"status":"queued","stage":"queued","resources":released_resources()});
         scheduler.enqueue_locked(

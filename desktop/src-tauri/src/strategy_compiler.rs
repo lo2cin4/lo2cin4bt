@@ -242,7 +242,15 @@ fn decode(response: Value) -> Result<Value, Failure> {
     }
 }
 
+pub(crate) fn bundled_executable(root: &Path) -> Option<PathBuf> {
+    let path = root.join(format!("engine_service_cli{}", std::env::consts::EXE_SUFFIX));
+    path.is_file().then_some(path)
+}
+
 pub(crate) fn executable(root: &Path) -> Option<PathBuf> {
+    if let Some(bundled) = bundled_executable(root) {
+        return Some(bundled);
+    }
     let name = format!("engine_service_cli{}", std::env::consts::EXE_SUFFIX);
     let profile = match std::env::var("LO2CIN4BT_RUST_PROFILE").as_deref() {
         Ok("debug") => "debug",

@@ -548,9 +548,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use http_body_util::Full;
-    use tokio::sync::watch;
 
     use super::*;
+
+    fn gateway(root: std::path::PathBuf) -> Gateway {
+        let worker = crate::worker::WorkerSupervisor::new(
+            root.clone(), "127.0.0.1:9".parse().unwrap(), String::new(),
+        );
+        Gateway::new(root, worker)
+    }
 
     const KEY: &str = "sk-example-private-1234";
 
@@ -657,8 +663,7 @@ mod tests {
             })),
             client: OnceLock::new(),
         };
-        let (_, watch) = watch::channel(false);
-        let gateway = Gateway::new(dir.path().to_owned(), "127.0.0.1:9".parse().unwrap(), watch);
+        let gateway = gateway(dir.path().to_owned());
         for payload in [
             json!({"provider_id": "unknown"}),
             json!({"provider_id": "ollama", "base_url": "file:///secret"}),
@@ -696,12 +701,7 @@ mod tests {
     #[tokio::test]
     async fn openai_multistep_with_native_config_tool() {
         let session = Session::new(config("openai"), Some(KEY.into()), true).unwrap();
-        let (_, watch) = watch::channel(false);
-        let gateway = Gateway::new(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-            "127.0.0.1:9".parse().unwrap(),
-            watch,
-        );
+        let gateway = gateway(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
         let step = AtomicUsize::new(0);
         let result = session.chat(chat(), |request| {
             assert_eq!(request.url.path(), "/v1/chat/completions");
@@ -827,8 +827,7 @@ mod tests {
     #[tokio::test]
     async fn test_endpoint_returns_400_before_networking_without_key() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, watch) = watch::channel(false);
-        let gateway = Gateway::new(dir.path().to_owned(), "127.0.0.1:9".parse().unwrap(), watch);
+        let gateway = gateway(dir.path().to_owned());
         let copilot = Copilot {
             store: Arc::new(Mutex::new(Store {
                 dir: dir.path().to_owned(),

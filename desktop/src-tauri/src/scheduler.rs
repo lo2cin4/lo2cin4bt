@@ -2,7 +2,6 @@
 //! The supervised worker executes admitted batches using the existing result publisher.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::{catalog, gateway, read_side, strategy_compiler};
+use crate::worker::WorkerSupervisor;
 use crate::read_side::selected_replay;
 
 mod backtest;
@@ -221,8 +221,7 @@ struct State {
 pub(crate) struct Scheduler {
     state: Arc<Mutex<State>>,
     changes: watch::Sender<()>,
-    worker: SocketAddr,
-    ready: watch::Receiver<bool>,
+    worker: WorkerSupervisor,
     session: Arc<str>,
     started_at: Arc<str>,
     retained: usize,
@@ -252,8 +251,7 @@ impl Scheduler {
     }
 
     pub(crate) fn new(
-        worker: SocketAddr,
-        ready: watch::Receiver<bool>,
+        worker: WorkerSupervisor,
         session: &str,
         started_at: &str,
     ) -> Self {
@@ -264,7 +262,6 @@ impl Scheduler {
             })),
             changes: watch::channel(()).0,
             worker,
-            ready,
             session: session.into(),
             started_at: started_at.into(),
             retained: std::env::var("LO2CIN4BT_APP_RETAINED_TERMINAL_BATCHES")
@@ -275,6 +272,15 @@ impl Scheduler {
             compiler: Arc::default(),
             composition_admission: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self::new(
+            WorkerSupervisor::new(".".into(), "127.0.0.1:1".parse().unwrap(), String::new()),
+            "app-test",
+            "2026-12-08T00:00:00+00:00",
+        )
     }
 
     pub(crate) fn live_status(&self, include_services: bool) -> Value {
@@ -435,13 +441,13 @@ impl Scheduler {
                     (&Method::GET, "stream") => return self.upgrade(id, request.headers()),
                     _ => {}
                 }
-            } else if !valid_worker_id(id) || !*self.ready.borrow() {
+            } else if !valid_worker_id(id) {
                 return unknown_batch(id);
             }
         }
         let mut request = request;
         request.headers_mut().remove(gateway::WORKER_TOOL_HEADER);
-        gateway::proxy_worker(self.worker, &self.ready, request).await
+        gateway::proxy_worker(&self.worker, self, request).await
     }
 
     fn enqueue(&self, root: PathBuf, submission: Submission, jobs: Vec<Value>) -> (Value, bool) {
@@ -578,20 +584,19 @@ impl Scheduler {
                 work
             }
         };
-        let mut readiness = self.ready.clone();
         let mut changes = self.changes.subscribe();
-        let deadline = tokio::time::sleep(Duration::from_secs(25));
-        tokio::pin!(deadline);
+        let startup = self.worker.ensure_started(self);
+        tokio::pin!(startup);
         loop {
-            if self.state.lock().unwrap().batches[id].cancel || *readiness.borrow() {
-                break;
+            if self.state.lock().unwrap().batches[id].cancel {
+                return Ok(());
             }
             tokio::select! {
-                _ = &mut deadline => return Err("Python worker is unavailable.".into()),
                 _ = changes.changed() => {},
-                result = readiness.changed() => if result.is_err() {
-                    return Err("Python worker is unavailable.".into());
-                },
+                result = &mut startup => {
+                    result.map_err(|failure| failure.message())?;
+                    break;
+                }
             }
         }
         {
@@ -649,7 +654,7 @@ impl Scheduler {
         let request = Request::builder()
             .method(method)
             .uri(path)
-            .header(header::HOST, self.worker.to_string())
+            .header(header::HOST, self.worker.address().to_string())
             .header(header::CONTENT_TYPE, "application/json")
             .header(gateway::WORKER_TOOL_HEADER, "execute-batch")
             .body(
@@ -658,7 +663,7 @@ impl Scheduler {
                     .boxed_unsync(),
             )
             .expect("valid internal batch request");
-        let response = gateway::proxy_worker(self.worker, &self.ready, request).await;
+        let response = gateway::proxy_ready_worker(&self.worker, request).await;
         let status = response.status();
         let bytes = Limited::new(response.into_body(), 32 * MAX_BODY)
             .collect()
@@ -1063,12 +1068,7 @@ mod tests {
     use super::*;
 
     fn scheduler() -> Scheduler {
-        Scheduler::new(
-            "127.0.0.1:1".parse().unwrap(),
-            watch::channel(false).1,
-            "app-test",
-            "2026-12-08T00:00:00+00:00",
-        )
+        Scheduler::for_test()
     }
 
     fn queue(scheduler: &Scheduler, name: &str) -> String {

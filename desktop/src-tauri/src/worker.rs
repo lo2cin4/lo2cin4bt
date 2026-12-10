@@ -3,7 +3,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::time::{sleep, timeout, Instant};
@@ -14,36 +14,127 @@ use tokio::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const RETRY_DELAYS_MS: [u64; 3] = [500, 1000, 2000];
 const STDERR_LIMIT: usize = 16 * 1024;
 
-pub(crate) async fn supervise(
+#[derive(Clone)]
+pub(crate) struct WorkerSupervisor(Arc<WorkerConfig>);
+
+struct WorkerConfig {
     root: PathBuf,
     address: SocketAddr,
     public_url: String,
-    ready: watch::Sender<bool>,
+    started: OnceLock<()>,
+    state: watch::Sender<WorkerState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerState {
+    Waiting,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorkerError {
+    Missing,
+    Unavailable,
+}
+
+impl WorkerError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "Optional Python worker is not installed in this workspace.",
+            Self::Unavailable => "Python worker is unavailable.",
+        }
+    }
+}
+
+impl WorkerSupervisor {
+    pub(crate) fn new(root: PathBuf, address: SocketAddr, public_url: String) -> Self {
+        Self(Arc::new(WorkerConfig {
+            root,
+            address,
+            public_url,
+            started: OnceLock::new(),
+            state: watch::channel(WorkerState::Waiting).0,
+        }))
+    }
+
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.0.address
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        *self.0.state.borrow() == WorkerState::Ready
+    }
+
+    pub(crate) async fn ensure_started(
+        &self,
+        scheduler: &crate::scheduler::Scheduler,
+    ) -> Result<(), WorkerError> {
+        if self.0.started.get().is_none() {
+            let python = python_executable(&self.0.root);
+            if !python.is_file() {
+                return Err(WorkerError::Missing);
+            }
+            self.0.started.get_or_init(|| {
+                // The supervisor outlives the first request, even if it is canceled.
+                tokio::spawn(supervise(self.0.clone(), python, scheduler.clone()));
+            });
+        }
+        let mut state = self.0.state.subscribe();
+        let readiness = timeout(
+            REQUEST_TIMEOUT,
+            state.wait_for(|state| *state != WorkerState::Waiting),
+        )
+        .await;
+        match readiness {
+            Ok(Ok(state)) if *state == WorkerState::Ready => Ok(()),
+            _ => Err(WorkerError::Unavailable),
+        }
+    }
+}
+
+fn python_executable(root: &Path) -> PathBuf {
+    #[cfg(windows)]
+    return root.join(".venv/Scripts/python.exe");
+    #[cfg(not(windows))]
+    return root.join(".venv/bin/python");
+}
+
+async fn supervise(
+    config: Arc<WorkerConfig>,
+    python: PathBuf,
     scheduler: crate::scheduler::Scheduler,
 ) {
+    let WorkerConfig {
+        root,
+        address,
+        state,
+        ..
+    } = config.as_ref();
     let mut diagnostics = String::new();
     for attempt in 0..=RETRY_DELAYS_MS.len() {
         // Refuse an occupied worker port so requests cannot be sent to an
         // unrelated local process, including after a worker exits.
         if let Err(error) = std::net::TcpListener::bind(address) {
-            record_failure(&root, &mut diagnostics, attempt, &error, "");
+            record_failure(root, &mut diagnostics, attempt, &error, "");
             break;
         }
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_LIMIT)));
-        let error = supervise_worker(&root, address, &public_url, &ready, &scheduler, &stderr)
+        let error = supervise_worker(config.as_ref(), &python, &scheduler, &stderr)
             .await
             .unwrap_err();
-        ready.send_replace(false);
         scheduler.set_worker_services(serde_json::json!({}));
         let tail = String::from_utf8_lossy(stderr.lock().unwrap().make_contiguous()).into_owned();
-        record_failure(&root, &mut diagnostics, attempt, &error, &tail);
+        record_failure(root, &mut diagnostics, attempt, &error, &tail);
         if let Some(delay) = RETRY_DELAYS_MS.get(attempt) {
             sleep(Duration::from_millis(*delay)).await;
         }
     }
+    state.send_replace(WorkerState::Failed);
 }
 
 fn record_failure(root: &Path, log: &mut String, attempt: usize, error: &io::Error, tail: &str) {
@@ -65,14 +156,12 @@ fn record_failure(root: &Path, log: &mut String, attempt: usize, error: &io::Err
 }
 
 async fn supervise_worker(
-    root: &Path,
-    address: SocketAddr,
-    public_url: &str,
-    ready: &watch::Sender<bool>,
+    config: &WorkerConfig,
+    python: &Path,
     scheduler: &crate::scheduler::Scheduler,
     tail: &Arc<Mutex<VecDeque<u8>>>,
 ) -> io::Result<()> {
-    let mut worker = Worker::spawn(root, address, public_url, scheduler)?;
+    let mut worker = Worker::spawn(config, python, scheduler)?;
     let stderr = worker.child.stderr.take().expect("piped worker stderr");
     let tail = Arc::clone(tail);
     let (drained, stderr_done) = oneshot::channel();
@@ -102,16 +191,8 @@ async fn supervise_worker(
                 }
             }
         })?;
-    let result = wait_for_worker(
-        &mut worker.child,
-        root,
-        address,
-        ready,
-        scheduler,
-        &mut services,
-    )
-    .await;
-    ready.send_replace(false);
+    let result = wait_for_worker(&mut worker.child, config, scheduler, &mut services).await;
+    config.state.send_replace(WorkerState::Waiting);
     drop(worker);
     // Collect the final bytes without waiting indefinitely for pipe EOF if
     // a descendant still holds a writer.
@@ -121,9 +202,7 @@ async fn supervise_worker(
 
 async fn wait_for_worker(
     child: &mut Child,
-    root: &Path,
-    address: SocketAddr,
-    ready: &watch::Sender<bool>,
+    config: &WorkerConfig,
     scheduler: &crate::scheduler::Scheduler,
     services: &mut watch::Receiver<Option<serde_json::Value>>,
 ) -> io::Result<()> {
@@ -145,14 +224,11 @@ async fn wait_for_worker(
             // Uvicorn opens its listener after ASGI startup completes. Check
             // the socket so a busy Python thread pool cannot hide readiness.
             healthy = matches!(
-                timeout(POLL_INTERVAL, TcpStream::connect(address)).await,
+                timeout(POLL_INTERVAL, TcpStream::connect(config.address)).await,
                 Ok(Ok(_))
             );
             if healthy {
-                ready.send_replace(true);
-                // Let the HTTP worker import and bind before warming the
-                // separate authoring process.
-                scheduler.prewarm_compiler(root);
+                config.state.send_replace(WorkerState::Ready);
             } else if Instant::now() >= deadline {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "startup timed out"));
             }
@@ -169,15 +245,16 @@ struct Worker {
 
 impl Worker {
     fn spawn(
-        root: &Path,
-        address: SocketAddr,
-        public_url: &str,
+        config: &WorkerConfig,
+        python: &Path,
         scheduler: &crate::scheduler::Scheduler,
     ) -> io::Result<Self> {
-        #[cfg(windows)]
-        let python = root.join(".venv/Scripts/python.exe");
-        #[cfg(not(windows))]
-        let python = root.join(".venv/bin/python");
+        let WorkerConfig {
+            root,
+            address,
+            public_url,
+            ..
+        } = config;
         let mut command = Command::new(python);
         command
             .current_dir(root)
