@@ -1140,6 +1140,11 @@ fn table_schema(table_key: &str) -> &'static [(&'static str, ColumnKind)] {
         _ => (),
     }
     match table_key {
+        "wfa_window_rows" => &[
+            ("window_id", ColumnKind::Float),
+            ("wfa_row_type", ColumnKind::String),
+            ("semantic_combo", ColumnKind::String),
+        ],
         "equity_curve" | "execution_equity_curve" => &[
             ("Backtest_id", ColumnKind::String),
             ("Time", ColumnKind::String),

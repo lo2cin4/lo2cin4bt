@@ -1,6 +1,9 @@
 //! Desktop WFA admission. A worker fallback must precede every App write.
 
-use serde_json::Value;
+use serde_json::{json, Value};
+
+mod execution;
+mod publication;
 
 use super::backtest::{self, fallback, Submission};
 use crate::wfa_planner;
@@ -54,7 +57,11 @@ fn wrapper_boundary(config: &Value) -> Result<&str, Value> {
     wfa_planner::validate(config).map_err(|reason| fallback("wfa_config_contract", reason))
 }
 
-pub(crate) fn run(payload: Value, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
+pub(crate) fn run(
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, String> {
     if canceled() {
         return Err("WFA canceled".into());
     }
@@ -86,27 +93,73 @@ pub(crate) fn run(payload: Value, canceled: &dyn Fn() -> bool) -> Result<Value, 
     }
     let strategy = wfa_planner::strategy_source(&submission.repo_root, &wrapper, reference)?;
     let bytes = wfa_planner::read_config_bytes(&strategy)?;
-    let raw = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+    let raw: Value = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
         .map_err(|error| error.to_string())?;
     if canceled() {
         return Err("WFA canceled".into());
     }
-    let compiled = match backtest::admit_strategy(raw) {
+    let compiled = match backtest::admit_strategy(raw.clone()) {
         Ok(compiled) => compiled,
         Err(outcome) => return Ok(outcome),
     };
     // The primary files are resolved relative to the referenced strategy.
     submission.config_path = strategy;
-    if let Err(reason) = backtest::ingress::plan(&submission, &compiled["engine_request"]) {
-        return Ok(fallback("ingress_contract", reason));
+    let ingress = match backtest::ingress::plan(&submission, &compiled["engine_request"]) {
+        Ok(plan) => plan,
+        Err(reason) => return Ok(fallback("ingress_contract", reason)),
+    };
+    let workflow = mode(&config["platform"]["workflow_id"]);
+    let mut native_config = compiled["normalized_config"].clone();
+    native_config["platform"]["workflow_id"] = json!(workflow);
+    // The unbounded request is only a template. Each execution binds both its
+    // WFA scope and its explicit history/scoring window before validation.
+    let mut request = compiled["engine_request"].clone();
+    request["workflow"]["workflow_id"] = json!(workflow);
+    request["workflow"]["run_scope"] = json!("single");
+    let options = match execution::Options::new(&config, &native_config, &raw, &bytes) {
+        Ok(options) => options,
+        Err(reason) => return Ok(fallback("wfa_execution_contract", reason)),
+    };
+    request["outputs"]["metricstracker"]["time_unit"] = json!(options.time_unit);
+    request["outputs"]["metricstracker"]["risk_free_rate"] = json!(options.risk_free_rate);
+    let mut candidates = Vec::with_capacity(options.parameters.len());
+    let mut identities = std::collections::BTreeSet::new();
+    for params in &options.parameters {
+        checkpoint(canceled)?;
+        let candidate = match backtest::resolve_candidate(&request, params) {
+            Ok(candidate) => candidate,
+            Err(reason) => return Ok(fallback("wfa_candidate_contract", reason)),
+        };
+        if !identities.insert(candidate["request_id"].as_str().unwrap().to_owned()) {
+            return Ok(fallback(
+                "wfa_candidate_contract",
+                "Duplicate candidate identity",
+            ));
+        }
+        candidates.push(candidate);
     }
+    publication::execute(
+        publication::Input {
+            submission: &submission,
+            config: &config,
+            wrapper_source: &wrapper,
+            strategy: &native_config,
+            strategy_bytes: &bytes,
+            ingress,
+            candidates,
+            options,
+        },
+        canceled,
+        progress,
+    )
+}
+
+fn checkpoint(canceled: &dyn Fn() -> bool) -> Result<(), String> {
     if canceled() {
-        return Err("WFA canceled".into());
+        Err("WFA canceled".into())
+    } else {
+        Ok(())
     }
-    Ok(fallback(
-        "wfa_publication_contract",
-        "Native publication of verified WFA window results is unavailable",
-    ))
 }
 
 #[cfg(test)]

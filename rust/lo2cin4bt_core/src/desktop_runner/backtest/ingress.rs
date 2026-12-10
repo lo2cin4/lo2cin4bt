@@ -92,7 +92,7 @@ pub(in crate::desktop_runner) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn materialize(mut self, snapshot: &Path) -> Result<Value, String> {
+    pub(in crate::desktop_runner) fn materialize(mut self, snapshot: &Path) -> Result<Value, String> {
         if let Some(batch) = self.session_table {
             let path = snapshot.join("ingress_session_windows.parquet");
             let file = std::fs::File::create_new(&path).map_err(super::publication::error)?;

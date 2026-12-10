@@ -565,7 +565,7 @@ impl Scheduler {
             Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
             Work::Config { ref root, ref submission } => {
                 if self.check_backtest_dispatch(id, root, submission).await?
-                    || self.check_wfa_dispatch(id, root, submission).await?
+                    || self.dispatch_wfa(id, root, submission).await?
                 {
                     return Ok(());
                 }

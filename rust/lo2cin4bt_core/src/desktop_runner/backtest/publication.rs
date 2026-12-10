@@ -21,9 +21,10 @@ pub(super) fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
 }
 
-struct Transaction {
+#[derive(Default)]
+pub(in crate::desktop_runner) struct Transaction {
     owned: Vec<PathBuf>,
-    committed: bool,
+    pub(in crate::desktop_runner) committed: bool,
 }
 
 impl Drop for Transaction {
@@ -41,13 +42,20 @@ impl Drop for Transaction {
 }
 
 impl Transaction {
-    fn directory(&mut self, path: PathBuf) -> Result<PathBuf, String> {
+    pub(in crate::desktop_runner) fn directory(
+        &mut self,
+        path: PathBuf,
+    ) -> Result<PathBuf, String> {
         fs::create_dir(&path).map_err(error)?;
         self.owned.push(path.clone());
         Ok(path)
     }
 
-    fn json(&mut self, path: &Path, value: &Value) -> Result<(), String> {
+    pub(in crate::desktop_runner) fn json(
+        &mut self,
+        path: &Path,
+        value: &Value,
+    ) -> Result<(), String> {
         staged_file(path, &serde_json::to_vec(value).map_err(error)?)?
             .persist_noclobber(path)
             .map_err(error)?;
@@ -56,7 +64,10 @@ impl Transaction {
     }
 }
 
-fn staged_file(path: &Path, bytes: &[u8]) -> Result<NamedTempFile, String> {
+pub(in crate::desktop_runner) fn staged_file(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<NamedTempFile, String> {
     let mut file =
         NamedTempFile::new_in(path.parent().ok_or("Missing output directory")?).map_err(error)?;
     file.write_all(bytes).map_err(error)?;
@@ -64,22 +75,54 @@ fn staged_file(path: &Path, bytes: &[u8]) -> Result<NamedTempFile, String> {
     Ok(file)
 }
 
-fn run_path(app: &Path, directory: &str, name: &str) -> Result<PathBuf, String> {
+pub(in crate::desktop_runner) fn run_path(
+    app: &Path,
+    directory: &str,
+    name: &str,
+) -> Result<PathBuf, String> {
     let parent = selected_replay::fenced(app, Path::new(directory))?;
     fs::create_dir_all(&parent).map_err(error)?;
     Ok(parent.join(name))
 }
 
-fn json_path(app: &Path, directory: &str, id: &str) -> Result<PathBuf, String> {
+pub(in crate::desktop_runner) fn json_path(
+    app: &Path,
+    directory: &str,
+    id: &str,
+) -> Result<PathBuf, String> {
     run_path(app, directory, &format!("{id}.json"))
 }
 
-fn valid_run_id(id: &str) -> bool {
+pub(in crate::desktop_runner) fn valid_run_id(id: &str) -> bool {
     id.len() <= 64
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+pub(in crate::desktop_runner) fn attach_ingress_evidence(
+    bundle_dir: &Path,
+    snapshot: &Path,
+) -> Result<(PathBuf, PathBuf, Value), String> {
+    let ingress_dir = bundle_dir.parent().ok_or("Ingress has no directory")?;
+    for name in ["dataloader_health.json", "data_lineage_manifest.json"] {
+        fs::rename(ingress_dir.join(name), snapshot.join(name)).map_err(error)?;
+    }
+    let health_path = snapshot.join("dataloader_health.json");
+    let lineage_path = snapshot.join("data_lineage_manifest.json");
+    let mut lineage = read_json(&lineage_path)?;
+    for link in lineage["linked_artifacts"]
+        .as_array_mut()
+        .ok_or("Missing lineage links")?
+    {
+        if link["artifact_type"] == "dataloader_health" {
+            link["path"] = json!(display(&health_path));
+        }
+    }
+    fs::remove_file(&lineage_path).map_err(error)?;
+    write_json(&lineage_path, &lineage)?;
+    Ok((health_path, lineage_path, lineage))
 }
 
 fn checkpoint(canceled: &dyn Fn() -> bool) -> Result<(), String> {
@@ -401,23 +444,7 @@ fn publish(
     let bundle_dir = manifest_path
         .parent()
         .ok_or("Sealed bundle has no directory")?;
-    let ingress_dir = bundle_dir.parent().ok_or("Ingress has no directory")?;
-    for name in ["dataloader_health.json", "data_lineage_manifest.json"] {
-        fs::rename(ingress_dir.join(name), snapshot.join(name)).map_err(error)?;
-    }
-    let health_path = snapshot.join("dataloader_health.json");
-    let lineage_path = snapshot.join("data_lineage_manifest.json");
-    let mut lineage = read_json(&lineage_path)?;
-    for link in lineage["linked_artifacts"]
-        .as_array_mut()
-        .ok_or("Missing lineage links")?
-    {
-        if link["artifact_type"] == "dataloader_health" {
-            link["path"] = json!(display(&health_path));
-        }
-    }
-    fs::remove_file(&lineage_path).map_err(error)?;
-    write_json(&lineage_path, &lineage)?;
+    let (health_path, lineage_path, lineage) = attach_ingress_evidence(bundle_dir, snapshot)?;
     let manifest = read_json(manifest_path)?;
     let market_ref = json!({"schema_version":"market_data_bundle.v3","bundle_id":sealed["bundle_id"],
         "content_hash":sealed["content_hash"],"manifest_path":display(manifest_path)});

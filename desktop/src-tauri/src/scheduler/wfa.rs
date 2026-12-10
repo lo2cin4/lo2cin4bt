@@ -41,7 +41,9 @@ pub(super) fn strategy_reference<'a>(
 }
 
 impl Scheduler {
-    pub(super) async fn check_wfa_dispatch(
+    /// The shared dispatcher owns native completion and only returns control
+    /// to the worker lane for a typed fallback.
+    pub(super) async fn dispatch_wfa(
         &self,
         id: &str,
         root: &Path,
@@ -73,7 +75,7 @@ mod tests {
         let id = batch["batch_id"].as_str().unwrap();
         assert_eq!(scheduler.cancel(id).status(), StatusCode::OK);
         assert!(scheduler
-            .check_wfa_dispatch(id, root.path(), &submission())
+            .dispatch_wfa(id, root.path(), &submission())
             .await
             .unwrap());
         let state = scheduler.state.lock().unwrap();

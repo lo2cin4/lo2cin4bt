@@ -1656,7 +1656,7 @@ fn execute_operation_with_cancellation_and_progress(
         EngineOperation::DesktopBacktestExecute => {
             crate::desktop_runner::backtest::run(payload, canceled, progress)
         }
-        EngineOperation::DesktopWfaExecute => crate::desktop_runner::wfa::run(payload, canceled),
+        EngineOperation::DesktopWfaExecute => crate::desktop_runner::wfa::run(payload, canceled, progress),
         EngineOperation::ParquetMarketDataIngress => {
             parse_and_run::<ParquetMarketDataIngressInput, _, _>(payload, |input| {
                 run_parquet_market_data_ingress(input).map_err(|exc| exc.to_string())

@@ -209,7 +209,11 @@ fn read_config(path: &Path) -> Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn strategy_source(root: &Path, wrapper: &Path, reference: &str) -> Result<PathBuf, String> {
+pub(crate) fn strategy_source(
+    root: &Path,
+    wrapper: &Path,
+    reference: &str,
+) -> Result<PathBuf, String> {
     let normalized = reference.replace('\\', "/");
     let relative = Path::new(&normalized);
     let examples = root.join(EXAMPLES);
@@ -248,7 +252,7 @@ pub(crate) fn strategy_source(root: &Path, wrapper: &Path, reference: &str) -> R
     Ok(resolved)
 }
 
-fn strategy_lookback(strategy: &Value) -> usize {
+pub(crate) fn strategy_lookback(strategy: &Value) -> usize {
     fn visit(value: &Value, hint: &str, domains: &Value) -> usize {
         let hint_lower = hint.to_ascii_lowercase();
         let lookback = ["period", "window", "lookback", "sma", "ema", "ma"]
@@ -323,6 +327,21 @@ pub fn plan(root: &Path, wrapper: &Path, timeline: Timeline) -> Result<Value, St
         Err(crate::strategy_compiler::CompileError::UnsupportedExtension(_)) => raw_strategy,
         Err(error) => return Err(error.to_string()),
     };
+    let mut planned = plan_sessions(&config, &strategy, timeline)?;
+    planned["strategy_run_path"] = json!(reference);
+    planned["resolved_strategy_run_path"] = json!(path
+        .strip_prefix(root)
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/"));
+    Ok(planned)
+}
+
+pub(crate) fn plan_sessions(
+    config: &Value,
+    strategy: &Value,
+    timeline: Timeline,
+) -> Result<Value, String> {
     let labels = &timeline.session_labels;
     if labels.is_empty()
         || labels.len() > 250_000
@@ -388,8 +407,6 @@ pub fn plan(root: &Path, wrapper: &Path, timeline: Timeline) -> Result<Value, St
         Vec::new()
     };
     Ok(json!({
-        "strategy_run_path": reference,
-        "resolved_strategy_run_path": path.strip_prefix(root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/"),
         "fold_count": windows.len(),
         "train_size": train, "test_size": test, "step_size": step,
         "windows": windows,

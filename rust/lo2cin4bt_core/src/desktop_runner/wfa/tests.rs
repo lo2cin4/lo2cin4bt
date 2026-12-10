@@ -44,7 +44,7 @@ fn worker_features_return_typed_fallback_before_file_access() {
         (kmeans, "robust_selection"),
         (json!({"schema_version":"wfa_run.v1"}), "legacy_wfa_config"),
     ] {
-        let result = run(json!({"content":config.to_string()}), &|| false).unwrap();
+        let result = run(json!({"content":config.to_string()}), &|| false, &|_| {}).unwrap();
         assert_eq!(result["status"], "fallback_required");
         assert_eq!(result["code"], code);
         assert!(result["reason"].is_string());
@@ -59,7 +59,12 @@ fn worker_strategy_features_return_typed_fallback_without_outputs() {
     ))
     .unwrap();
     strategy["data"]["provider"] = json!("futu");
-    let result = run(submission(root.path(), &grid(), &strategy), &|| false).unwrap();
+    let result = run(
+        submission(root.path(), &grid(), &strategy),
+        &|| false,
+        &|_| {},
+    )
+    .unwrap();
     assert_eq!(result["code"], "broker_sdk");
 
     strategy = serde_json::from_str(include_str!(
@@ -67,7 +72,12 @@ fn worker_strategy_features_return_typed_fallback_without_outputs() {
     ))
     .unwrap();
     strategy["computed_fields"][0]["op"] = json!("extension.test_indicator");
-    let result = run(submission(root.path(), &grid(), &strategy), &|| false).unwrap();
+    let result = run(
+        submission(root.path(), &grid(), &strategy),
+        &|| false,
+        &|_| {},
+    )
+    .unwrap();
     assert_eq!(result["code"], "python_extension");
     assert!(!root.path().join("outputs/app").exists());
 }
@@ -81,6 +91,90 @@ fn cancellation_during_admission_leaves_no_app_writes() {
         checks.set(checks.get() + 1);
         checks.get() == 2
     };
-    assert_eq!(run(payload, &canceled).unwrap_err(), "WFA canceled");
+    assert_eq!(
+        run(payload, &canceled, &|_| {}).unwrap_err(),
+        "WFA canceled"
+    );
     assert!(!root.path().join("outputs/app").exists());
+}
+
+#[test]
+fn running_wfa_cancellation_discards_every_uncommitted_artifact() {
+    let root = tempfile::tempdir().unwrap();
+    let mut strategy: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/weight_baseline/qqq_sma_cross.json"
+    ))
+    .unwrap();
+    strategy["universe"]["symbols"] = json!(["AAA"]);
+    strategy["parameter_domains"] = json!({
+        "short_ma":{"type":"set","values":[1,2]},
+        "long_ma":{"type":"set","values":[3]}
+    });
+    strategy["combo_limits"] = json!({});
+    strategy["simulation"]["account"]["balance_mode"] = json!("normalized_equity");
+    let data = &mut strategy["data"];
+    data.as_object_mut().unwrap().remove("benchmark");
+    data["provider"] = json!("csv");
+    data["start_date"] = json!("2024-03-08");
+    data["end_date"] = json!("2024-07-06");
+    data["bar_time"]["streams"][0]["source"] = json!({"kind":"external","provider_id":"csv"});
+    let calendar = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(
+            "../../tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet",
+        )
+        .canonicalize()
+        .unwrap();
+    data["session_window_authority"] = json!({
+        "calendar_id":"XNYS","rules_version":"fixture-2024-v1",
+        "logical_rows_hash":"5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
+        "table_path":calendar
+    });
+    for (name, value) in [
+        ("open", 100),
+        ("high", 102),
+        ("low", 98),
+        ("close", 101),
+        ("volume", 1000),
+    ] {
+        let path = root.path().join(format!("{name}.csv"));
+        let rows = ["2024-03-08", "2024-03-11", "2024-07-03", "2024-07-05"]
+            .map(|date| format!("{date},{value}\n"))
+            .join("");
+        fs::write(&path, format!("Time,AAA\n{rows}")).unwrap();
+        data[name] = json!({"path":path});
+    }
+    let mut wrapper = grid();
+    wrapper["windowing"]["train_size"] = json!(2);
+    wrapper["windowing"]["test_size"] = json!(1);
+    wrapper["optimizer"]["objectives"] = json!(["total_return"]);
+    let payload = submission(root.path(), &wrapper, &strategy);
+    let app = root.path().join("outputs/app");
+    let canceled = Cell::new(false);
+    let outcome = run(payload, &|| canceled.get(), &|event| {
+        if event["phase"] == "train" {
+            assert!(app
+                .join("run_snapshots/wfa-test/market_data_bundle")
+                .is_dir());
+            canceled.set(true);
+        }
+    });
+    assert!(canceled.get(), "{outcome:?}");
+    assert_eq!(outcome.unwrap_err(), "WFA canceled");
+    for directory in [
+        "run_registry",
+        "result_packages",
+        "chart_payloads",
+        "run_snapshots",
+        "stage_status",
+        "artifact_manifests",
+        "read_side/wfa",
+    ] {
+        assert_eq!(
+            fs::read_dir(app.join(directory))
+                .map(|rows| rows.count())
+                .unwrap_or(0),
+            0,
+            "uncommitted output in {directory}"
+        );
+    }
 }

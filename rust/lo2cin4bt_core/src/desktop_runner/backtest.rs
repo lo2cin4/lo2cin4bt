@@ -11,7 +11,7 @@ use crate::engine_request::EngineRequestV2;
 use crate::strategy_compiler::{self, CompileError};
 
 pub(super) mod ingress;
-mod publication;
+pub(super) mod publication;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,7 +138,7 @@ fn candidate_parameters(compiled: &Value) -> Result<Vec<BTreeMap<String, Value>>
         .unwrap_or_default()])
 }
 
-fn resolve_candidate(base: &Value, parameters: &BTreeMap<String, Value>) -> Result<Value, String> {
+pub(super) fn resolve_candidate(base: &Value, parameters: &BTreeMap<String, Value>) -> Result<Value, String> {
     let strategy = base["strategy"]["base_strategy_id"]
         .as_str()
         .ok_or("Missing base strategy identity")?;

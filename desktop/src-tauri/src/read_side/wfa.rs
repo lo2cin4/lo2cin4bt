@@ -26,6 +26,21 @@ impl Dashboards {
         let commit = root.join("result_packages").join(format!("{run}.json"));
         let stamp = track(root, &commit, &mut evidence)?;
         let package = manifest(&read(root, &commit, stamp)?, run)?;
+        super::track_registry_commit(root, run, &package, &mut evidence)?;
+        if package.registry_commit_hash.is_some() {
+            for (directory, kind) in [
+                ("artifact_manifests", "artifact_manifest_json"),
+                ("stage_status", "stage_status_json"),
+            ] {
+                let path = root.join(directory).join(format!("{run}.json"));
+                let stamp = track(root, &path, &mut evidence)?;
+                let (bytes, record) = verified_bytes(root, &path, stamp, &package)?;
+                let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+                if record["artifact_type"] != kind || value["run_id"] != run {
+                    return None;
+                }
+            }
+        }
         let chart = root.join("chart_payloads").join(run);
         let projection = chart.join("wfa_dashboard_summary.json");
         let stamp = track(root, &projection, &mut evidence)?;

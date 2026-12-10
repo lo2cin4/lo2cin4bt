@@ -484,7 +484,7 @@ impl ProjectedRows<'_> {
         let run = job.run;
         match job.kind {
             View::Metrics => Some(Some(self.get("metrics", run)
-                .or_else(|| self.native_backtest("metrics", run, packages))?)),
+                .or_else(|| self.package_projection("metrics", run, packages))?)),
             View::Wfa => {
                 if self
                     .probe
@@ -493,7 +493,7 @@ impl ProjectedRows<'_> {
                 {
                     return Some(None);
                 }
-                let body = self.get("wfa", run)?;
+                let body = self.get("wfa", run).or_else(|| self.package_projection("wfa", run, packages))?;
                 Some((body.get() != "null").then_some(body))
             }
             View::Stat => {
@@ -502,12 +502,12 @@ impl ProjectedRows<'_> {
             }
             View::Command => {
                 if job.wfa {
-                    if let Some(body) = self.get("wfa", run).filter(|raw| raw.get() != "null") {
+                    if let Some(body) = self.get("wfa", run).or_else(|| self.package_projection("wfa", run, packages)).filter(|raw| raw.get() != "null") {
                         return Some(Some(body));
                     }
                 }
                 let body = self.get("decorated", run).or_else(|| {
-                    self.native_backtest("decorated", run, packages)
+                    self.package_projection("decorated", run, packages)
                         .or_else(|| self.composition_summary(run, job.composition?, packages))
                 })?;
                 Some(Some(body))
@@ -515,7 +515,7 @@ impl ProjectedRows<'_> {
         }
     }
 
-    fn native_backtest(&mut self, kind: &str, run: &str, packages: &Path) -> Option<Arc<RawValue>> {
+    fn package_projection(&mut self, kind: &str, run: &str, packages: &Path) -> Option<Arc<RawValue>> {
         let commit = packages.join(format!("{run}.json"));
         let mut evidence = Vec::new();
         let stamp = super::series::track(self.root, &commit, &mut evidence)?;

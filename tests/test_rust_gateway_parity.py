@@ -690,6 +690,194 @@ def test_cold_wfa_fallback_stays_cancelable_without_app_artifacts(
                 assert not list((root / "outputs/app" / directory).glob("*"))
 
 
+def test_cold_native_wfa_matches_python_windows_and_stitched_equity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+    from websockets.sync.client import connect
+
+    from app.api.service import AppAPIService
+    from app.runtime.runtime import AppRuntimeService
+    from metricstracker.RustMetrics_metricstracker import compute_metrics_for_frame
+    from tests.support.bounded_historical_candidate_fixture import _fixture_config, _write_csv_inputs
+    from validation_workflow.UnifiedPortfolioWFARunner_validation_workflow import (
+        UnifiedPortfolioWFARunner,
+    )
+
+    root = tmp_path / "repo"
+    configs = root / "workspace/runs"
+    configs.mkdir(parents=True)
+    strategy_input, dates = _write_csv_inputs(root, periods=60)
+    strategy, config = _fixture_config(configs, strategy_input, dates)
+    strategy["parameter_domains"] = {"short_ma": {"type": "set", "values": [2, 5]}}
+    strategy["combo_limits"] = {}
+    strategy["computed_fields"][0]["period"] = {"param_ref": "short_ma"}
+    strategy["computed_fields"][1]["period"] = 9
+    config.write_text(json.dumps(strategy), encoding="utf-8")
+    wrapper = root / "workspace/wfa/rolling-grid.json"
+    wrapper.parent.mkdir()
+    wrapper.write_text(json.dumps({
+        "schema_version": "wfa_run",
+        "strategy_run_path": config.relative_to(root).as_posix(),
+        "platform": {"workflow_id": "walk_forward_analysis", "display_label": "CSV rolling grid"},
+        "optimizer": {"type": "grid", "objectives": ["total_return"]},
+        "windowing": {"mode": "rolling", "size_mode": "fixed", "train_size": 30, "test_size": 15},
+    }), encoding="utf-8")
+    marker = root / "python-started"
+    (root / "main.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8",
+    )
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(REPO_ROOT.parent / ".cache/rust-target"))
+    ports = _ephemeral_ports()
+    with socket.socket() as worker:
+        worker.bind((HOST, ports[1]))
+        worker.listen()
+        with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=root) as gateway:
+            assert json.loads(gateway.health_body)["python_worker_ready"] is False
+            started = time.perf_counter()
+            headers: dict[str, str] = {}
+            status, _, body = _request(
+                gateway.port, "/api/app/batches", method="POST", response_headers=headers,
+                payload={"module": "validation_workflow", "config_paths": [str(wrapper)]},
+            )
+            assert status == 200 and headers[READ_SIDE_HEADER] == "native", body
+            batch = json.loads(body)
+            path = f"/api/app/batches/{batch['batch_id']}"
+            events = []
+            with connect(
+                f"ws://{HOST}:{gateway.port}{path}/stream", origin=f"http://{HOST}:{gateway.port}",
+            ) as stream:
+                initial = json.loads(stream.recv(timeout=10))
+                assert initial["type"] == "batch_snapshot"
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    try:
+                        event = json.loads(stream.recv(timeout=5))
+                    except TimeoutError:
+                        status, _, body = _request(gateway.port, path)
+                        assert status == 200, body
+                        snapshot = json.loads(body)
+                        assert snapshot["status"] in {"queued", "running"}, snapshot
+                        continue
+                    events.append(event)
+                    if event["type"] == "job_finished":
+                        break
+            native_seconds = time.perf_counter() - started
+            status, _, body = _request(gateway.port, path)
+            assert status == 200, body
+            finished = json.loads(body)
+            assert finished["status"] == "completed", finished["jobs"][0]
+            assert any(
+                event.get("stage") == "validation_workflow"
+                or "Evaluating IS candidate" in json.dumps(event)
+                for event in events
+            ), events
+            run = finished["jobs"][0]["run_id"]
+            assert events[-1]["type"] == "job_finished" and events[-1]["run_id"] == run
+            assert events[-1]["status"] == "completed"
+            replies = []
+            for route in ("/api/app/command-center", "/api/app/wfa/runs", f"/api/app/wfa/{run}/dashboard"):
+                headers.clear()
+                status, _, body = _request(gateway.port, route, timeout=3, response_headers=headers)
+                assert status == 200 and headers[READ_SIDE_HEADER] == "native", (route, body, headers)
+                replies.append(json.loads(body))
+            command, runs, dashboard = replies
+            assert any(row["run_id"] == run for row in command["successful_runs"])
+            assert any(row["run_id"] == run for row in runs)
+            assert not marker.exists()
+            assert json.loads(_request(gateway.port, HEALTH)[2])["python_worker_ready"] is False
+            print(f"WFA run {run} completed over WebSocket with worker blocked and 3/3 native reads")
+            app_root = root / "outputs/app"
+            package = json.loads((app_root / "result_packages" / f"{run}.json").read_bytes())
+            registry_hash = hashlib.sha256((app_root / "run_registry" / f"{run}.json").read_bytes())
+            assert package["registry_commit_hash"] == f"sha256:{registry_hash.hexdigest()}"
+            artifacts = {row["artifact_type"]: row for row in package["artifacts"]}
+            for kind in (
+                "artifact_manifest_json", "stage_status_json", "desktop_run_projection_json",
+                "wfa_dashboard_summary_json", "wfa_dashboard_payload_json", "wfa_dashboard_response_json",
+            ):
+                record = artifacts[kind]
+                data = (app_root / record["relative_path"]).read_bytes()
+                assert record["size_bytes"] == len(data)
+                assert record["content_hash"] == f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+    observed = []
+    original = UnifiedPortfolioWFARunner.run
+
+    def capture(runner):
+        result = original(runner)
+        observed.append((result, runner.metric_config))
+        return result
+
+    monkeypatch.setattr(UnifiedPortfolioWFARunner, "run", capture)
+    runtime = AppRuntimeService(root, product_root=REPO_ROOT)
+    started = time.perf_counter()
+    reference = runtime.run_wfa_config(str(wrapper), lambda *_: None)
+    python_seconds = time.perf_counter() - started
+    assert reference["status"] == "completed", runtime.registry.load_registry_entry(reference["run_id"])
+    [(reference, metric_config)] = observed
+    assert dashboard["batch_metadata"]["actual_window_count"] == reference.metadata["window_count"] == 2
+    assert len(dashboard["rows"]) == len(reference.window_backtests) == 2
+    names = {
+        "sharpe": "Sharpe", "calmar": "Calmar", "total_return": "Total_return",
+        "cagr": "Annualized_return (CAGR)", "max_drawdown": "Max_drawdown", "trade_count": "Trade_count",
+    }
+
+    def metrics(frame, candidate):
+        result = compute_metrics_for_frame(
+            frame, time_unit=metric_config["time_unit"], risk_free_rate=metric_config["risk_free_rate"],
+            backtest_id=candidate,
+        )
+        return {key: None if pd.isna(result[name]) else result[name] for key, name in names.items()}
+
+    stitched_frames = []
+    terminal = 1.0
+    trade_count = 0
+    for row, exported, window in zip(
+        dashboard["rows"], reference.selected_optimum.to_dict("records"), reference.window_backtests,
+        strict=True,
+    ):
+        assert row["window_id"] == exported["window_id"] == window["window_id"]
+        assert row["semantic_combo"] == window["params"] == {"short_ma": 2}
+        assert row["accepted"] == exported["accepted"]
+        assert row["review_status"] == exported["review_status"]
+        for key in ("train_start", "train_end", "test_start", "test_end"):
+            assert row[f"{key}_date"] == exported[key].isoformat()
+        candidate = row["candidate_id"]
+        for phase, scope, frame_key in (
+            ("is", "train", "is_equity_curve"), ("oos", "test", "oos_equity_curve"),
+        ):
+            frame = window[frame_key]
+            labels = frame["Session_label"].astype(str)
+            frame = frame.loc[labels.between(row[f"{scope}_start"], row[f"{scope}_end"])]
+            expected = metrics(frame, candidate)
+            assert row[f"{phase}_metrics"] == expected
+            if phase == "oos":
+                trade_count += expected["trade_count"]
+                equity = frame["Equity_value"].tolist()
+                scaled = []
+                prior = equity[0]
+                for value in equity:
+                    terminal *= value / prior
+                    prior = value
+                    scaled.append(terminal)
+                stitched_frames.append(pd.DataFrame({"Session_label": frame["Session_label"], "Equity_value": scaled}))
+        print(f"WFA window {row['window_id']} IS {row['is_metrics']} OOS {row['oos_metrics']}")
+
+    stitched = pd.concat(stitched_frames)
+    expected = metrics(stitched, dashboard["rows"][0]["candidate_id"])
+    expected["trade_count"] = trade_count
+    stitched_result = dashboard["stitched_oos"]["total_return"]
+    assert stitched_result["equity_curve"] == stitched.to_dict("records")
+    assert stitched_result["metrics"] == expected
+    print(f"WFA stitched {expected}")
+    print(f"WFA Python {python_seconds * 1000:.2f} ms, Rust {native_seconds * 1000:.2f} ms, "
+          f"speedup {python_seconds / native_seconds:.2f}x")
+    with patch.object(AppAPIService, "_prewarm_rust_batch_services", return_value={}):
+        service = AppAPIService(root, product_root=REPO_ROOT)
+        assert service.wfa_dashboard(run) == dashboard
+
+
 @pytest.mark.parametrize(
     ("config_path", "status"),
     [
