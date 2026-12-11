@@ -87,6 +87,10 @@ fn page_arg(params: &HashMap<String, String>, key: &str, default: usize) -> Opti
 }
 
 pub(super) fn project(source: &mut Source<'_>, candidate: &str, view: &View) -> Option<Value> {
+    project_index(source, candidate, view, false)
+}
+
+pub(super) fn project_index(source: &mut Source<'_>, candidate: &str, view: &View, capture: bool) -> Option<Value> {
     let path = source.candidate_path(
         candidate,
         &["backtest_detail_bundle_json", "backtest_detail_index"],
@@ -114,7 +118,7 @@ pub(super) fn project(source: &mut Source<'_>, candidate: &str, view: &View) -> 
         return None;
     }
     match view {
-        View::Initial { summary } => initial(source, candidate, payload.clone(), refs, *summary),
+        View::Initial { summary } => initial(source, candidate, payload.clone(), refs, *summary, capture),
         View::Section {
             section,
             page,
@@ -226,9 +230,13 @@ fn initial(
     mut payload: Map<String, Value>,
     refs: &Map<String, Value>,
     summary_only: bool,
+    capture: bool,
 ) -> Option<Value> {
     for name in ["cash_matrix_validation.json", "cash_ledger_validation.json"] {
-        if source.optional_json(&source.snapshot(name))?.is_some() {
+        if source.optional_json(&source.snapshot(name))?.is_some_and(|validation| {
+            !capture || validation["performance_claims"] == false
+                || validation["candidates"][candidate]["ledger"]["performance_claims"] == false
+        }) {
             return None;
         }
     }
@@ -288,7 +296,7 @@ fn initial(
         return None;
     }
     let overview = source.metrics()?;
-    if summary_only && overview["artifact_type"] == "multi_asset_portfolio_matrix_bundle" {
+    if !capture && summary_only && overview["artifact_type"] == "multi_asset_portfolio_matrix_bundle" {
         return None;
     }
     let row = overview["rows"]

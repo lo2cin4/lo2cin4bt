@@ -63,6 +63,17 @@ def _python_children(pid: int) -> list[psutil.Process]:
     return children
 
 
+def _node_children(pid: int) -> list[psutil.Process]:
+    children = []
+    for process in psutil.Process(pid).children(recursive=True):
+        try:
+            if process.name().lower() in {"node", "node.exe"}:
+                children.append(process)
+        except psutil.NoSuchProcess:
+            continue
+    return children
+
+
 def _desktop_binary() -> Path:
     default_target = REPO_ROOT.parent / ".cache" / "tauri-target"
     targets = [default_target]
@@ -187,6 +198,7 @@ def _start_gateway(
     repo_root: Path = REPO_ROOT,
     detached: bool = False,
     binary: Path | None = None,
+    no_script_runtimes: bool = False,
 ) -> Iterator[Gateway]:
     port, worker_port = ports
     env = {
@@ -199,6 +211,16 @@ def _start_gateway(
         "CARGO_NET_OFFLINE": "true",
     }
     env.pop("LO2CIN4BT_PYTHON_WORKER_MODE", None)
+    if no_script_runtimes:
+        env["PATH"] = os.pathsep.join(
+            folder for folder in env["PATH"].split(os.pathsep)
+            if folder and not any(
+                (Path(folder.strip('"')) / name).is_file()
+                for name in ("node", "node.exe", "python", "python.exe", "python3.exe", "py.exe")
+            )
+        )
+        assert shutil.which("node", path=env["PATH"]) is None
+        assert shutil.which("python", path=env["PATH"]) is None
     log = directory / "gateway.log"
     directory.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
@@ -1535,6 +1557,10 @@ def test_committed_metrics_overview_matches_live_worker(
 DETAIL_CASH_RUN = "20261208_122e164f6771"
 DETAIL_PERPETUAL_RUN = "20261205_5bf674956472"
 DETAIL_PORTFOLIO_RUN = "20261208_8e2cf154a723"
+SCREENSHOT_QQQ_RUN = "20261205_ef8be586df03"
+SCREENSHOT_PERPETUAL_SUMMARY_RUN = (
+    "20261110_76445d7ccb22_05b088abfb0591430bf5891738fb1427ce544007ccfab72527f9e0c50_3c22a9a684f7ab41"
+)
 RANKED_MATRIX_RUN = "20261205_ef8be586df03"
 
 
@@ -1544,6 +1570,112 @@ def _committed_candidate(run_id: str) -> str:
         pytest.skip(f"Real committed run {run_id} is unavailable")
     package = json.loads(manifest.read_bytes())
     return quote(package["candidates"][0]["candidate_id"], safe="")
+
+
+def _capture_native_screenshot(
+    gateway: Gateway, root: Path, run: str, candidate: str, *, archive: bool = False, mosaic: bool = False,
+) -> dict:
+    response_headers: dict[str, str] = {}
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        response = pool.submit(
+            _request, gateway.port, "/api/app/screenshots", method="POST", timeout=185,
+            payload={"run_id": run, "backtest_id": candidate, "mosaic": mosaic},
+            response_headers=response_headers,
+        )
+        samples = 0
+        while True:
+            assert not _python_children(gateway.pid)
+            assert not _node_children(gateway.pid)
+            health, _, health_body = _request(gateway.port, HEALTH, timeout=5)
+            assert health == 200 and json.loads(health_body)["python_worker_ready"] is False
+            samples += 1
+            if response.done():
+                break
+            time.sleep(0.025)
+        status, content_type, body = response.result()
+    elapsed_ms = 1000 * (time.perf_counter() - started)
+    assert status == 200 and "application/json" in content_type, body.decode(errors="replace")
+    assert response_headers.get("x-lo2cin4bt-read-side") == "native"
+    reply = json.loads(body)
+    run_root = (root / "outputs/app/screenshots" / run).resolve()
+    output = Path(reply["output_dir"]).resolve()
+    assert output.parent == run_root and output.name == reply["capture_id"]
+    assert re.fullmatch(r"\d{8}_\d{6}_[0-9a-f]{6}", output.name)
+    try:
+        manifest = json.loads((output / "manifest.json").read_bytes())
+        assert manifest["run_id"] == run and manifest["backtest_id"] == candidate
+        assert manifest["mosaic"] is mosaic
+        assert datetime.fromisoformat(manifest["created_at"]).utcoffset() is not None
+        files = [output / name for name in manifest["files"]]
+        assert files and [Path(name).resolve() for name in reply["files"]] == files
+        assert reply == {**manifest, "output_dir": str(output), "files": [str(file) for file in files]}
+        assert {file.name for file in output.glob("*.png")} == set(manifest["files"])
+        total = 0
+        for file in files:
+            assert file.parent == output and file.is_file() and not file.is_symlink()
+            with file.open("rb") as png:
+                assert png.read(8) == b"\x89PNG\r\n\x1a\n"
+            size = file.stat().st_size
+            assert size > 8
+            total += size
+        print(
+            f"Native screenshot run={run} PNGs={len(files)} bytes={total} elapsed_ms={elapsed_ms:.1f} "
+            f"x-lo2cin4bt-read-side=native python_worker_ready=false "
+            f"Python=0 Node=0 samples={samples} skipped={manifest.get('skipped', [])}"
+        )
+        return manifest
+    finally:
+        if archive:
+            trash = Path("C:/Company/.trash").resolve()
+            destination = trash / "m32-screenshot-test" / run / output.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            assert destination.parent.resolve().is_relative_to(trash)
+            output.rename(destination)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows system Edge screenshot capture")
+@pytest.mark.parametrize(
+    "run", [DETAIL_PERPETUAL_RUN, SCREENSHOT_QQQ_RUN, SCREENSHOT_PERPETUAL_SUMMARY_RUN],
+    ids=["BTCUSDT", "QQQ", "BTCUSDT-Summary"],
+)
+def test_committed_screenshot_bundle_without_python_or_node(tmp_path: Path, run: str) -> None:
+    from urllib.parse import unquote
+
+    candidate = unquote(_committed_candidate(run))
+    release = REPO_ROOT.parent / ".cache/tauri-target" / WINDOWS_TARGET / "release/lo2cin4bt-desktop.exe"
+    assert release.is_file()
+    ports = _ephemeral_ports()
+    with socket.socket() as blocked_worker:
+        blocked_worker.bind((HOST, ports[1]))
+        blocked_worker.listen()
+        with _start_gateway(
+            ports, tmp_path, binary=release, worker_blocked=True, no_script_runtimes=True,
+        ) as gateway:
+            manifest = _capture_native_screenshot(gateway, REPO_ROOT, run, candidate, archive=True)
+    if run in {DETAIL_PERPETUAL_RUN, SCREENSHOT_PERPETUAL_SUMMARY_RUN}:
+        assert manifest["schema_version"] == "perpetual_screenshot_bundle.v1"
+        assert manifest["result_type"] == "usdt_perpetual"
+        assert manifest["plan_schema_version"] == "screenshot_capture_plan.v1"
+        if run == SCREENSHOT_PERPETUAL_SUMMARY_RUN:
+            assert manifest["result_materialization"] == "summary_only"
+            assert manifest["files"] == ["perpetual_summary_replay.png"]
+            assert manifest["skipped"] == []
+            return
+        assert manifest["result_materialization"] == "full"
+        assert "perpetual_summary.png" in manifest["files"]
+        assert "perpetual_equity_curve.png" in manifest["files"]
+        assert "perpetual_price.png" in manifest["files"]
+        assert len(manifest["captures"]) == 7
+        assert [capture["filename"] for capture in manifest["captures"] if capture["status"] == "captured"] == manifest["files"]
+        assert [capture["filename"] for capture in manifest["captures"] if capture["status"] == "skipped"] == [
+            item["filename"] for item in manifest["skipped"]
+        ]
+        assert all(item["state"] == "unavailable" and item["reason"].strip() for item in manifest["skipped"])
+    else:
+        assert manifest["schema_version"] == "screenshot_bundle.v1"
+        assert manifest["files"] == ["equity_curve.png", "list.png", "parameter_matrix.png", "best_summary.png", "metrics2.png"]
+        assert "best_summary.png" in manifest["files"]
 
 
 def _compare_result_read(

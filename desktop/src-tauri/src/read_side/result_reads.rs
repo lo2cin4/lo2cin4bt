@@ -129,10 +129,11 @@ pub(super) struct Source<'a> {
     pub(super) root: &'a Path,
     package: Package,
     evidence: Evidence,
+    capture: bool,
 }
 
 impl<'a> Source<'a> {
-    fn open(root: &'a Path, run: &'a str) -> Option<Self> {
+    pub(super) fn open(root: &'a Path, run: &'a str) -> Option<Self> {
         let commit = root.join("result_packages").join(format!("{run}.json"));
         let mut evidence = Vec::new();
         let stamp = track(root, &commit, &mut evidence)?;
@@ -143,7 +144,14 @@ impl<'a> Source<'a> {
             root,
             package,
             evidence,
+            capture: false,
         })
+    }
+
+    pub(super) fn open_capture(root: &'a Path, run: &'a str) -> Option<Self> {
+        let mut source = Self::open(root, run)?;
+        source.capture = true;
+        Some(source)
     }
 
     pub(super) fn chart(&self, name: &str) -> PathBuf {
@@ -184,11 +192,31 @@ impl<'a> Source<'a> {
         Some(Some(decode(raw)?))
     }
 
-    pub(super) fn metrics(&mut self) -> Option<Value> {
-        let index = self.artifact(&self.chart("metrics_overview_payload.json"))?;
+    pub(super) fn metrics_index(&mut self) -> Option<Value> {
+        let path = self.chart("metrics_overview_payload.json");
+        let index = if self.capture && self.artifact_record(&path).is_none() {
+            // Legacy packages committed the canonical bundle and each series
+            // shard before registering the enclosing chart index as an artifact.
+            let canonical = self.canonical()?;
+            if canonical["validation"]["status"] != "valid" {
+                return None;
+            }
+            let index = self.optional_json(&path)??;
+            let mut ids = std::collections::HashSet::new();
+            for row in index["payload"]["rows"].as_array()? {
+                let id = row["backtest_id"].as_str()?;
+                if !self.has_candidate(id) || !ids.insert(id) {
+                    return None;
+                }
+            }
+            index
+        } else {
+            self.artifact(&path)?
+        };
         if index["schema_version"] != "metrics_overview_index.v1"
             || index["contract_id"] != "lo2cin4bt.metrics_overview_index.v1"
             || index["run_id"] != self.run
+            || (self.capture && index["payload"]["run_id"] != self.run)
             || index["payload"]["schema_version"] != "1.32"
             || !index["payload"]["annualization"].is_object()
             || !index["payload"]["strategy_summary"]["time_context"].is_object()
@@ -197,14 +225,56 @@ impl<'a> Source<'a> {
         {
             return None;
         }
-        Some(index["payload"].clone())
+        Some(index)
+    }
+
+    pub(super) fn metrics(&mut self) -> Option<Value> {
+        Some(self.metrics_index()?["payload"].take())
+    }
+
+    pub(super) fn canonical(&mut self) -> Option<Value> {
+        let path = self.unique_artifact_path("canonical_result_bundle_json")
+            .unwrap_or_else(|| self.snapshot("canonical_result_bundle.json"));
+        self.artifact(&path)
+    }
+
+    pub(super) fn cash_metadata(&mut self, canonical: &Value, candidates: &[Value]) -> Option<Value> {
+        super::cash_series::metadata(self.root, self.run, &self.package, canonical, candidates, &mut self.evidence)
     }
 
     pub(super) fn has_candidate(&self, candidate: &str) -> bool {
         self.package.candidate_refs.contains_key(candidate)
     }
 
+    pub(super) fn sole_candidate(&self) -> Option<String> {
+        (self.package.candidate_count == 1)
+            .then(|| self.package.candidate_refs.keys().next().cloned())
+            .flatten()
+    }
+
+    pub(super) fn current(&self) -> bool {
+        unchanged(self.root, &self.evidence)
+    }
+
+    pub(super) fn package(&self) -> &Package {
+        &self.package
+    }
+
+    pub(super) fn unique_artifact_path(&self, kind: &str) -> Option<PathBuf> {
+        let mut records = self.package.records.iter().filter(|record| record["artifact_type"] == kind && record["candidate_id"].is_null());
+        let path = records.next()?["relative_path"].as_str()?;
+        records.next().is_none().then(|| self.root.join(path))
+    }
+
+    pub(super) fn artifact_record(&self, path: &Path) -> Option<&Value> {
+        let relative = path.strip_prefix(self.root).ok()?.to_str()?.replace('\\', "/");
+        self.package.records.iter().find(|row| row["relative_path"] == relative)
+    }
+
     pub(super) fn has_matrix_summary(&self) -> bool {
+        if self.capture && self.package.workflow == "single_backtest" && self.package.candidate_count == 1 {
+            return false;
+        }
         self.package.records.iter().any(|record| {
             record["artifact_type"] == "portfolio_matrix_summary_json"
                 || (record["artifact_type"] == "portfolio_metadata_json"

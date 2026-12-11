@@ -141,7 +141,7 @@ fn series_metadata(item: Value) -> Option<Value> {
     Some(Value::Object(item))
 }
 
-fn project_overview(mut index: Value, run: &str) -> Option<Value> {
+pub(super) fn project_overview(mut index: Value, run: &str) -> Option<Value> {
     if index["schema_version"] != "metrics_overview_index.v1"
         || index["contract_id"] != "lo2cin4bt.metrics_overview_index.v1"
         || index["run_id"] != run

@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
-use crate::{authoring, catalog, copilot, http_server, read_side};
+use crate::{authoring, catalog, copilot, http_server, read_side, screenshots};
 use crate::worker::{WorkerError, WorkerSupervisor};
 
 const HEALTH: &str = "/api/app/health";
@@ -56,7 +56,8 @@ pub(crate) type GatewayResponse = Response<GatewayBody>;
 pub(crate) struct Gateway {
     root: PathBuf,
     worker: WorkerSupervisor,
-    public_port: Option<u16>,
+    public_addr: Option<SocketAddr>,
+    screenshot_token: String,
     session_id: String,
     started_at: String,
     focus: Mutex<FocusSnapshot>,
@@ -74,6 +75,7 @@ enum Route {
     Events,
     Configs,
     Copilot(copilot::Action),
+    Screenshots,
     WorkerOnly,
     Proxy,
     Static,
@@ -81,7 +83,17 @@ enum Route {
 }
 
 fn route_for<B>(request: &Request<B>) -> Route {
-    match (request.method(), request.uri().path()) {
+    let path = request.uri().path();
+    if percent_decode_str(path).decode_utf8().is_ok_and(|decoded| {
+        decoded.strip_suffix('/').unwrap_or(&decoded) == screenshots::PATH
+    }) {
+        return if request.method() == Method::POST {
+            Route::Screenshots
+        } else {
+            Route::Disallowed("POST")
+        };
+    }
+    match (request.method(), path) {
         (&Method::GET, HEALTH) => Route::Health,
         (&Method::GET, FOCUS) => Route::FocusSnapshot,
         (&Method::POST, FOCUS) => Route::FocusPublish,
@@ -147,7 +159,8 @@ impl Gateway {
         Self {
             root,
             worker,
-            public_port: None,
+            public_addr: None,
+            screenshot_token: uuid::Uuid::new_v4().simple().to_string(),
             session_id,
             started_at,
             focus: Mutex::default(),
@@ -160,7 +173,7 @@ impl Gateway {
     }
 
     pub(crate) async fn serve(mut self, listener: TcpListener) {
-        self.public_port = listener.local_addr().ok().map(|address| address.port());
+        self.public_addr = listener.local_addr().ok();
         let gateway = Arc::new(self);
         loop {
             let stream = match listener.accept().await {
@@ -216,6 +229,7 @@ impl Gateway {
                     .expect("validated Host");
                 self.copilot.handle(action, body, self, host).await
             }
+            Route::Screenshots => screenshots::handle(request, &self.root, self.public_addr, &self.screenshot_token).await,
             Route::WorkerOnly => error(StatusCode::NOT_FOUND, "Not Found"),
             Route::Disallowed(allowed) => {
                 let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
@@ -261,25 +275,25 @@ impl Gateway {
                 if let Some(response) = self.read_side.get(request.method(), request.uri(), request.headers(), &self.root).await {
                     return response;
                 }
-                let screenshots = request.uri().path() == crate::screenshots::PATH;
-                let limit = if screenshots { crate::screenshots::VALIDATION_LIMIT } else { REVIEW_PREVIEW_BODY_LIMIT };
-                if request.method() == Method::POST && (screenshots || read_side::accepts_review_preview(request.uri()))
+                if request.headers().get(screenshots::NATIVE_ONLY).is_some_and(|value| value == self.screenshot_token.as_str()) {
+                    if let Some(response) = read_side::screenshot_read(request.method(), request.uri(), &self.root).await {
+                        return response;
+                    }
+                    return screenshots::unavailable_read();
+                }
+                if request.method() == Method::POST && read_side::accepts_review_preview(request.uri())
                     && request.headers().get(header::CONTENT_TYPE).is_some_and(|value| value == "application/json")
                     && !request.headers().contains_key(header::CONTENT_ENCODING)
                     && request.headers().get(header::CONTENT_LENGTH)
                         .and_then(|value| value.to_str().ok()?.parse::<usize>().ok())
-                        .is_some_and(|length| length <= limit)
+                        .is_some_and(|length| length <= REVIEW_PREVIEW_BODY_LIMIT)
                 {
                     let (parts, body) = request.into_parts();
-                    let Ok(body) = Limited::new(body, limit).collect().await else {
+                    let Ok(body) = Limited::new(body, REVIEW_PREVIEW_BODY_LIMIT).collect().await else {
                         return error(StatusCode::BAD_REQUEST, "Invalid request body.");
                     };
                     let body = body.to_bytes();
-                    let projected = if screenshots {
-                        crate::screenshots::validate(&parts.headers, self.public_port, &body)
-                    } else {
-                        self.read_side.review_preview(&parts.uri, &parts.headers, &self.root, &body).await
-                    };
+                    let projected = self.read_side.review_preview(&parts.uri, &parts.headers, &self.root, &body).await;
                     if let Some(response) = projected {
                         return response;
                     }
@@ -847,6 +861,23 @@ mod tests {
     async fn payload(response: GatewayResponse) -> Value {
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn screenshot_route_never_falls_through_to_the_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gateway = gateway(root.path());
+        gateway.public_addr = Some("127.0.0.1:2424".parse().unwrap());
+        for (path, body, status) in [
+            (screenshots::PATH, "{", StatusCode::BAD_REQUEST),
+            (screenshots::PATH, "{}", StatusCode::UNPROCESSABLE_ENTITY),
+            ("/api/app/%73creenshots/", r#"{"run_id":"missing","backtest_id":"example:single_backtest:fixed"}"#, StatusCode::NOT_FOUND),
+        ] {
+            let reply = gateway.handle(request(Method::POST, path, body)).await;
+            assert_eq!(reply.status(), status);
+            assert_eq!(reply.headers()["x-lo2cin4bt-read-side"], "native");
+            assert_eq!(gateway.health()["python_worker_ready"], false);
+        }
     }
 
     #[tokio::test]

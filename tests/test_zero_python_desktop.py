@@ -20,8 +20,10 @@ from tests.test_rust_gateway_parity import (
     HEALTH,
     REPO_ROOT,
     WINDOWS_TARGET,
+    _capture_native_screenshot,
     _committed_composition_source,
     _ephemeral_ports,
+    _node_children,
     _python_children,
     _request,
     _start_gateway,
@@ -78,7 +80,7 @@ def test_standalone_release_workflows_without_venv(tmp_path, monkeypatch):
     assert not (root / ".venv").exists() and not (root / "main.py").exists()
 
     with _start_gateway(_ephemeral_ports(), tmp_path / "logs", repo_root=root,
-                        detached=True, binary=local_desktop) as gateway:
+                        detached=True, binary=local_desktop, no_script_runtimes=True) as gateway:
         port = gateway.port
         cold = json.loads(gateway.health_body)
         assert gateway.health_status == 200 and cold["python_worker_ready"] is False
@@ -90,6 +92,7 @@ def test_standalone_release_workflows_without_venv(tmp_path, monkeypatch):
 
         def check_no_python():
             assert not _python_children(gateway.pid)
+            assert not _node_children(gateway.pid)
             assert not (root / ".venv").exists() and not (root / "main.py").exists()
             assert request(port, HEALTH, log=False) == cold
 
@@ -97,6 +100,7 @@ def test_standalone_release_workflows_without_venv(tmp_path, monkeypatch):
             samples = 0
             while not stop.is_set():
                 assert not _python_children(gateway.pid)
+                assert not _node_children(gateway.pid)
                 status, _, body = _request(port, HEALTH, timeout=1)
                 assert status == 200 and json.loads(body) == cold
                 samples += 1
@@ -194,15 +198,11 @@ def test_standalone_release_workflows_without_venv(tmp_path, monkeypatch):
                 assert selected["benchmark"]["benchmark_id"] == benchmark_id
                 check_no_python()
 
-                started = time.monotonic()
-                status, content_type, body = _request(port, f"{APP}/screenshots", method="POST", timeout=2,
-                                                      payload={"run_id": single_run, "backtest_id": single_candidate})
-                elapsed = time.monotonic() - started
-                assert status == 503 and "json" in content_type and elapsed < 2, (body, elapsed)
-                assert json.loads(body)["detail"] == "Optional Python worker is not installed in this workspace."
+                manifest = _capture_native_screenshot(gateway, root, single_run, single_candidate, archive=True)
+                assert manifest["schema_version"] == "screenshot_bundle.v1"
+                assert "best_summary.png" in manifest["files"]
                 assert request(port, COMMAND, native=True)["successful_runs"]
                 check_no_python()
-                print(f"Benchmark {benchmark_id}; screenshot 503 in {elapsed:.3f}s; Python RSS=0 bytes")
             finally:
                 stop.set()
-                print(f"Zero Python children across {monitor.result()} process-tree samples")
+                print(f"Zero Python and Node children across {monitor.result()} process-tree samples")

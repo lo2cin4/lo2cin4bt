@@ -119,6 +119,20 @@ impl Series {
     }
 }
 
+pub(super) fn screenshot_series(root: &Path, run: &str, query: SeriesQuery) -> Option<Reply> {
+    let mut source = super::result_reads::Source::open_capture(root, run)?;
+    let canonical = source.canonical()?;
+    let index = source.metrics_index()?;
+    let chart = root.join("chart_payloads").join(run);
+    let curve = CurveSource { root, run, chart: &chart, package: source.package() };
+    let mut evidence = Evidence::new();
+    let (status, value) = project(&curve, &index, &query, &canonical, &mut evidence)?;
+    if !source.current() || !unchanged(root, &evidence) {
+        return None;
+    }
+    Some((status, Bytes::from(serde_json::to_vec(&value).ok()?)))
+}
+
 pub(super) fn track(root: &Path, path: &Path, evidence: &mut Evidence) -> Option<Generation> {
     track_optional(root, path, evidence)?
 }
