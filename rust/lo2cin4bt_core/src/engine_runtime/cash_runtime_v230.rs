@@ -437,7 +437,7 @@ pub(super) fn execute_retained_with_callbacks(
     let execution_bars = if stock_basis_rows.is_empty() { execution_bars } else { &stock_execution_bars };
     if capability["schema_version"] == "cash_quantity_execution.v4" {
         return scheduled_actions::execute(request, manifest, &collector.rows, execution_bars,
-            artifact_output_dir, artifact_run_id, materialization);
+            artifact_output_dir, artifact_run_id, materialization, canceled);
     }
     let first_decision_row =
         super::signal_evaluation_projection(request, &prepared, &asset)?.decision_start;

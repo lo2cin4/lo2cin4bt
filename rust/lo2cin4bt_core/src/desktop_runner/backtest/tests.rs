@@ -6,6 +6,16 @@ const DROP_HOLD: &str = include_str!("../../../../../backtester/contracts/strate
 const SMA_WIDE: &str = include_str!("../../../../../backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json");
 const MONTHLY: &str = include_str!("../../../../../backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json");
 
+macro_rules! bundled {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../../../../backtester/contracts/strategy/examples/strategy-run-",
+            $name,
+            "-example.json"
+        ))
+    };
+}
+
 fn candidate_ids(content: &str) -> Vec<String> {
     let compiled = admit_strategy(serde_json::from_str(content).unwrap()).unwrap();
     candidate_parameters(&compiled, content.as_bytes())
@@ -47,10 +57,48 @@ fn bundled_configs_keep_their_declared_accounts_and_candidate_order() {
     let monthly: Value = serde_json::from_str(MONTHLY).unwrap();
     assert_eq!(monthly["data"]["provider"], "coinbase");
     assert_eq!(monthly["simulation"]["account"]["account_type"], "cash");
-    assert_eq!(
-        admit_strategy(monthly).unwrap_err()["status"],
-        "fallback_required"
-    );
+    assert_eq!(candidate_ids(MONTHLY), ["btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:month_week_1_weekday_monday"]);
+    let qqq = bundled!("qqq-yfinance-daily-sma-cross-matrix");
+    let expected: Vec<_> = (20..=50).step_by(10).flat_map(|short|
+        (120..=240).step_by(30).map(move |long|
+            format!("qqq_daily_sma_cross_yfinance_example:parameter_matrix:long_ma_{long}_short_ma_{short}"))
+    ).collect();
+    assert_eq!(candidate_ids(qqq), expected);
+    for (content, base) in [
+        (
+            bundled!("kospi-sndk-yfinance-daily-same-session"),
+            "kospi_sndk_yfinance_daily_same_session_example",
+        ),
+        (
+            bundled!("qqq-tlt-gld-yfinance-monthly-hedge-overlay"),
+            "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example",
+        ),
+        (
+            bundled!("spy-qqq-yfinance-monthly-pair-spread"),
+            "spy_qqq_monthly_pair_spread_yfinance_example",
+        ),
+        (
+            bundled!("us-etf-yfinance-daily-selection-timing-momentum-sma"),
+            "us_etf_selection_timing_momentum_sma_yfinance_example",
+        ),
+        (
+            bundled!("us-sector-etf-yfinance-monthly-12-1-long-short-rotation"),
+            "us_sector_etf_monthly_12_1_long_short_rotation_example",
+        ),
+        (
+            bundled!("voo-gld-yfinance-daily-momentum90-sma250-rotation"),
+            "voo_gld_momentum90_sma250_rotation_yfinance_example",
+        ),
+        (
+            bundled!("vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance"),
+            "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example",
+        ),
+    ] {
+        assert_eq!(
+            candidate_ids(content),
+            [format!("{base}:single_backtest:fixed")]
+        );
+    }
 }
 
 #[test]
@@ -284,7 +332,7 @@ fn submit(config: &Value) -> Value {
 }
 
 #[test]
-fn unsupported_sources_and_workflows_fall_back_before_compilation() {
+fn broker_and_legacy_delegation_does_not_admit_unsupported_workflows() {
     let mut config: Value = serde_json::from_str(PERPETUAL).unwrap();
     for provider in ["futu", "ibkr"] {
         config["data"]["provider"] = json!(provider);
@@ -292,7 +340,8 @@ fn unsupported_sources_and_workflows_fall_back_before_compilation() {
     }
     config["data"]["provider"] = json!("csv");
     config["platform"]["workflow_id"] = json!("rolling_validation");
-    assert_eq!(submit(&config)["code"], "workflow_contract");
+    let outcome = run(json!({"content":config.to_string()}), &|| false, &|_| {});
+    assert!(outcome.unwrap_err().starts_with("workflow_contract:"));
     assert_eq!(submit(&json!({"dataloader":{}}))["code"], "legacy_config");
 }
 

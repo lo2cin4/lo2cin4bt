@@ -617,31 +617,7 @@ pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
     } else if input.request.stock_basis_action_evidence_artifact.is_some() {
         return Err("stock evidence artifact requires stock basis table".to_string());
     }
-    if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
-        let policy=stock.stock_price_basis_policy.as_ref();
-        if policy.is_some_and(super::stock_share_units::restores) {
-            let original=super::stock_basis_actions::read_stock_basis_rows(&ingress.path().join(&stock.path))?;
-            let cash=manifest.tables.cash_execution_evidence.as_mut().ok_or("restored stock requires cash evidence")?;
-            if cash.role!="cash_execution_evidence_v3" {return Err("restored stock requires original float-bit evidence v3".into());}
-            cash.stock_price_basis_policy=policy.cloned();
-            let derived_path="execution/restored_cash_execution_evidence.parquet";
-            let derived=prepare_atomic_ingress_destination(ingress.path(),derived_path)?;
-            super::stock_share_units::derive_execution_evidence(&ingress.path().join(&cash.path),&derived,&original,policy.unwrap())?;
-            cash.source_derivation_input=Some(SourceDerivationInput {path:cash.path.clone(),sha256:sha256_file(&ingress.path().join(&cash.path))?});
-            cash.path=derived_path.into();
-        } else {
-            let original=super::stock_basis_actions::read_stock_basis_rows(&ingress.path().join(&stock.path))?;
-            if original.values().any(|row|row.source_basis=="provider_split_adjusted" && row.stock_splits!=Some(0.0)) {
-                return Err("execution_basis_unresolved: zero-only source has nonzero/unknown splits".into());
-            }
-        }
-    }
-    if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
-        let projected_path = "execution/stock_decision_rows.parquet";
-        let projected = prepare_atomic_ingress_destination(ingress.path(), projected_path)?;
-        super::stock_basis_actions::project_decision_rows(&execution_path, &projected, &ingress.path().join(&stock.path), manifest.execution_stream.price_basis != crate::engine_request::BarPriceBasisV1::Raw)?;
-        manifest.tables.execution_rows.path = projected_path.to_string();
-    }
+    prepare_stock_ingress(&mut manifest, ingress.path(), &execution_path)?;
     if manifest.reference_streams.len() != input.request.reference_artifacts.len() {
         return Err("atomic ingress reference cardinality mismatch".to_string());
     }
@@ -729,4 +705,37 @@ pub(crate) fn seal_market_data_bundle_v3_atomic_ingress_with_cancellation(
         },
         canceled,
     )
+}
+
+pub(crate) fn prepare_stock_ingress(
+    manifest: &mut MarketDataBundleV3,
+    ingress: &Path,
+    execution_path: &Path,
+) -> Result<(), String> {
+    if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
+        let policy=stock.stock_price_basis_policy.as_ref();
+        if policy.is_some_and(super::stock_share_units::restores) {
+            let original=super::stock_basis_actions::read_stock_basis_rows(&ingress.join(&stock.path))?;
+            let cash=manifest.tables.cash_execution_evidence.as_mut().ok_or("restored stock requires cash evidence")?;
+            if cash.role!="cash_execution_evidence_v3" {return Err("restored stock requires original float-bit evidence v3".into());}
+            cash.stock_price_basis_policy=policy.cloned();
+            let derived_path="execution/restored_cash_execution_evidence.parquet";
+            let derived=prepare_atomic_ingress_destination(ingress,derived_path)?;
+            super::stock_share_units::derive_execution_evidence(&ingress.join(&cash.path),&derived,&original,policy.unwrap())?;
+            cash.source_derivation_input=Some(SourceDerivationInput {path:cash.path.clone(),sha256:sha256_file(&ingress.join(&cash.path))?});
+            cash.path=derived_path.into();
+        } else {
+            let original=super::stock_basis_actions::read_stock_basis_rows(&ingress.join(&stock.path))?;
+            if original.values().any(|row|row.source_basis=="provider_split_adjusted" && row.stock_splits!=Some(0.0)) {
+                return Err("execution_basis_unresolved: zero-only source has nonzero/unknown splits".into());
+            }
+        }
+    }
+    if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
+        let projected_path = "execution/stock_decision_rows.parquet";
+        let projected = prepare_atomic_ingress_destination(ingress, projected_path)?;
+        super::stock_basis_actions::project_decision_rows(execution_path, &projected, &ingress.join(&stock.path), manifest.execution_stream.price_basis != crate::engine_request::BarPriceBasisV1::Raw)?;
+        manifest.tables.execution_rows.path = projected_path.to_string();
+    }
+    Ok(())
 }

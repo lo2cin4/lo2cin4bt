@@ -434,18 +434,7 @@ where
         // is canonicalized by event time, then symbol, then row identity so
         // replay never mistakes a valid multi-symbol frame for an out-of-order
         // single stream.
-        execution_rows.sort_by(|left, right| {
-            (
-                left.event_ns,
-                left.symbol.as_str(),
-                left.source_row_id.as_str(),
-            )
-                .cmp(&(
-                    right.event_ns,
-                    right.symbol.as_str(),
-                    right.source_row_id.as_str(),
-                ))
-        });
+        crate::file_market_data_ingress::sort_execution_rows(&mut execution_rows);
     }
     let (canonical_batch, rows_memory) = if request.expected_stream_role == "execution" {
         let memory = canonical_execution_rows_live_bytes(&execution_rows);

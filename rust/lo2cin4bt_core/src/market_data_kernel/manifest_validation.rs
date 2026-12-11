@@ -638,8 +638,10 @@ pub(super) fn is_identifier(value: &str) -> bool {
         && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
-pub(super) fn validate_ordered_fields(table: &TableSpec) -> Result<(), String> {
-    let expected: &[(&str, &str, bool, &str)] = match table.role.as_str() {
+pub(crate) type TableFieldContract = (&'static str, &'static str, bool, &'static str);
+
+pub(crate) fn table_behavior_fields(role: &str) -> Option<&'static [TableFieldContract]> {
+    Some(match role {
         "execution_rows" => &[
             ("source_row_id", "utf8", false, "row_identity"),
             ("execution_stream_id", "utf8", false, "stream_identity"),
@@ -886,8 +888,13 @@ pub(super) fn validate_ordered_fields(table: &TableSpec) -> Result<(), String> {
             ("basis_asof", "utf8", false, "stock_source_field"),
             ("source_input_sha256", "utf8", false, "stock_source_field"),
         ],
-        _ => return Err(format!("table {} has unsupported role", table.table_id)),
-    };
+        _ => return None,
+    })
+}
+
+pub(super) fn validate_ordered_fields(table: &TableSpec) -> Result<(), String> {
+    let expected = table_behavior_fields(&table.role)
+        .ok_or_else(|| format!("table {} has unsupported role", table.table_id))?;
     let actual: Vec<_> = table
         .ordered_fields
         .iter()

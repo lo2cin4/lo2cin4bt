@@ -83,6 +83,30 @@ pub(super) fn committed_matrix(source: &mut Source<'_>, repo: &Path, view: View)
         return None;
     }
     let payload = source.artifact(&source.chart("parameter_matrix_payload.json"))?;
+    verified_matrix_payload(source, payload)
+}
+
+pub(super) fn saved_cash_matrix(source: &mut Source<'_>) -> Option<Value> {
+    let path = source.unique_artifact_path("parameter_matrix_complete_projection.v1")?;
+    let mut projection = source.artifact(&path)?;
+    if projection["schema_version"] != "parameter_matrix_complete_projection.v1"
+        || projection["run_id"] != source.run
+        || projection["payload"]["result_type"] != "cash_spot"
+    {
+        return None;
+    }
+    let canonical = source.canonical()?;
+    if canonical["artifact_type"] != "cash_spot_bundle"
+        || canonical["validation"]["status"] != "valid"
+        || canonical["candidate_count"].as_u64()? != source.package().candidate_count as u64
+        || projection["payload"]["rows"].as_array()?.len() != source.package().candidate_count
+    {
+        return None;
+    }
+    verified_matrix_payload(source, projection["payload"].take())
+}
+
+fn verified_matrix_payload(source: &Source<'_>, payload: Value) -> Option<Value> {
     if payload["schema_version"] != "3.8"
         || payload["contract_id"] != "lo2cin4bt-app-parameter-heatmap-payload-v2"
         || payload["run_id"] != source.run
@@ -106,9 +130,22 @@ pub(super) fn fixed_matrix(source: &mut Source<'_>, repo: &Path, view: View) -> 
     let wfa = workspace.join("wfa");
     let template = wfa.join("parameter-review-templates.json");
     safe_directory(&workspace)?;
-    safe_directory(&wfa)?;
-    if file_generation(&template) != Some(None) || source.has_matrix_summary() {
+    match wfa.symlink_metadata() {
+        Ok(_) => safe_directory(&wfa)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    if file_generation(&template) != Some(None) {
         return None;
+    }
+    if source.has_matrix_summary() {
+        let registry = repo.join("outputs/app/run_registry").join(format!("{}.json", source.run));
+        if source.package().workflow != "single_backtest"
+            || source.sole_candidate().is_none()
+            || source.optional_json(&registry)??["execution_backend"] != "rust_cash_ledger"
+        {
+            return None;
+        }
     }
     if matches!(view, View::Default { full: true, .. })
         && source

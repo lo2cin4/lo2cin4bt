@@ -4,6 +4,32 @@ use serde::{Deserialize, Serialize};
 use std::mem::size_of;
 use std::sync::Arc;
 
+/// Resolve an opt-in test origin without allowing configuration to redirect a provider.
+pub(crate) fn loopback_test_origin(variable: &str) -> Result<Option<reqwest::Url>, String> {
+    let Some(value) = std::env::var_os(variable) else {
+        return Ok(None);
+    };
+    let value = value.into_string().map_err(|_| format!("Invalid {variable}"))?;
+    let url = reqwest::Url::parse(&value).map_err(|error| error.to_string())?;
+    let loopback = url.host_str().is_some_and(|host| {
+        host.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    });
+    if url.scheme() != "http"
+        || !loopback
+        || url.port().is_none_or(|port| matches!(port, 2424 | 2425))
+        || url.path() != "/"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(format!("{variable} requires an HTTP loopback origin with a test port"));
+    }
+    Ok(Some(url))
+}
+
 use crate::market_data_kernel::LogicalField;
 
 pub const FILE_INGRESS_MAX_BATCH_ROWS: usize = 8_192;
@@ -126,6 +152,13 @@ pub(crate) fn canonical_execution_rows_live_bytes(rows: &Vec<CanonicalExecutionR
                 .saturating_add(row.symbol.capacity())
                 .saturating_add(row.session_label.capacity())
         }))
+}
+
+pub(crate) fn sort_execution_rows(rows: &mut [CanonicalExecutionRow]) {
+    rows.sort_by(|left, right| {
+        (left.event_ns, &left.symbol, &left.source_row_id)
+            .cmp(&(right.event_ns, &right.symbol, &right.source_row_id))
+    });
 }
 
 pub(crate) fn canonical_reference_rows_live_bytes(rows: &Vec<CanonicalReferenceRow>) -> usize {

@@ -769,7 +769,7 @@ impl AvailabilityIdentity {
             Self::ExplicitColumn { .. } => "explicit_column",
         }
     }
-    pub(super) fn lag(&self) -> &str {
+    pub(crate) fn lag(&self) -> &str {
         match self {
             Self::ProviderSessionClosePlusAssumedLag { lag, .. }
             | Self::ProviderBarClosePlusAssumedLag { lag, .. }

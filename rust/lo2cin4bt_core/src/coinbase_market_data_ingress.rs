@@ -160,6 +160,7 @@ pub trait CoinbaseCandleTransport {
 /// frequency when a request fails.
 pub struct CoinbaseReqwestTransport {
     client: reqwest::blocking::Client,
+    endpoint: String,
 }
 
 const COINBASE_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -183,13 +184,20 @@ fn read_bounded_response_body<R: Read>(
 
 impl CoinbaseReqwestTransport {
     pub fn new() -> Result<Self, CoinbaseHttpError> {
-        let client = reqwest::blocking::Client::builder()
+        let origin = crate::file_market_data_ingress::loopback_test_origin("LO2CIN4BT_COINBASE_BASE_URL")
+            .map_err(CoinbaseHttpError::Network)?;
+        let mut builder = reqwest::blocking::Client::builder();
+        if origin.is_some() {
+            builder = builder.no_proxy().redirect(reqwest::redirect::Policy::none());
+        }
+        let client = builder
             .user_agent(COINBASE_USER_AGENT)
             .connect_timeout(StdDuration::from_secs(COINBASE_CONNECT_TIMEOUT_SECS))
             .timeout(StdDuration::from_secs(COINBASE_REQUEST_TIMEOUT_SECS))
             .build()
             .map_err(|error| CoinbaseHttpError::Network(error.to_string()))?;
-        Ok(Self { client })
+        let endpoint = origin.map_or_else(|| COINBASE_ENDPOINT.to_owned(), |url| format!("{url}products"));
+        Ok(Self { client, endpoint })
     }
 }
 
@@ -200,7 +208,7 @@ impl CoinbaseCandleTransport for CoinbaseReqwestTransport {
         window: &CoinbaseCandleWindow,
         granularity_seconds: i64,
     ) -> Result<CoinbaseHttpResponse, CoinbaseHttpError> {
-        let url = format!("{COINBASE_ENDPOINT}/{product_id}/candles");
+        let url = format!("{}/{product_id}/candles", self.endpoint);
         let response = self
             .client
             .get(url)

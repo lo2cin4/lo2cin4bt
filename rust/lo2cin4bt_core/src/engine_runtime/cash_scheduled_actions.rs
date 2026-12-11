@@ -7,10 +7,12 @@ fn scheduled_prior_key(timestamp: i64, phase_sequence: u64) -> EventKey {
     EventKey { effective_time: timestamp, sequence: phase_sequence }
 }
 
+#[expect(clippy::too_many_arguments, reason = "The scheduled account uses the same explicit source, output and cancellation contract")]
 pub(super) fn execute(
     request: &EngineRequestV2, manifest: &MarketDataBundleV3, rows: &[CashEvidenceRow],
     bars: &[super::super::SourceBar], output: Option<&str>, run_id: Option<&str>,
     materialization: ResultMaterializationV1,
+    canceled: &dyn Fn() -> bool,
 ) -> Result<Value, EngineRuntimeError> {
     let fail = |message: String| EngineRuntimeError::InvalidBundle(message);
     let accounting_error = |error| EngineRuntimeError::Accounting(format!("scheduled cash: {error:?}"));
@@ -56,6 +58,7 @@ pub(super) fn execute(
     let by_bar = rows.iter().map(|r| ((r.stream_id.as_str(), r.session_label.as_str(), r.sequence), r)).collect::<BTreeMap<_, _>>();
     if by_source.len() != rows.len() || by_bar.len() != rows.len() { return Err(fail("duplicate scheduled evidence identity".into())); }
     for (index, bar) in bars.iter().enumerate() {
+        if canceled() { return Err(EngineRuntimeError::Canceled); }
         if bar.session_label < window.start || bar.session_label > window.end { continue; }
         let row = *by_bar.get(&(bar.stream_id.as_str(), bar.session_label.as_str(), bar.external_execution_sequence))
             .ok_or_else(|| fail("scheduled bar requires one sealed evidence row".into()))?;

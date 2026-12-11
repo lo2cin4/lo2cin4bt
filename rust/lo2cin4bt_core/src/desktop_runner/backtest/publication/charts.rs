@@ -42,6 +42,77 @@ pub(super) fn string(value: &Value) -> Result<&str, String> {
 }
 
 impl Charts<'_> {
+    pub(super) fn publish_cash(
+        &mut self,
+        requests: &[Value],
+        envelope: &Value,
+        matrix: &Value,
+        summary: &Value,
+        hashes: &Value,
+    ) -> Result<(), String> {
+        let request = &requests[0];
+        let rows = matrix["rows"].as_array().ok_or("Missing cash rows")?;
+        fs::create_dir(self.chart.join("shared_series")).map_err(error)?;
+        let mut series = Vec::with_capacity(rows.len());
+        let mut benchmark_series = Value::Null;
+        let mut annualization = Value::Null;
+        for (row, result) in rows.iter().zip(super::cash::children(envelope)) {
+            checkpoint(self.canceled)?;
+            let performance = &result["cash_performance"];
+            annualization = performance["metrics"]["Annualization"].clone();
+            let source = Path::new(string(&performance["equity_curve"]["path"])?);
+            let (x, y, benchmark) = super::cash::nav(source, self.canceled)?;
+            if benchmark_series.is_null() {
+                if let Some(y) = benchmark {
+                    let data_ref = self.put("chart_xy", json!({"x":x,"y":y}))?;
+                    benchmark_series = json!({"backtest_id":"benchmark","label":request["data_requirements"]["benchmark"]["label"],
+                        "data_ref":data_ref});
+                }
+            }
+            let data_ref = self.put("chart_xy", json!({"x":x,"y":y}))?;
+            series.push(json!({"backtest_id":row["backtest_id"],"label":row["label"],"data_ref":data_ref}));
+        }
+        let (available, categories) = categories(rows);
+        let clock = &request["data_requirements"]["bar_time"];
+        let binding = &request["strategy"]["stream_binding"];
+        let streams = clock["streams"].as_array().ok_or("Missing cash bar clock")?;
+        let stream = |id: &Value| streams.iter().find(|stream| &stream["stream_id"] == id).ok_or("Missing bound cash stream");
+        let execution = stream(&binding["execution_stream_id"])?;
+        let decision = stream(&binding["decision_stream_id"])?;
+        let time_context = json!({"execution":execution,"decision":decision,"session":clock["session_model"],"timestamp":clock["timestamp_model"]});
+        let mut strategy = summary.clone();
+        strategy["time_context"] = time_context.clone();
+        strategy["strategy_id"] = request["strategy"]["base_strategy_id"].clone();
+        strategy["calendar_id"] = clock["session_model"]["calendar_id"].clone();
+        strategy["timezone"] = clock["session_model"]["timezone"].clone();
+        strategy["annualization"] = annualization.clone();
+        let benchmark_status = if !benchmark_series.is_null() {
+            json!({"status":"available"})
+        } else if request["data_requirements"]["benchmark"].is_object() {
+            json!({"status":"unavailable","reason_code":"benchmark_series_unavailable","message":"Benchmark series unavailable."})
+        } else {
+            json!({"status":"not_configured","reason_code":"benchmark_not_configured","message":"No benchmark is configured."})
+        };
+        let mut overview_rows: Vec<_> = rows.iter().collect();
+        overview_rows.sort_by(|left, right| {
+            left["backtest_id"].as_str().cmp(&right["backtest_id"].as_str())
+        });
+        let path = self.chart.join("metrics_overview_payload.json");
+        write_json(&path, &json!({"schema_version":"metrics_overview_index.v1","contract_id":"lo2cin4bt.metrics_overview_index.v1","run_id":self.run,
+            "payload":{"schema_version":"1.32","contract_id":"lo2cin4bt-app-metrics-overview-payload-v1",
+                "projection_source":"validated_json_contracts","run_id":self.run,"result_type":"cash_spot","artifact_type":"cash_spot_bundle",
+                "strategy_summary":strategy,"time_context":time_context,"annualization":annualization,"default_category":"top_3_sharpe",
+                "available_categories":available,"categories":categories,"generated_at":self.now,"source_hashes":hashes,
+                "artifact_source_refs":[display(&self.snapshot.join("canonical_result_bundle.json"))],
+                "rows":overview_rows,"benchmark_status":benchmark_status},
+            "series":series,"benchmark_series":benchmark_series}))?;
+        self.records.push(artifact(self.app, &path, "metrics_overview_payload_json", None, self.canceled)?);
+        if request["workflow"]["workflow_id"] == "parameter_matrix" {
+            super::matrix::publish(self, matrix, rows)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_perpetual(
         &mut self,
         requests: &[Value],

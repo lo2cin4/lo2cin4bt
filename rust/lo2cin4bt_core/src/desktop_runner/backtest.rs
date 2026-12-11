@@ -31,6 +31,10 @@ pub(super) fn fallback(code: &str, reason: impl AsRef<str>) -> Value {
     json!({"status":"fallback_required", "code":code, "reason":reason.as_ref()})
 }
 
+fn rejected(code: &str, reason: impl AsRef<str>) -> Value {
+    json!({"status":"rejected", "code":code, "reason":reason.as_ref()})
+}
+
 fn application_boundary(raw: &Value) -> Option<Value> {
     if raw["schema_version"] != "strategy_run" {
         return Some(fallback(
@@ -41,6 +45,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     let data = &raw["data"];
     let perpetual = data["provider"] == "binance"
         && raw["simulation"]["perpetual_execution_config"].is_object();
+    let cash = raw["simulation"]["cash_quantity_capability"].is_object();
     let provider = data["provider"]
         .as_str()
         .or_else(|| data["source"].as_str());
@@ -54,30 +59,39 @@ fn application_boundary(raw: &Value) -> Option<Value> {
         provider,
         Some("csv" | "parquet" | "file" | "yfinance" | "binance" | "coinbase")
     ) {
-        return Some(fallback(
+        return Some(rejected(
             "provider_contract",
             "The configured data source has no verified desktop ingress",
+        ));
+    }
+    if raw["statanalyser"]["enabled"] == true
+        || raw["statanalyser"]["enable_statistics_analysis"] == true
+        || raw["platform"]["workflow_id"] == "statanalyser"
+    {
+        return Some(fallback(
+            "workflow_extension",
+            "The statistics analysis requires StatAnalyser",
         ));
     }
     if !matches!(
         raw["platform"]["workflow_id"].as_str(),
         Some("single_backtest" | "parameter_matrix")
     ) {
-        return Some(fallback(
+        return Some(rejected(
             "workflow_contract",
-            "The workflow requires the Python worker",
+            "The native desktop backtest operation requires a single backtest or parameter matrix",
         ));
     }
-    if raw["statanalyser"]["enabled"] == true
-        || raw["statanalyser"]["enable_statistics_analysis"] == true
-        || raw["combo_limits"].get("allocation_search").is_some()
-        || !perpetual && (data["benchmark"].is_object() || data["tradable_benchmark"].is_object())
+    if raw["combo_limits"].get("allocation_search").is_some()
+        || !perpetual
+            && !cash
+            && (data["benchmark"].is_object() || data["tradable_benchmark"].is_object())
         || raw["benchmark"].is_object()
         || raw["metricstracker"]["enable_metrics_analysis"] == false
     {
-        return Some(fallback(
+        return Some(rejected(
             "workflow_extension",
-            "The requested analysis or search requires worker orchestration",
+            "The requested analysis or search is outside this native backtest contract",
         ));
     }
     if perpetual && !data["tradable_benchmark"].is_null() {
@@ -97,9 +111,9 @@ fn application_boundary(raw: &Value) -> Option<Value> {
             || benchmark["kind"] != "buy_and_hold"
             || benchmark["execution_policy"] != "first_eligible_open.v1"
         {
-            return Some(fallback(
+            return Some(rejected(
                 "benchmark_contract",
-                "The configured tradable benchmark requires worker orchestration",
+                "The configured perpetual benchmark is outside the native account contract",
             ));
         }
     }
@@ -116,7 +130,23 @@ fn prepared_plan(request: &Value) -> Result<Value, crate::preflight::Diagnostic>
 
 fn sidecar_boundary(plan: &Value, request: &Value) -> Option<Value> {
     let perpetual = binance_perpetual(request);
-    let benchmark = ingress::binance_benchmark(request);
+    let data = &request["data_requirements"];
+    let provider = data["provider"].as_str();
+    let cash = request["simulation"]["cash_quantity_capability"].is_object()
+        && matches!(provider, Some("yfinance" | "coinbase" | "binance"));
+    let references = data["external_features"].as_array();
+    let native_references = if perpetual {
+        ingress::binance_benchmark(request).is_some()
+    } else {
+        cash && references.is_some_and(|features| {
+            features.iter().all(|feature| {
+                feature["source"]["kind"] == "provider_bars"
+                    && feature["source"]["provider_id"] == data["provider"]
+                    && feature["bar_spec"]["unit"] == "day"
+                    && feature["bar_spec"]["step"] == 1
+            })
+        })
+    };
     plan["required_evidence"]
         .as_array()?
         .iter()
@@ -125,14 +155,19 @@ fn sidecar_boundary(plan: &Value, request: &Value) -> Option<Value> {
             match role {
                 "execution_rows" | "session_windows" => None,
                 "execution_stream.account_inputs" if perpetual => None,
-                "eligibility_mapping" if benchmark.is_some() => None,
-                _ if benchmark.is_some_and(|feature| {
-                    role.strip_prefix("reference_rows.") == feature["feature_id"].as_str()
-                }) =>
+                "cash_execution_evidence" if cash => None,
+                "stock_basis_action_evidence" if cash && provider == Some("yfinance") => None,
+                "eligibility_mapping" if native_references => None,
+                _ if native_references
+                    && references.is_some_and(|features| {
+                        features.iter().any(|feature| {
+                            role.strip_prefix("reference_rows.") == feature["feature_id"].as_str()
+                        })
+                    }) =>
                 {
                     None
                 }
-                _ => Some(fallback(
+                _ => Some(rejected(
                     "unsupported_sidecar",
                     format!("Desktop ingress cannot produce {role} for this request"),
                 )),
@@ -313,7 +348,16 @@ fn run_with_ingress(
     let raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
     let compiled = match admit_strategy(raw) {
         Ok(compiled) => compiled,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) if outcome["status"] == "fallback_required" => return Ok(outcome),
+        Err(outcome) => {
+            return Err(format!(
+                "{}: {}",
+                outcome["code"].as_str().unwrap_or("invalid_config"),
+                outcome["reason"]
+                    .as_str()
+                    .unwrap_or("Native backtest admission failed")
+            ))
+        }
     };
     execute_admitted(payload, compiled, canceled, progress, acquire)
 }
@@ -323,7 +367,7 @@ pub(super) fn admit_strategy(mut raw: Value) -> Result<Value, Value> {
         return Err(outcome);
     }
     if let Err(reason) = ingress::resolve_file_provider(&mut raw) {
-        return Err(fallback("file_ingress_contract", reason));
+        return Err(rejected("file_ingress_contract", reason));
     }
     let compiled = match strategy_compiler::compile(raw.to_string().as_bytes(), false) {
         Ok(compiled) => compiled,
@@ -333,22 +377,21 @@ pub(super) fn admit_strategy(mut raw: Value) -> Result<Value, Value> {
                 format!("Strategy requires Python operation {op}"),
             ));
         }
-        Err(error) => return Err(fallback("compiler_contract", error.to_string())),
+        Err(error) => return Err(rejected("compiler_contract", error.to_string())),
     };
     let request = &compiled["engine_request"];
     let prepared = match prepared_plan(request) {
         Ok(plan) => plan,
-        Err(diagnostic) => return Err(fallback(diagnostic.code, &diagnostic.message)),
+        Err(diagnostic) => return Err(rejected(diagnostic.code, &diagnostic.message)),
     };
     if let Some(outcome) = sidecar_boundary(&prepared, request) {
         return Err(outcome);
     }
     if request["simulation"]["perpetual_execution_spec"].is_object() && !binance_perpetual(request)
-        || !request["simulation"]["cash_quantity_capability"].is_null()
     {
-        return Err(fallback(
+        return Err(rejected(
             "account_publication_contract",
-            "The configured account requires worker publication",
+            "The configured perpetual account is outside the native publication contract",
         ));
     }
     Ok(compiled)
@@ -366,8 +409,8 @@ fn execute_admitted(
     let parameters =
         match candidate_parameters(&compiled, payload["content"].as_str().unwrap().as_bytes()) {
             Ok(rows) if !rows.is_empty() => rows,
-            Ok(_) => return Ok(fallback("candidate_contract", "Empty candidate set")),
-            Err(reason) => return Ok(fallback("candidate_contract", reason)),
+            Ok(_) => return Err("candidate_contract: Empty candidate set".into()),
+            Err(reason) => return Err(format!("candidate_contract: {reason}")),
         };
     let mut candidates = Vec::with_capacity(parameters.len());
     let mut identities = std::collections::BTreeSet::new();
@@ -377,21 +420,21 @@ fn execute_admitted(
         }
         let candidate = match resolve_candidate(request, &row) {
             Ok(candidate) => candidate,
-            Err(reason) => return Ok(fallback("candidate_contract", reason)),
+            Err(reason) => return Err(format!("candidate_contract: {reason}")),
         };
         if !identities.insert(candidate["request_id"].as_str().unwrap().to_owned()) {
-            return Ok(fallback(
-                "candidate_contract",
-                "Duplicate candidate identity",
-            ));
+            return Err("candidate_contract: Duplicate candidate identity".into());
         }
         match prepared_plan(&candidate) {
             Ok(plan) => {
                 if let Some(outcome) = sidecar_boundary(&plan, &candidate) {
-                    return Ok(outcome);
+                    return Err(format!(
+                        "unsupported_sidecar: {}",
+                        outcome["reason"].as_str().unwrap_or_default()
+                    ));
                 }
             }
-            Err(diagnostic) => return Ok(fallback(diagnostic.code, &diagnostic.message)),
+            Err(diagnostic) => return Err(format!("{}: {}", diagnostic.code, diagnostic.message)),
         }
         candidates.push(candidate);
     }
@@ -399,7 +442,7 @@ fn execute_admitted(
         serde_json::from_value(payload).map_err(|error| error.to_string())?;
     let ingress = match ingress::plan(&submission, &candidates[0]) {
         Ok(plan) => plan,
-        Err(reason) => return Ok(fallback("ingress_contract", reason)),
+        Err(reason) => return Err(format!("ingress_contract: {reason}")),
     };
     publication::execute(
         &submission,

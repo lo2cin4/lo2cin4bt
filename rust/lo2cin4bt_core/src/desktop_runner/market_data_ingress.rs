@@ -1,9 +1,10 @@
 //! Run native provider ingress and publish a verified bundle with its app evidence.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use parquet::arrow::ArrowWriter;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,12 +18,15 @@ use crate::engine_service::{
     run_binance_market_data_ingress_service, run_coinbase_market_data_ingress_service,
 };
 use crate::file_market_data_ingress::{
-    execution_record_batch, execution_schema, CanonicalExecutionRow,
+    canonical_execution_rows_live_bytes, execution_record_batch, execution_schema,
+    reference_record_batch, reference_schema, sort_execution_rows, CanonicalExecutionRow,
+    CanonicalReferenceRow,
 };
 use crate::market_data_kernel::{
     read_verified_session_window_authority, replay_market_data_bundle_v3_with_cancellation,
     seal_market_data_bundle_v3_with_cancellation, ExecutionTimeResolver, MarketDataBundleV3,
-    MarketDataBundleV3ReplayInput, MarketDataBundleV3SealInput, SessionWindowAuthorityInput,
+    MarketDataBundleV3ReplayInput, MarketDataBundleV3SealInput, ReferenceSource, ReferenceStream,
+    SessionWindowAuthorityInput,
 };
 use crate::parquet_market_data_ingress::{
     run_parquet_market_data_ingress_with_checkpoint, ParquetMarketDataIngressInput,
@@ -31,6 +35,8 @@ use crate::yahoo_market_data_ingress::{
     decode_yahoo_chart_payload, fetch_with_retry, validate_yahoo_symbol, YahooChartTransport,
     YahooChartWindow, YahooNullBarPolicy, YahooReqwestTransport, YAHOO_CONNECTOR_ID,
 };
+
+mod cash;
 
 /// The compiler supplies the draft manifest and the independent calendar authority.
 /// Provider-specific options retain the native connector's existing wire contract.
@@ -43,8 +49,19 @@ struct IngressPlan {
     output_dir: PathBuf,
     draft_manifest: MarketDataBundleV3,
     session_window_authority: SessionWindowAuthorityInput,
+    #[serde(default)]
+    reference_calendar_authorities: Vec<SessionWindowAuthorityInput>,
+    #[serde(default)]
+    cash: Option<CashPlan>,
     source: Source,
     batch_rows: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CashPlan {
+    capability: Value,
+    instrument_terms: Value,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +85,8 @@ enum Source {
         end_exclusive: String,
         source_identity: String,
         max_attempts: usize,
+        #[serde(default)]
+        common_available: bool,
     },
 }
 
@@ -95,6 +114,116 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
     }
 }
 
+fn row_count(value: &Value) -> Result<usize, String> {
+    value
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count > 0)
+        .ok_or_else(|| "Native connector produced no data rows".into())
+}
+
+fn yahoo_window(start: &str, end: &str) -> Result<YahooChartWindow, String> {
+    Ok(YahooChartWindow {
+        start: crate::strategy_compiler::instant(start).map_err(err)?,
+        end_exclusive: crate::strategy_compiler::instant(end).map_err(err)?,
+    })
+}
+
+fn yahoo_reference(
+    reference: &ReferenceStream,
+    sessions: &BTreeMap<String, (i64, i64)>,
+    output: &Path,
+    transport: &mut impl YahooChartTransport,
+    (max_attempts, sleep_enabled): (usize, bool),
+    shared_history_start: Option<DateTime<Utc>>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<usize, String> {
+    let ReferenceSource::ProviderBars {
+        provider_id,
+        symbol,
+    } = &reference.source
+    else {
+        return Err("Yahoo reference requires provider bars".into());
+    };
+    if provider_id != "yfinance" || reference.bar_spec.unit != "day" || reference.bar_spec.step != 1
+    {
+        return Err("Yahoo reference requires a daily Yahoo Finance stream".into());
+    }
+    let feature = serde_json::to_value(&reference.feature_identity).map_err(err)?;
+    let range = &feature["source"]["window"];
+    let mut window = yahoo_window(
+        range["start"]
+            .as_str()
+            .ok_or("Missing Yahoo reference start")?,
+        range["end_exclusive"]
+            .as_str()
+            .ok_or("Missing Yahoo reference end")?,
+    )?;
+    if let Some(start) = shared_history_start {
+        window.start = start;
+    }
+    let symbol = validate_yahoo_symbol(symbol).map_err(err)?;
+    check_cancel(canceled)?;
+    let (response, _) = fetch_with_retry(
+        transport,
+        &symbol,
+        &window,
+        "1d",
+        max_attempts,
+        sleep_enabled,
+    )
+    .map_err(err)?;
+    let data =
+        decode_yahoo_chart_payload(&response.body, &symbol, YahooNullBarPolicy::RejectAnyNull)
+            .map_err(err)?;
+    if data.meta.exchange_timezone_name.as_deref() != Some(&reference.timezone) {
+        return Err("Yahoo reference timezone differs from its calendar".into());
+    }
+    let lag =
+        crate::market_data_kernel::parse_pt_seconds_ns(reference.availability_identity.lag())?;
+    let mut writer = ArrowWriter::try_new(
+        File::create_new(output).map_err(err)?,
+        reference_schema(),
+        None,
+    )
+    .map_err(err)?;
+    for chunk in data.bars.chunks(8192) {
+        check_cancel(canceled)?;
+        let mut rows = Vec::with_capacity(chunk.len());
+        for bar in chunk {
+            let label = bar.timestamp.date_naive().to_string();
+            let instant = bar
+                .timestamp
+                .timestamp_nanos_opt()
+                .ok_or("Yahoo reference timestamp overflow")?;
+            let (open, close) = sessions
+                .get(&label)
+                .ok_or("Yahoo reference session is missing")?;
+            if bar.timestamp < window.start
+                || bar.timestamp >= window.end_exclusive
+                || instant < *open
+                || instant > *close
+            {
+                return Err("Yahoo reference timestamp falls outside its official session or request window".into());
+            }
+            rows.push(CanonicalReferenceRow {
+                feature_id: reference.feature_id.clone(),
+                symbol: symbol.clone(),
+                value: bar.close,
+                event_ns: *close,
+                available_ns: close
+                    .checked_add(lag)
+                    .ok_or("Yahoo reference availability overflow")?,
+                source_session_label: label,
+                source_row_id: format!("{}:{symbol}:{instant}", reference.feature_id),
+            });
+        }
+        writer.write(&reference_record_batch(&rows)?).map_err(err)?;
+    }
+    writer.close().map_err(err)?;
+    Ok(data.bars.len())
+}
+
 fn plan_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let path = Path::new(relative);
     if relative.is_empty()
@@ -115,11 +244,12 @@ pub(crate) fn run(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
-    let plan = serde_json::from_value(payload).map_err(err)?;
-    execute(plan, canceled, progress, |input| {
-        let mut transport = YahooReqwestTransport::new().map_err(err)?;
-        yahoo_execution(input, &mut transport, true)
-    })
+    let plan: IngressPlan = serde_json::from_value(payload).map_err(err)?;
+    let mut transport = matches!(plan.source, Source::Yahoo { .. })
+        .then(YahooReqwestTransport::new)
+        .transpose()
+        .map_err(err)?;
+    execute(plan, canceled, progress, transport.as_mut(), true)
 }
 
 #[cfg(test)]
@@ -129,9 +259,13 @@ pub(super) fn run_with_yahoo_transport(
     progress: &dyn Fn(Value),
     transport: &mut impl YahooChartTransport,
 ) -> Result<Value, String> {
-    execute(serde_json::from_value(payload).map_err(err)?, canceled, progress, |input| {
-        yahoo_execution(input, transport, false)
-    })
+    execute(
+        serde_json::from_value(payload).map_err(err)?,
+        canceled,
+        progress,
+        Some(transport),
+        false,
+    )
 }
 
 struct YahooExecution<'a> {
@@ -144,12 +278,15 @@ struct YahooExecution<'a> {
     batch_rows: usize,
     output: &'a Path,
     canceled: &'a dyn Fn() -> bool,
+    common_available: bool,
+    receipt_paths: (&'a Path, &'a Path),
 }
 
 fn yahoo_execution(
     input: YahooExecution<'_>,
     transport: &mut impl YahooChartTransport,
     sleep_enabled: bool,
+    mut stock: Option<&mut cash::StockEvidence<'_>>,
 ) -> Result<Value, String> {
     let stream = input.stream;
     if stream.bar_spec.unit != "day"
@@ -171,8 +308,9 @@ fn yahoo_execution(
         Some(properties),
     )
     .map_err(err)?;
-    let mut total = 0;
+    let mut execution_rows = Vec::new();
     let mut source_hashes = Vec::new();
+    let mut downloads = Vec::new();
     let start = input
         .window
         .start
@@ -189,7 +327,7 @@ fn yahoo_execution(
         .filter(|(_, (open, _))| (start..end).contains(open))
         .map(|(label, _)| label.as_str())
         .collect();
-    for symbol in &stream.symbols {
+    for (index, symbol) in stream.symbols.iter().enumerate() {
         check_cancel(input.canceled)?;
         let symbol = validate_yahoo_symbol(symbol).map_err(err)?;
         let (response, _) = fetch_with_retry(
@@ -201,21 +339,68 @@ fn yahoo_execution(
             sleep_enabled,
         )
         .map_err(err)?;
-        source_hashes.push(json!({"symbol":symbol,"content_hash":format!("sha256:{:x}", Sha256::digest(response.body.as_bytes()))}));
-        let data =
-            decode_yahoo_chart_payload(&response.body, &symbol, YahooNullBarPolicy::RejectAnyNull)
-                .map_err(err)?;
+        let sha = format!("{:x}", Sha256::digest(response.body.as_bytes()));
+        source_hashes.push(json!({"symbol":symbol,"content_hash":format!("sha256:{sha}")}));
+        let data = decode_yahoo_chart_payload(
+            &response.body,
+            &symbol,
+            if input.common_available {
+                YahooNullBarPolicy::SkipAllNullPlaceholders
+            } else {
+                YahooNullBarPolicy::RejectAnyNull
+            },
+        )
+        .map_err(err)?;
         if data.meta.exchange_timezone_name.as_deref() != Some(stream.timezone.as_str()) {
             return Err(
                 "Yahoo Finance exchange timezone differs from the compiled calendar".into(),
             );
         }
-        if stream.price_basis == BarPriceBasisV1::Raw && !data.splits.is_empty() {
+        if stock.is_none() && stream.price_basis == BarPriceBasisV1::Raw && !data.splits.is_empty()
+        {
             return Err(
                 "execution_basis_unresolved: Yahoo Finance prices contain split adjustments".into(),
             );
         }
+        if let Some(stock) = stock.as_deref_mut() {
+            stock.receipt(
+                save_chart_receipt(
+                    input.receipt_paths,
+                    index,
+                    false,
+                    &symbol,
+                    &input.window,
+                    &response.body,
+                    &sha,
+                )?,
+                false,
+            );
+        }
+        downloads.push((symbol, data, sha));
+    }
+    let common_start = if input.common_available {
+        downloads
+            .iter()
+            .map(|(_, data, _)| {
+                data.bars
+                    .first()
+                    .map(|bar| bar.timestamp.date_naive())
+                    .ok_or("Yahoo Finance returned no symbol rows")
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .max()
+            .map(|date| date.to_string())
+    } else {
+        None
+    };
+    let expected_labels: Vec<_> = expected_labels
+        .into_iter()
+        .filter(|label| common_start.as_deref().is_none_or(|start| *label >= start))
+        .collect();
+    for (index, (symbol, data, sha)) in downloads.into_iter().enumerate() {
         let mut labels = Vec::new();
+        let mut source_rows = Vec::new();
         for chunk in data.bars.chunks(input.batch_rows) {
             check_cancel(input.canceled)?;
             let mut rows = Vec::with_capacity(chunk.len());
@@ -225,6 +410,12 @@ fn yahoo_execution(
                     return Err("Yahoo Finance returned a bar outside the requested window".into());
                 }
                 let label = bar.timestamp.date_naive().to_string();
+                if common_start
+                    .as_deref()
+                    .is_some_and(|start| label.as_str() < start)
+                {
+                    continue;
+                }
                 let instant = bar
                     .timestamp
                     .timestamp_nanos_opt()
@@ -235,7 +426,8 @@ fn yahoo_execution(
                         "Yahoo Finance bar timestamp differs from the official session".into(),
                     );
                 }
-                let (ratio, close) = if stream.price_basis == BarPriceBasisV1::SplitDividendAdjusted
+                let (ratio, close) = if stock.is_none()
+                    && stream.price_basis == BarPriceBasisV1::SplitDividendAdjusted
                 {
                     let adj = bar
                         .adj_close
@@ -259,22 +451,108 @@ fn yahoo_execution(
                 });
                 labels.push(label);
             }
-            total += rows.len();
-            writer.write(&execution_record_batch(&rows)?).map_err(err)?;
+            source_rows.extend(rows);
         }
         if labels != expected_labels {
             return Err("Yahoo Finance session coverage differs from the compiled calendar".into());
         }
+        if let Some(stock) = stock.as_deref_mut() {
+            stock.append_parent(&data, &source_rows, &sha)?;
+            let window = YahooChartWindow {
+                start: input.window.end_exclusive,
+                end_exclusive: stock.asof(),
+            };
+            if window.start >= window.end_exclusive {
+                return Err(
+                    "Yahoo stock basis tail requires financial end before retrieval".into(),
+                );
+            }
+            check_cancel(input.canceled)?;
+            let (response, _) = fetch_with_retry(
+                transport,
+                &symbol,
+                &window,
+                "1d",
+                input.max_attempts,
+                sleep_enabled,
+            )
+            .map_err(err)?;
+            let tail = decode_yahoo_chart_payload(
+                &response.body,
+                &symbol,
+                YahooNullBarPolicy::RejectAnyNull,
+            )
+            .map_err(err)?;
+            if tail.meta.exchange_timezone_name.as_deref() != Some(stream.timezone.as_str())
+                || tail.bars.iter().any(|bar| {
+                    bar.timestamp < window.start || bar.timestamp >= window.end_exclusive
+                })
+            {
+                return Err(
+                    "Yahoo stock basis tail differs from the declared source window".into(),
+                );
+            }
+            let sha = format!("{:x}", Sha256::digest(response.body.as_bytes()));
+            stock.receipt(
+                save_chart_receipt(
+                    input.receipt_paths,
+                    index,
+                    true,
+                    &symbol,
+                    &window,
+                    &response.body,
+                    &sha,
+                )?,
+                true,
+            );
+            stock.append_tail(&tail, &sha)?;
+        }
+        execution_rows.extend(source_rows);
+        if canonical_execution_rows_live_bytes(&execution_rows)
+            > crate::yahoo_market_data_ingress::YAHOO_MAX_LIVE_BYTES
+        {
+            return Err("Yahoo execution rows exceed the native working set budget".into());
+        }
+    }
+    sort_execution_rows(&mut execution_rows);
+    for rows in execution_rows.chunks(input.batch_rows) {
+        check_cancel(input.canceled)?;
+        writer.write(&execution_record_batch(rows)?).map_err(err)?;
     }
     writer.close().map_err(err)?;
-    Ok(json!({"row_count":total,"source_hashes":source_hashes}))
+    Ok(json!({"row_count":execution_rows.len(),"source_hashes":source_hashes}))
+}
+
+fn save_chart_receipt(
+    (publication, output): (&Path, &Path),
+    index: usize,
+    tail: bool,
+    symbol: &str,
+    window: &YahooChartWindow,
+    body: &str,
+    sha: &str,
+) -> Result<Value, String> {
+    use std::io::Write;
+    let name = format!(
+        "provider_receipts/yahoo_{}_{index}.json",
+        if tail { "tail" } else { "execution" }
+    );
+    let mut file = File::create_new(plan_path(publication, &name)?).map_err(err)?;
+    file.write_all(body.as_bytes()).map_err(err)?;
+    file.sync_all().map_err(err)?;
+    Ok(
+        json!({"path":output.join(name),"sha256":sha,"symbol":symbol,
+        "window":{"start":window.start.to_rfc3339(),"end_exclusive":window.end_exclusive.to_rfc3339()},
+        "provider_parameters":{"interval":"1d","events":"div,splits","includeAdjustedClose":true}}),
+    )
 }
 
 fn execute(
     mut plan: IngressPlan,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
-    yahoo: impl FnOnce(YahooExecution<'_>) -> Result<Value, String>,
+    transport: Option<&mut impl YahooChartTransport>,
+    sleep_enabled: bool,
 ) -> Result<Value, String> {
     check_cancel(canceled)?;
     let output = &plan.output_dir;
@@ -300,12 +578,8 @@ fn execute(
         return Err("Compiled market data connector does not bind to the manifest".into());
     }
     if (!manifest.reference_streams.is_empty()
-        && (provider != "binance"
-            || stream.market_type != Some(crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual)
-            || manifest.reference_streams.len() != 1))
-        || manifest.tables.session_windows.len() != 1
+        && !matches!(provider, "binance" | "coinbase" | "yfinance"))
         || manifest.tables.cash_open_quote_evidence.is_some()
-        || manifest.tables.stock_basis_action_evidence.is_some()
     {
         return Err(
             "unsupported_ingress_evidence: this plan requires additional native producers".into(),
@@ -334,17 +608,36 @@ fn execute(
     fs::create_dir(&ingress).map_err(err)?;
     fs::create_dir(&publication).map_err(err)?;
     let execution_path = plan_path(&ingress, &manifest.tables.execution_rows.path)?;
-    let session_table = manifest
-        .tables
-        .session_windows
-        .get_mut(&stream.calendar_id)
-        .ok_or("Compiled session table is missing")?;
-    session_table.row_count = sessions.len();
-    fs::copy(
-        &authority.table_path,
-        plan_path(&ingress, &session_table.path)?,
-    )
-    .map_err(err)?;
+    let mut calendars = BTreeMap::from([(stream.calendar_id.clone(), sessions.clone())]);
+    for calendar in &plan.reference_calendar_authorities {
+        let registered = manifest
+            .calendars
+            .get(&calendar.calendar_id)
+            .ok_or("Missing reference calendar")?;
+        if calendar.rules_version != registered.rules_version
+            || calendar.logical_rows_hash != registered.logical_rows_hash
+            || calendars
+                .insert(
+                    calendar.calendar_id.clone(),
+                    read_verified_session_window_authority(calendar)?,
+                )
+                .is_some()
+        {
+            return Err("Duplicate or mismatched reference calendar authority".into());
+        }
+    }
+    if manifest.tables.session_windows.len() != calendars.len() {
+        return Err("Compiled session calendars differ from their authorities".into());
+    }
+    for calendar in std::iter::once(authority).chain(&plan.reference_calendar_authorities) {
+        let table = manifest
+            .tables
+            .session_windows
+            .get_mut(&calendar.calendar_id)
+            .ok_or("Missing session table")?;
+        table.row_count = calendars[&calendar.calendar_id].len();
+        fs::copy(&calendar.table_path, plan_path(&ingress, &table.path)?).map_err(err)?;
+    }
     let mut execution_stream = serde_json::to_value(stream).map_err(err)?;
     execution_stream["row_key_kind"] = json!(if stream.bar_spec.unit == "day" {
         "session_label"
@@ -397,7 +690,22 @@ fn execute(
                     "Exchange source identity differs from the compiled execution stream".into(),
                 );
             }
+            if let Some(cash) = &plan.cash {
+                request["cash_execution_evidence"] = json!({
+                    "schema_version":"cash_execution_evidence.v2","output_root":ingress,
+                    "cash_quantity_capability":cash.capability,"instrument_terms":cash.instrument_terms,
+                    "capability":{"schema_version":"loader_connector_ownership_capability.v1",
+                        "allocator_root":ingress,"stream_role":"execution","canonical_source_id":stream.stream_id,
+                        "cleanup_authority":"exact_allocator_issued_root_only","ownership_token":plan.run_id}
+                });
+                request["session_windows"] = json!(sessions.iter().map(|(label,(open,close))| {
+                    json!({"session_label":label,"open_timestamp":Utc.timestamp_nanos(*open).to_rfc3339(),
+                        "close_timestamp":Utc.timestamp_nanos(*close).to_rfc3339()})
+                }).collect::<Vec<_>>());
+                request["calendar_rules_version"] = json!(authority.rules_version);
+            }
             let interval = request["interval"].clone();
+            let granularity = request["granularity_seconds"].clone();
             let result = if provider == "binance" {
                 request["symbols"] = json!(stream.symbols);
                 if let Some(market) = stream.market_type {
@@ -410,6 +718,15 @@ fn execute(
                 request["product_ids"] = json!(stream.symbols);
                 run_coinbase_market_data_ingress_service(request, canceled, progress)?
             };
+            if let Some(table) = &mut manifest.tables.cash_execution_evidence {
+                let descriptor = &result["cash_execution_evidence_artifact"];
+                if descriptor["artifact_relative_path"] != table.path || plan.cash.is_none() {
+                    return Err(
+                        "Exchange connector did not return the compiled cash evidence table".into(),
+                    );
+                }
+                table.row_count = row_count(&result["rows_completed"])?;
+            }
             if let Some(account_inputs) = result.get("account_inputs") {
                 manifest.execution_stream.account_inputs =
                     Some(serde_json::from_value(account_inputs.clone()).map_err(err)?);
@@ -417,20 +734,32 @@ fn execute(
             if let Some(hash) = result["archived_contract_spec_sha256"].as_str() {
                 manifest.execution_stream.archived_contract_spec_sha256 = Some(hash.into());
             }
-            if let Some(reference) = manifest.reference_streams.first() {
+            for reference in &manifest.reference_streams {
                 let feature = serde_json::to_value(reference).map_err(err)?;
                 let id = &reference.feature_id;
-                let table = manifest.tables.reference_rows.get_mut(id).ok_or("Missing benchmark table")?;
-                let evidence = run_binance_market_data_ingress_service(json!({
-                    "schema_version":"binance_market_data_ingress_request.v1","provider_id":provider,"connector_id":connector,
+                let table = manifest
+                    .tables
+                    .reference_rows
+                    .get_mut(id)
+                    .ok_or("Missing benchmark table")?;
+                let mut request = json!({
+                    "schema_version":format!("{provider}_market_data_ingress_request.v1"),"provider_id":provider,"connector_id":connector,
                     "stream_role":"reference","feature_id":id,"source_identity":id,"symbol":feature["source"]["symbol"],
                     "start":feature["feature_identity"]["source"]["window"]["start"],
-                    "end":feature["feature_identity"]["source"]["window"]["end_exclusive"],"interval":interval,
+                    "end":feature["feature_identity"]["source"]["window"]["end_exclusive"],
                     "batch_rows":plan.batch_rows,"max_live_bytes":64 * 1024 * 1024,"max_attempts":3,
                     "cancellation":{"token_id":plan.run_id,"checkpoint":"between_batches"},
                     "output_path":plan_path(&ingress, &table.path)?,"output_root":ingress
-                }), canceled, progress)?;
-                table.row_count = evidence["rows_completed"].as_u64().and_then(|count| usize::try_from(count).ok()).ok_or("Invalid benchmark row count")?;
+                });
+                let evidence = if provider == "binance" {
+                    request["interval"] = interval.clone();
+                    run_binance_market_data_ingress_service(request, canceled, progress)?
+                } else {
+                    request["granularity_seconds"] = granularity.clone();
+                    request["product_id"] = request["symbol"].clone();
+                    run_coinbase_market_data_ingress_service(request, canceled, progress)?
+                };
+                table.row_count = row_count(&evidence["rows_completed"])?;
             }
             json!({"row_count":result["rows_completed"],"source_hash":result["source_hash"],
                 "account_inputs":result["account_inputs"],"archived_contract_spec_sha256":result["archived_contract_spec_sha256"]})
@@ -440,40 +769,86 @@ fn execute(
             end_exclusive,
             source_identity,
             max_attempts,
+            common_available,
         } => {
+            let transport = transport.ok_or("Yahoo transport is missing")?;
             let resolver =
                 ExecutionTimeResolver::new(&execution_stream, &session_model, authority)?;
-            yahoo(YahooExecution {
-                stream,
-                resolver: &resolver,
-                sessions: &sessions,
-                window: YahooChartWindow {
-                    start: DateTime::parse_from_rfc3339(start)
-                        .map_err(err)?
-                        .with_timezone(&Utc),
-                    end_exclusive: DateTime::parse_from_rfc3339(end_exclusive)
-                        .map_err(err)?
-                        .with_timezone(&Utc),
+            let window = yahoo_window(start, end_exclusive)?;
+            let needs_history = plan.cash.as_ref().is_some_and(|cash| {
+                matches!(
+                    cash.capability["execution_timing"]["reference_policy"].as_str(),
+                    Some("previous_completed_close" | "decision_completed_close")
+                )
+            });
+            let execution_start = window.start;
+            let mut stock = match (
+                &plan.cash,
+                &manifest.tables.cash_execution_evidence,
+                &manifest.tables.stock_basis_action_evidence,
+            ) {
+                (Some(plan), Some(cash), Some(stock)) => {
+                    Some(cash::StockEvidence::new(cash, stock, plan, &ingress)?)
+                }
+                (None, None, None) => None,
+                _ => return Err("Yahoo cash evidence plan and stock sidecar differ".into()),
+            };
+            let result = yahoo_execution(
+                YahooExecution {
+                    stream,
+                    resolver: &resolver,
+                    sessions: &sessions,
+                    window,
+                    source_identity,
+                    max_attempts: *max_attempts,
+                    batch_rows: plan.batch_rows,
+                    output: &execution_path,
+                    canceled,
+                    common_available: *common_available,
+                    receipt_paths: (&publication, &output),
                 },
-                source_identity,
-                max_attempts: *max_attempts,
-                batch_rows: plan.batch_rows,
-                output: &execution_path,
-                canceled,
-            })?
+                transport,
+                sleep_enabled,
+                stock.as_mut(),
+            )?;
+            if let Some(stock) = stock {
+                let (cash_count, stock_count, binding) = stock.finish()?;
+                let cash_table = manifest
+                    .tables
+                    .cash_execution_evidence
+                    .as_mut()
+                    .ok_or("Missing Yahoo cash table")?;
+                cash_table.row_count = cash_count;
+                let stock_table = manifest
+                    .tables
+                    .stock_basis_action_evidence
+                    .as_mut()
+                    .ok_or("Missing Yahoo stock table")?;
+                stock_table.row_count = stock_count;
+                stock_table.stock_price_basis_policy = Some(binding);
+            }
+            for reference in &manifest.reference_streams {
+                let table = manifest
+                    .tables
+                    .reference_rows
+                    .get_mut(&reference.feature_id)
+                    .ok_or("Missing Yahoo reference table")?;
+                table.row_count = yahoo_reference(
+                    reference,
+                    &calendars[&reference.calendar_id],
+                    &plan_path(&ingress, &table.path)?,
+                    transport,
+                    (*max_attempts, sleep_enabled),
+                    (needs_history && reference.calendar_id == stream.calendar_id)
+                        .then_some(execution_start),
+                    canceled,
+                )?;
+            }
+            result
         }
     };
-    manifest.tables.execution_rows.row_count = evidence["row_count"]
-        .as_u64()
-        .and_then(|count| usize::try_from(count).ok())
-        .filter(|count| *count > 0)
-        .ok_or("Native connector produced no execution rows")?;
-    if manifest.tables.cash_execution_evidence.is_some() {
-        return Err(
-            "unsupported_ingress_evidence: cash sidecar is required by the compiled manifest"
-                .into(),
-        );
-    }
+    manifest.tables.execution_rows.row_count = row_count(&evidence["row_count"])?;
+    crate::market_data_kernel::prepare_stock_ingress(manifest, &ingress, &execution_path)?;
     progress(json!({"step":"market_data_seal","message":"Sealing and verifying market data"}));
     let seal = seal_market_data_bundle_v3_with_cancellation(
         MarketDataBundleV3SealInput {
@@ -524,9 +899,19 @@ fn write_app_evidence(
         .iter()
         .map(|field| &field.name)
         .collect();
+    let mut sources = vec![json!({"source_id":"market_data","uri":provider,"join_mode":"primary"})];
+    for reference in &manifest.reference_streams {
+        if let ReferenceSource::ProviderBars {
+            provider_id,
+            symbol,
+        } = &reference.source
+        {
+            sources.push(json!({"source_id":reference.feature_id,"uri":format!("{provider_id}:{symbol}"),"join_mode":"sealed_reference"}));
+        }
+    }
     let health = json!({
         "schema_version":"1.0","contract_id":"lo2cin4bt-app-dataloader-health-v1",
-        "run_id":plan.run_id,"source_list":[{"source_id":"market_data","uri":provider,"join_mode":"primary"}],
+        "run_id":plan.run_id,"source_list":sources,
         "primary_source":"market_data","missing_ratio":0.0,"audit_available":false,"fill_ratio":null,
         "stale_ratio":null,"max_age_bars":null,"join_mode":"primary","calendar_id":stream.calendar_id,
         "source_audit_id":null,"warnings":[],"errors":[]
@@ -535,7 +920,7 @@ fn write_app_evidence(
     let execution_file = output.join(&manifest.bundle_id).join(&execution.path);
     let physical = publication.join(&manifest.bundle_id);
     let manifest_hash = file_hash(&physical.join("manifest.json"))?;
-    let file_hash = file_hash(&physical.join(&execution.path))?;
+    let execution_hash = file_hash(&physical.join(&execution.path))?;
     let health_hash = format!(
         "sha256:{:x}",
         Sha256::digest(serde_json::to_vec(&health).map_err(err)?)
@@ -565,6 +950,24 @@ fn write_app_evidence(
         )
     );
     let warnings = ["Lineage status is partial; unknown claims require manual review."];
+    let mut linked = vec![
+        json!({"artifact_type":"dataloader_health","path":output.join("dataloader_health.json"),"content_hash":health_hash,"status":"recorded"}),
+        json!({"artifact_type":"market_data_bundle_manifest","path":bundle_file,"content_hash":manifest_hash,"status":"recorded"}),
+    ];
+    let sidecars = manifest
+        .tables
+        .reference_rows
+        .values()
+        .chain(manifest.tables.session_windows.values())
+        .chain(manifest.tables.eligibility_mapping.iter())
+        .chain(manifest.tables.cash_execution_evidence.iter())
+        .chain(manifest.tables.stock_basis_action_evidence.iter());
+    for table in sidecars {
+        let relative = Path::new(&table.path);
+        linked.push(json!({"artifact_type":table.role,
+            "path":output.join(&manifest.bundle_id).join(relative),
+            "content_hash":file_hash(&physical.join(relative))?,"status":"recorded"}));
+    }
     let lineage = json!({
         "schema_version":"1.0","contract_id":"lo2cin4bt-app-data-lineage-manifest-v1",
         "run_id":plan.run_id,"module":plan.module,"generated_at":Utc::now().to_rfc3339(),
@@ -576,10 +979,10 @@ fn write_app_evidence(
             "requested_start":window.0,"requested_end":window.1,"actual_start":null,"actual_end":null,
             "external_execution_stream_id":stream.stream_id,"external_execution_bar_spec":bar_spec,
             "decision_stream_id":null,"decision_bar_spec":null,
-            "content_hash":file_hash,"path_hash":null,"identity_hash":identity_hash
+            "content_hash":execution_hash,"path_hash":null,"identity_hash":identity_hash
         }],
         "consumed_data_snapshot":{"schema_version":"consumed_data_snapshot.v1","status":"captured",
-            "path":execution_file,"format":"parquet","content_hash":file_hash,"row_count":execution.row_count,
+            "path":execution_file,"format":"parquet","content_hash":execution_hash,"row_count":execution.row_count,
             "column_list":columns},
         "universe_provenance":{"schema_version":"universe_provenance.v1","source_type":"unknown",
             "source_ref":null,"policy":null,"as_of_date":null,"configured_symbols":stream.symbols,
@@ -599,10 +1002,7 @@ fn write_app_evidence(
             "feature_lag_verified":false,"lookahead_guard_verified":false},
         "lineage_claims":{"proven":["Sealed execution rows and calendar passed hash verification"],
             "inferred":[],"unknown":["Point-in-time universe and corporate-action completeness"]},
-        "linked_artifacts":[
-            {"artifact_type":"dataloader_health","path":output.join("dataloader_health.json"),"content_hash":health_hash,"status":"recorded"},
-            {"artifact_type":"market_data_bundle_manifest","path":bundle_file,"content_hash":manifest_hash,"status":"recorded"}
-        ],
+        "linked_artifacts":linked,
         "windows":[],"derived_from_artifacts":[]
     });
     for (name, value) in [

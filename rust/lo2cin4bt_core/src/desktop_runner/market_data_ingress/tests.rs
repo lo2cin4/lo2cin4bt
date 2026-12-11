@@ -2,6 +2,7 @@ use super::*;
 use crate::yahoo_market_data_ingress::{YahooHttpError, YahooHttpResponse};
 use arrow_array::{Float64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
+use chrono::DateTime;
 use std::sync::Arc;
 
 const EXAMPLE: &str = include_str!(
@@ -48,6 +49,8 @@ fn plan(root: &Path, source: Source) -> IngressPlan {
         output_dir: root.join(provider),
         draft_manifest: manifest,
         session_window_authority: authority,
+        reference_calendar_authorities: Vec::new(),
+        cash: None,
         source,
         batch_rows: 2,
     }
@@ -152,7 +155,10 @@ fn csv_and_parquet_publish_verified_bundles_and_app_evidence() {
             plan(root.path(), file_source(root.path(), provider)),
             &|| false,
             &|_| {},
-            |_| unreachable!(),
+            Some(&mut MockYahoo {
+                responses: Default::default(),
+            }),
+            false,
         )
         .unwrap();
         verify(result, provider);
@@ -208,6 +214,7 @@ fn yahoo_plan(root: &Path) -> IngressPlan {
             end_exclusive: "2024-07-06T00:00:00Z".into(),
             source_identity: "test-chart".into(),
             max_attempts: 2,
+            common_available: false,
         },
     )
 }
@@ -218,9 +225,13 @@ fn yahoo_mock_retries_then_seals_and_verifies_the_same_calendar() {
     let mut mock = MockYahoo {
         responses: [Ok(chart(429)), Ok(chart(200))].into(),
     };
-    let result = execute(yahoo_plan(root.path()), &|| false, &|_| {}, |input| {
-        yahoo_execution(input, &mut mock, false)
-    })
+    let result = execute(
+        yahoo_plan(root.path()),
+        &|| false,
+        &|_| {},
+        Some(&mut mock),
+        false,
+    )
     .unwrap();
     assert!(mock.responses.is_empty());
     verify(result, "yfinance");
@@ -237,9 +248,13 @@ fn yahoo_error_and_cancellation_leave_no_publication() {
         ),
     ] {
         let mut mock = MockYahoo { responses };
-        let error = execute(yahoo_plan(root.path()), &|| false, &|_| {}, |input| {
-            yahoo_execution(input, &mut mock, false)
-        })
+        let error = execute(
+            yahoo_plan(root.path()),
+            &|| false,
+            &|_| {},
+            Some(&mut mock),
+            false,
+        )
         .unwrap_err();
         assert!(error.contains(expected), "{error}");
         assert_eq!(root.path().read_dir().unwrap().count(), 0);
@@ -248,7 +263,10 @@ fn yahoo_error_and_cancellation_leave_no_publication() {
         yahoo_plan(root.path()),
         &|| true,
         &|_| {},
-        |_| unreachable!(),
+        Some(&mut MockYahoo {
+            responses: Default::default(),
+        }),
+        false,
     )
     .unwrap_err();
     assert!(error.contains("canceled"));

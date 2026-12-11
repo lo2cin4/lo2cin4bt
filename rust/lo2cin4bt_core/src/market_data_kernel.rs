@@ -25,13 +25,13 @@ pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, read_
 mod contracts;
 pub use contracts::*;
 mod atomic_ingress;
-pub(crate) use atomic_ingress::seal_market_data_bundle_v3_atomic_ingress_with_cancellation;
+pub(crate) use atomic_ingress::{prepare_stock_ingress, seal_market_data_bundle_v3_atomic_ingress_with_cancellation};
 pub use atomic_ingress::{
     seal_market_data_bundle_v3_atomic_ingress,
     validate_market_data_bundle_v3_atomic_ingress_request,
 };
 mod eligibility;
-pub(crate) use eligibility::reference_is_fresh;
+pub(crate) use eligibility::{parse_pt_seconds_ns, reference_is_fresh};
 use eligibility::*;
 mod ingress_validation;
 use ingress_validation::*;
@@ -40,7 +40,7 @@ pub use ingress_validation::{
     materialize_execution_timeline_from_ingress, validate_reference_ingress_artifact,
 };
 mod manifest_validation;
-pub(crate) use manifest_validation::validate_nfc;
+pub(crate) use manifest_validation::{table_behavior_fields, validate_nfc};
 use manifest_validation::*;
 mod recovery;
 use recovery::*;

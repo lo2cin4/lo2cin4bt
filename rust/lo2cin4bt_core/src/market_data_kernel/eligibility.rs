@@ -1097,7 +1097,7 @@ pub(super) fn validate_recomputed_eligibility(
     Ok(())
 }
 
-pub(super) fn parse_pt_seconds_ns(value: &str) -> Result<i64, String> {
+pub(crate) fn parse_pt_seconds_ns(value: &str) -> Result<i64, String> {
     let seconds = value
         .strip_prefix("PT")
         .and_then(|item| item.strip_suffix('S'))

@@ -4531,8 +4531,19 @@ class _RunOrchestrationMixin:
             for child, request in zip(cash_children, requests, strict=True):
                 ledger = child["cash_ledger_result"]
                 valuation = child["cash_valuation_result"]
+                performance = child["cash_performance"]
+                report = self._required_result_validation(child["cash_native_validation"])
+                if (
+                    performance["request_hash"] != request["request_hash"]
+                    or performance["candidate_id"] != ledger.strategy_id
+                    or performance["source_content_hash"] != source_content_hash
+                    or performance["result_hash"] != report["result_hash"]
+                    or performance["nav_source_sha256"]
+                    != valuation.artifacts["valuation_series"]["sha256"]
+                ):
+                    raise ValueError("cash matrix native/result/source identity differs")
                 ledger_validation = self._validate_cash_ledger_result(
-                    run_id=run_id, result=ledger
+                    run_id=run_id, result=ledger, native_validation=report
                 )
                 valuation_validation = self._validate_cash_valuation_result(
                     run_id=run_id,
@@ -4545,21 +4556,6 @@ class _RunOrchestrationMixin:
                     source_bundle_id=source_bundle_id,
                     source_content_hash=source_content_hash,
                 )
-                performance = child["cash_performance"]
-                report = self._required_result_validation(
-                    child["cash_native_validation"]
-                )
-                if (
-                    performance["request_hash"] != request["request_hash"]
-                    or performance["candidate_id"] != ledger.strategy_id
-                    or performance["source_content_hash"] != source_content_hash
-                    or performance["result_hash"] != report["result_hash"]
-                    or performance["nav_source_sha256"]
-                    != valuation.artifacts["valuation_series"]["sha256"]
-                ):
-                    raise ValueError(
-                        "cash matrix native/result/source identity differs"
-                    )
                 if ledger.strategy_id in validations:
                     raise ValueError("cash matrix duplicate candidate")
                 child["cash_valuation_validation"] = valuation_validation

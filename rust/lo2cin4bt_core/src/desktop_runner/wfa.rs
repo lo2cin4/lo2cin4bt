@@ -100,10 +100,13 @@ pub(crate) fn run(
     }
     let compiled = match backtest::admit_strategy(raw.clone()) {
         Ok(compiled) => compiled,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) if outcome["status"] == "fallback_required" => return Ok(outcome),
+        Err(outcome) => return Ok(fallback("wfa_strategy_contract", outcome["reason"].as_str().unwrap_or_default())),
     };
-    if backtest::binance_perpetual(&compiled["engine_request"]) {
-        return Ok(fallback("account_publication_contract", "Perpetual WFA requires worker publication"));
+    if backtest::binance_perpetual(&compiled["engine_request"])
+        || compiled["engine_request"]["simulation"]["cash_quantity_capability"].is_object()
+    {
+        return Ok(fallback("account_publication_contract", "Account-backed WFA requires worker publication"));
     }
     // The primary files are resolved relative to the referenced strategy.
     submission.config_path = strategy;

@@ -116,14 +116,16 @@ fn perpetual(source: &mut Source<'_>, candidate: &str) -> Option<Option<Value>> 
     .then_some(Some(result))
 }
 
-pub(super) async fn native_perpetual_read(uri: &Uri, repo: &Path) -> Option<GatewayResponse> {
+pub(super) async fn native_account_read(uri: &Uri, repo: &Path) -> Option<GatewayResponse> {
     let parts = uri.path().strip_prefix("/api/app/backtests/")?.split('/').collect::<Vec<_>>();
     let (run, candidate, view) = match parts.as_slice() {
         [run, candidate] => (run, candidate, ""),
-        [run, candidate, view @ ("perpetual-trade-report" | "perpetual-equity-report" | "perpetual-benchmark-report")] => (run, candidate, *view),
+        [run, candidate, view @ ("perpetual-trade-report" | "perpetual-equity-report" | "perpetual-benchmark-report"
+            | "cash-analysis" | "cash-price-chart" | "market-price-reference" | "account-benchmark-report")] => (run, candidate, *view),
         _ => return None,
     };
-    if !valid_run_id(run) || uri.query().is_some_and(|query| !query.is_empty()) {
+    let query = query_params(uri.query().unwrap_or_default())?;
+    if !valid_run_id(run) || !query.is_empty() && !matches!(view, "cash-analysis" | "cash-price-chart") {
         return None;
     }
     let run = (*run).to_owned();
@@ -136,16 +138,55 @@ pub(super) async fn native_perpetual_read(uri: &Uri, repo: &Path) -> Option<Gate
         let mut source = Source::open_capture(&root, &run)?;
         let registry = root.join("run_registry").join(format!("{run}.json"));
         let entry = source.optional_json(&registry)??;
-        if entry["execution_backend"] != "rust_perpetual_account" || !source.has_candidate(&candidate) {
+        if !source.has_candidate(&candidate) {
             return None;
         }
-        let result = perpetual(&mut source, &candidate)??;
-        let payload = match view.as_str() {
-            "" => perpetual_detail(&mut source, &candidate, &result)?,
-            _ => crate::strategy_compiler::mutating_operation(&repo, "desktop_perpetual_report",
-                json!({"app_root":root,"run_id":run,"candidate_id":candidate,"view":view}), || false, |_| {}).ok()?,
+        let payload = match (entry["execution_backend"].as_str(), view.as_str()) {
+            (Some("rust_cash_ledger"), "") => {
+                let cash = cash_candidate(&mut source, &candidate)??;
+                cash_detail(&mut source, &candidate, &cash)?
+            }
+            (Some("rust_cash_ledger"), _) => {
+                let kind = match view.as_str() {
+                    "cash-analysis" => match query.get("view").map(String::as_str).unwrap_or("full") {
+                        "full" => "cash_analysis".to_owned(),
+                        "summary" => "cash_analysis_summary".to_owned(),
+                        _ => return None,
+                    },
+                    "market-price-reference" => "cash_market_price_reference".to_owned(),
+                    "account-benchmark-report" => "cash_account_benchmark_report".to_owned(),
+                    "cash-price-chart" => {
+                        let config = source.optional_json(&source.snapshot("strategy_run.json"))??;
+                        let symbols = config["universe"]["symbols"].as_array()?;
+                        let symbol = if let Some(symbol) = query.get("symbol") {
+                            symbols.iter().find(|known| *known == symbol)?.as_str()?
+                        } else {
+                            symbols.iter().filter_map(Value::as_str).min()?
+                        };
+                        format!("cash_price_chart_{}", super::digest(symbol.as_bytes()))
+                    }
+                    _ => return None,
+                };
+                let mut payload = source.artifact(&source.candidate_path(&candidate, &[&kind])?)?;
+                if view == "cash-price-chart" {
+                    payload["instruments"].as_array_mut()?.sort_by(|left, right| {
+                        left.as_str().cmp(&right.as_str())
+                    });
+                }
+                payload
+            }
+            (Some("rust_perpetual_account"), "") => {
+                let result = perpetual(&mut source, &candidate)??;
+                perpetual_detail(&mut source, &candidate, &result)?
+            }
+            (Some("rust_perpetual_account"), _) if view.starts_with("perpetual-") || view == "account-benchmark-report" => {
+                let view = if view == "account-benchmark-report" { "perpetual-benchmark-report" } else { &view };
+                crate::strategy_compiler::mutating_operation(&repo, "desktop_perpetual_report",
+                    json!({"app_root":root,"run_id":run,"candidate_id":candidate,"view":view}), || false, |_| {}).ok()?
+            }
+            _ => return None,
         };
-        source.current().then(|| native_response(StatusCode::OK, serde_json::to_vec(&payload).expect("valid perpetual view").into()))
+        source.current().then(|| native_response(StatusCode::OK, serde_json::to_vec(&payload).expect("serializable account view").into()))
     }).await.ok()?
 }
 
@@ -185,6 +226,9 @@ pub(crate) async fn screenshot_read(
 ) -> Option<GatewayResponse> {
     if *method != Method::GET {
         return None;
+    }
+    if let Some(reply) = native_account_read(uri, repo).await {
+        return Some(reply);
     }
     let parts = uri.path().strip_prefix(APP)?.split('/').collect::<Vec<_>>();
     let [family, run, view @ ..] = parts.as_slice() else {
@@ -226,6 +270,7 @@ pub(crate) async fn screenshot_read(
             ("metrics", ["parameter-matrix"]) => {
                 let view = parameter_matrix::View::parse(&params)?;
                 parameter_matrix::committed_matrix(&mut source, &repo, view)
+                    .or_else(|| parameter_matrix::saved_cash_matrix(&mut source))
                     .or_else(|| parameter_matrix::fixed_matrix(&mut source, &repo, view))?
             }
             ("metrics", ["portfolio-runs", candidate]) => {

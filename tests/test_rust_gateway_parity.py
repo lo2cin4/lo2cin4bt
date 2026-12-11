@@ -2423,7 +2423,8 @@ def test_unified_market_data_ingress_cli_matches_app_contracts(tmp_path: Path, p
     [("python_extension", "python_extension"), ("broker_sdk", "broker_sdk"),
      ("unsupported_provider", "provider_contract"), ("rolling", "workflow_contract")],
 )
-def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: str) -> None:
+def test_desktop_backtest_worker_boundary(feature: str, code: str) -> None:
+    from runtime_transport.engine_service_client import EngineServiceError
     from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
 
     config = json.loads(
@@ -2439,6 +2440,12 @@ def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: s
         config["platform"]["workflow_id"] = "rolling_validation"
     else:
         config["data"]["provider"] = "unsupported"
+    if feature in {"unsupported_provider", "rolling"}:
+        with pytest.raises(EngineServiceError, match=code):
+            _ENGINE_SERVICE_CLIENT.request(
+                "execute", {"content": json.dumps(config)}, operation="desktop_backtest_execute",
+            )
+        return
     result = _ENGINE_SERVICE_CLIENT.request(
         "execute", {"content": json.dumps(config)}, operation="desktop_backtest_execute",
     )
@@ -2447,7 +2454,7 @@ def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: s
     assert result["reason"]
 
 
-def test_bundled_binance_candidate_order_matches_python_compiler() -> None:
+def test_bundled_candidate_order_matches_python_compiler() -> None:
     from autorunner.ConfigLoader_autorunner import ConfigLoader
     from backtester.EngineRequest_backtester import build_engine_request
     from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
@@ -2476,6 +2483,376 @@ def test_bundled_binance_candidate_order_matches_python_compiler() -> None:
     assert request["data_requirements"]["provider"] == "coinbase"
     assert request["simulation"]["account"]["account_type"] == "cash"
     assert candidate_ids(monthly) == ["btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:month_week_1_weekday_monday"]
+    expected_counts = {
+        "btcusdt_binance_1m_drop_hold": 2,
+        "btcusdt_binance_1m_sma_wide_matrix_example": 1,
+        "btcusd_monthly_nth_weekday_same_session_coinbase_example": 1,
+        "kospi_sndk_yfinance_daily_same_session_example": 1,
+        "qqq_tlt_gld_monthly_hedge_overlay_yfinance_example": 1,
+        "qqq_daily_sma_cross_yfinance_example": 20,
+        "spy_qqq_monthly_pair_spread_yfinance_example": 1,
+        "us_etf_selection_timing_momentum_sma_yfinance_example": 1,
+        "us_sector_etf_monthly_12_1_long_short_rotation_example": 1,
+        "voo_gld_momentum90_sma250_rotation_yfinance_example": 1,
+        "vti_avuv_vxus_sgol_dbmf_fixed_weights_yearly_rebalance_yfinance_example": 1,
+    }
+    matrix_suffixes = {
+        "btcusdt_binance_1m_drop_hold": [f"entry_drop_pct_1p0_hold_bars_{bars}" for bars in (1, 20)],
+        "btcusdt_binance_1m_sma_wide_matrix_example": ["long_ma_200_short_ma_10"],
+        "btcusd_monthly_nth_weekday_same_session_coinbase_example": ["month_week_1_weekday_monday"],
+        "qqq_daily_sma_cross_yfinance_example": [
+            f"long_ma_{long}_short_ma_{short}"
+            for short in (20, 30, 40, 50)
+            for long in (120, 150, 180, 210, 240)
+        ],
+    }
+    counts = {}
+    for path in sorted(examples.glob("strategy-run-*.json")):
+        config = json.loads(path.read_bytes())
+        base = config["metadata"]["strategy_id"]
+        ids = candidate_ids(config)
+        counts[base] = len(ids)
+        if config["platform"]["workflow_id"] == "single_backtest":
+            assert ids == [f"{base}:single_backtest:fixed"]
+        else:
+            assert ids == [f"{base}:parameter_matrix:{suffix}" for suffix in matrix_suffixes[base]]
+    assert counts == expected_counts
+
+
+@contextmanager
+def _mock_cash_market_data(pause) -> Iterator[str]:
+    from datetime import UTC, timedelta
+    from urllib.parse import parse_qs, unquote, urlsplit
+
+    import exchange_calendars as xcals
+    import pandas as pd
+
+    calendars = {name: xcals.get_calendar(name) for name in ("XNYS", "XKRX")}
+
+    class CashHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            pause.block_if_enabled()
+            request = urlsplit(self.path)
+            query = {key: values[0] for key, values in parse_qs(request.query).items()}
+            if request.path == "/products/BTC-USD/candles":
+                start, end = (datetime.fromisoformat(query[key]) for key in ("start", "end"))
+                assert query["granularity"] == "86400"
+                candles = []
+                for day in range((end - start).days):
+                    timestamp = start + timedelta(days=day)
+                    close = 45_000 + timestamp.toordinal() % 200
+                    candles.append([int(timestamp.timestamp()), close - 20, close + 20, close - 2, close, 100])
+                result = list(reversed(candles))
+            else:
+                assert request.path.startswith("/v8/finance/chart/")
+                symbol = unquote(request.path.rsplit("/", 1)[-1])
+                assert query["events"] == "div,splits" and query["interval"] == "1d"
+                start, end = (datetime.fromtimestamp(int(query[key]), UTC) for key in ("period1", "period2"))
+                calendar = calendars["XKRX" if symbol == "^KS11" else "XNYS"]
+                timezone = "Asia/Seoul" if symbol == "^KS11" else "America/New_York"
+                dates = calendar.sessions_in_range(pd.Timestamp(start.date()), pd.Timestamp(end.date()))
+                opens = [calendar.session_open(day) for day in dates]
+                opens = [stamp for stamp in opens if start <= stamp < end]
+                seed = sum(map(ord, symbol)) % 17
+                prices = [100 + seed + (stamp.date().toordinal() % 71) for stamp in opens]
+                timestamps = [int(stamp.timestamp()) for stamp in opens]
+                dividends = {str(timestamp): {"date": timestamp, "amount": 0.25}
+                             for timestamp, stamp in zip(timestamps, opens, strict=True)
+                             if symbol != "^KS11" and stamp.date().isoformat() == "2025-03-03"}
+                result = {"chart": {"error": None, "result": [{
+                    "meta": {"symbol": symbol, "currency": "KRW" if symbol == "^KS11" else "USD",
+                             "exchangeTimezoneName": timezone},
+                    "timestamp": timestamps,
+                    "indicators": {"quote": [{"open": prices, "high": [p + 2 for p in prices],
+                                              "low": [p - 2 for p in prices], "close": prices,
+                                              "volume": [1_000_000] * len(prices)}],
+                                   "adjclose": [{"adjclose": prices}]},
+                    "events": {"dividends": dividends, "splits": {}},
+                }]}}
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    with http.server.ThreadingHTTPServer((HOST, 0), CashHandler) as server:
+        assert server.server_port not in {2424, 2425}
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://{HOST}:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(("scenario", "example"), [
+    ("yahoo", "us-etf-yfinance-daily-selection-timing-momentum-sma"),
+    ("qqq-matrix", "qqq-yfinance-daily-sma-cross-matrix"),
+    ("coinbase", "btcusdt-binance-monthly-nth-weekday-same-session-matrix"),
+    ("cross-exchange", "kospi-sndk-yfinance-daily-same-session"),
+])
+def test_cold_native_cash_matches_python_autorunner(tmp_path, monkeypatch, scenario, example):
+    from threading import Event
+
+    import pyarrow.parquet as pq
+    from websockets.sync.client import connect
+
+    from app.api.service import AppAPIService
+    from app.runtime.result_package import ResultPackageStore
+    from app.runtime.runtime import AppRuntimeService
+    from app.runtime.runtime_support import _autorunner_data_loader_cls
+    from backtester.EngineRequest_backtester import engine_request_hash
+    from dataloader.market_data_bundle import MarketDataBundleV3
+    from dataloader.connectors import yfinance_connector
+    from runtime_contracts.windows_path_io import io_path
+    from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+    original = REPO_ROOT / "backtester/contracts/strategy/examples" / f"strategy-run-{example}-example.json"
+    config = json.loads(original.read_bytes())
+    if scenario == "yahoo":
+        config["data"].update(start_date="2024-01-02", end_date="2025-03-15")
+    elif scenario == "qqq-matrix":
+        config["data"].update(start_date="2024-01-02", end_date="2025-04-17")
+    elif scenario == "coinbase":
+        config["data"].update(start_date="2025-01-01", end_date="2025-05-01")
+    repo = tmp_path / "native"
+    workspace = repo / "workspace/runs"
+    workspace.mkdir(parents=True)
+    path = workspace / original.name
+    path.write_text(json.dumps(config), encoding="utf-8")
+    shutil.copytree(REPO_ROOT / "plotter/web/dist", repo / "plotter/web/dist")
+    app = repo / "outputs/app"
+    core = REPO_ROOT.parent / ".cache/rust-target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(core))
+    monkeypatch.setenv("LO2CIN4BT_RUST_PROFILE", "release")
+    release = REPO_ROOT.parent / ".cache/tauri-target" / WINDOWS_TARGET / "release/lo2cin4bt-desktop.exe"
+    assert release.is_file()
+    ports = _ephemeral_ports()
+    class Pause:
+        enabled = Event()
+        reached = Event()
+        resumed = Event()
+
+        def block_if_enabled(self):
+            if self.enabled.is_set():
+                self.reached.set()
+                self.resumed.wait(timeout=25)
+
+    pause = Pause()
+    cash_reports = {}
+    benchmarks = {}
+    price_charts = {}
+    with _mock_cash_market_data(pause) as url, socket.socket() as blocked:
+        blocked.bind((HOST, ports[1]))
+        blocked.listen()
+        monkeypatch.setenv("LO2CIN4BT_YAHOO_BASE_URL", url)
+        monkeypatch.setenv("LO2CIN4BT_COINBASE_BASE_URL", url)
+        with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=repo,
+                            binary=release, no_script_runtimes=True) as gateway:
+            assert json.loads(gateway.health_body)["python_worker_ready"] is False
+            status, _, body = _request(gateway.port, "/api/app/batches", method="POST",
+                                       payload={"module": "autorunner", "config_paths": [str(path)]})
+            assert status == 200, body
+            batch = json.loads(body)["batch_id"]
+            origin = f"http://{HOST}:{gateway.port}"
+            with connect(f"ws://{HOST}:{gateway.port}/api/app/batches/{batch}/stream", origin=origin) as stream:
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    event = json.loads(stream.recv(timeout=30))
+                    if event["type"] == "batch_status":
+                        assert event["status"] not in {"failed", "canceled"}, (event, gateway.log.read_text(errors="replace"))
+                    if event["type"] in {"job_finished", "job_failed", "job_canceled"}:
+                        assert event["type"] == "job_finished", event
+                        run = event["run_id"]
+                        break
+                else:
+                    pytest.fail("Native cash batch did not finish")
+            package = ResultPackageStore(app).load_committed(run)
+            ids = [row["candidate_id"] for row in package["candidates"]]
+
+            def native_read(route):
+                headers = {}
+                status, _, body = _request(gateway.port, route, response_headers=headers)
+                assert status == 200 and headers.get(READ_SIDE_HEADER) == "native", (route, headers, body)
+                return json.loads(body)
+
+            native_overview = native_read(f"/api/app/metrics/{run}/overview")
+            assert [row["backtest_id"] for row in native_overview["rows"]] == sorted(ids)
+            selected = urlencode({"candidate_ids": ",".join(ids[:8])})
+            assert native_read(f"/api/app/metrics/{run}/series?{selected}")["series"]
+            assert native_read(f"/api/app/ai-readable/{run}")["run_id"] == run
+            if scenario in {"coinbase", "qqq-matrix"}:
+                native_matrix = native_read(f"/api/app/metrics/{run}/parameter-matrix")
+                assert sorted(row["backtest_id"] for row in native_matrix["rows"]) == sorted(ids)
+            else:
+                assert native_read(f"/api/app/metrics/{run}/parameter-matrix")["source_row_count"] == 1
+            for candidate in ids:
+                detail = f"/api/app/backtests/{run}/{quote(candidate, safe='')}"
+                assert native_read(detail)["backtest_id"] == candidate
+                cash_reports[candidate] = native_read(detail + "/cash-analysis")
+                assert cash_reports[candidate]["equity"]["available"]
+                chart = native_read(detail + "/cash-price-chart")
+                assert chart["price_chart"]["candidate_id"] == candidate
+                assert chart["instruments"] == sorted(config["universe"]["symbols"])
+                assert chart["price_chart"]["instrument"] == chart["instruments"][0]
+                price_charts[candidate] = chart["price_chart"]
+                assert native_read(detail + "/market-price-reference")["candidate_id"] == candidate
+                benchmarks[candidate] = native_read(detail + "/account-benchmark-report")
+                assert benchmarks[candidate]["available"]
+            if scenario == "yahoo" and sys.platform == "win32":
+                screenshot = _capture_native_screenshot(gateway, repo, run, ids[0])
+                assert screenshot["files"]
+            if scenario == "yahoo":
+                pause.enabled.set()
+                try:
+                    status, _, body = _request(gateway.port, "/api/app/batches", method="POST",
+                                               payload={"module": "autorunner", "config_paths": [str(path)]})
+                    assert status == 200, body
+                    pending = json.loads(body)["batch_id"]
+                    assert pause.reached.wait(timeout=20), "Canceled run never reached its provider"
+                    cancel = f"/api/app/batches/{pending}"
+                    status, _, body = _request(gateway.port, cancel + "/cancel", method="POST", payload={})
+                    assert status == 200, body
+                finally:
+                    pause.resumed.set()
+                with connect(f"ws://{HOST}:{gateway.port}{cancel}/stream", origin=origin) as stream:
+                    snapshot = json.loads(stream.recv(timeout=10))
+                    if snapshot["batch"]["status"] != "canceled":
+                        for _ in range(100):
+                            event = json.loads(stream.recv(timeout=10))
+                            if event["type"] == "batch_status" and event["status"] == "canceled":
+                                break
+                            if event["type"] in {"job_finished", "job_failed", "job_canceled"}:
+                                assert event["type"] == "job_canceled", event
+                                break
+                        else:
+                            pytest.fail("Running cash cancellation had no terminal event")
+                for committed in ("run_registry", "result_packages", "artifact_manifests", "stage_status"):
+                    assert {item.stem for item in (app / committed).glob("*.json")} == {run}
+                assert {item.name for item in (app / "run_snapshots").iterdir()} == {run}
+            assert not _python_children(gateway.pid)
+
+    registry = json.loads((app / "run_registry" / f"{run}.json").read_bytes())
+    sealed = Path(registry["market_data_bundle_manifest"])
+    source = json.loads(Path(io_path(sealed)).read_bytes())
+    assert source["tables"]["cash_execution_evidence"]["row_count"] == source["tables"]["execution_rows"]["row_count"]
+    if scenario == "cross-exchange":
+        assert set(source["calendars"]) == {"XNYS", "XKRX"}
+        assert source["tables"]["reference_rows"]["kospi_close"]["row_count"] > 0
+    python_repo = tmp_path / "python"
+    service = AppRuntimeService(python_repo, product_root=REPO_ROOT)
+    python_path = service.workspace["runs"] / path.name
+    python_path.write_bytes(path.read_bytes())
+    native_bound = json.loads((app / "run_snapshots" / run / "bound_engine_request.json").read_bytes())
+    native_request = native_bound[0] if isinstance(native_bound, list) else native_bound
+    source_manifests = [(sealed, source)]
+    source_prefix = f"run_snapshots/{run}/managed_artifacts/benchmark_accounts/source/market_data_bundle/"
+    for record in package["artifacts"]:
+        relative = record["relative_path"]
+        if relative.startswith(source_prefix) and relative.endswith("/manifest.json"):
+            manifest = app / relative
+            source_manifests.append((manifest, json.loads(Path(io_path(manifest)).read_bytes())))
+
+    def verify_mock_instrument(symbol, currency, timezone):
+        path, manifest = next((path, item) for path, item in source_manifests
+                              if item["execution_stream"]["symbols"] == [symbol])
+        binding = manifest["tables"]["stock_basis_action_evidence"]["stock_price_basis_policy"]
+        receipt, = binding["source_cache_units"]
+        raw = Path(io_path(receipt["path"])).read_bytes()
+        assert receipt["sha256"] == hashlib.sha256(raw).hexdigest()
+        meta = json.loads(raw)["chart"]["result"][0]["meta"]
+        assert (meta["symbol"], meta["currency"], meta["exchangeTimezoneName"]) == (symbol, currency, timezone)
+        assert Path(io_path(path)).is_file()
+
+    def replay(_loader, request, *, output_root, **_options):
+        path, manifest = next((path, item) for path, item in source_manifests
+                              if item["execution_stream"]["symbols"] == request["data_requirements"]["symbols"])
+        dest = output_root / manifest["bundle_id"]
+        shutil.copytree(io_path(path.parent), io_path(dest))
+        capability = request["simulation"]["cash_quantity_capability"]
+        if path == sealed:
+            bound_capability = native_request["simulation"]["cash_quantity_capability"]
+            for key in ("stock_price_basis_policy", "instrument_policies"):
+                if key in bound_capability:
+                    capability[key] = bound_capability[key]
+        else:
+            binding = manifest["tables"]["stock_basis_action_evidence"]["stock_price_basis_policy"]
+            capability["stock_price_basis_policy"] = binding
+            capability["instrument_policies"] = {
+                symbol: {"stock_price_basis_policy": binding, "corporate_actions": capability["corporate_actions"]}
+                for symbol in request["data_requirements"]["symbols"]
+            }
+        request["request_hash"] = engine_request_hash(request)
+        bundle = MarketDataBundleV3.open(io_path(dest / "manifest.json"))
+        bundle.validate_against_engine_request(request)
+        return bundle
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(_autorunner_data_loader_cls(), "load_market_data_bundle", replay)
+        scoped.setattr(yfinance_connector, "verify_benchmark_stock_identity", verify_mock_instrument)
+        _ENGINE_SERVICE_CLIENT.close()
+        try:
+            baseline = service.run_autorunner_config(str(python_path), lambda *_: None)
+            assert baseline["status"] == "completed", baseline
+        finally:
+            _ENGINE_SERVICE_CLIENT.close()
+    oracle_root = python_repo / "outputs/app"
+    oracle = ResultPackageStore(oracle_root).load_committed(baseline["run_id"])
+    assert ids == [row["candidate_id"] for row in oracle["candidates"]]
+    api = AppAPIService(python_repo, product_root=REPO_ROOT)
+    expected_overview = api.metrics_overview(baseline["run_id"])
+    headline = ("backtest_id", "total_return", "cagr", "sharpe", "sortino", "max_drawdown", "calmar")
+    assert [{key: row.get(key) for key in headline} for row in native_overview["rows"]] == [
+        {key: row.get(key) for key in headline} for row in expected_overview["rows"]
+    ]
+    if scenario in {"coinbase", "qqq-matrix"}:
+        expected_matrix = api.parameter_matrix(baseline["run_id"])
+        fields = (*headline, "params", "rank", "result_materialization")
+        assert [{key: row.get(key) for key in fields} for row in native_matrix["rows"]] == [
+            {key: row.get(key) for key in fields} for row in expected_matrix["rows"]
+        ]
+    for candidate in ids:
+        for kind in ("cash_financial_events.v1", "cash_fill_lineage.v1", "cash_valuation_series.v1",
+                     "metricstracker_parquet"):
+            def artifact(root, manifest):
+                matching = [row for row in manifest["artifacts"] if row["artifact_type"] == kind]
+                owned = [row for row in matching if row.get("candidate_id") == candidate]
+                if kind == "metricstracker_parquet" and not owned:
+                    name = f"{candidate.replace(':', '_')}_metrics.parquet"
+                    owned = matching if len(ids) == 1 else [
+                        row for row in matching if Path(row["relative_path"]).name == name
+                    ]
+                record, = owned
+                return Path(io_path(root / record["relative_path"]))
+
+            left, right = artifact(app, package), artifact(oracle_root, oracle)
+            assert pq.ParquetFile(left).read().equals(pq.ParquetFile(right).read(), check_metadata=True), kind
+            assert left.read_bytes() == right.read_bytes(), kind
+        expected = api.cash_analysis(baseline["run_id"], candidate)
+        for population in ("equity", "trade"):
+            actual = cash_reports[candidate][population]
+            assert {**actual, **({"run_id": baseline["run_id"]} if "run_id" in actual else {})} == expected[population]
+        if candidate == ids[0]:
+            assert price_charts[candidate] == api.cash_price_chart(baseline["run_id"], candidate)["price_chart"]
+        expected_benchmark = api.perpetual_benchmark_report(baseline["run_id"], candidate)
+        for field in ("available", "benchmark_metrics", "excess", "information_ratio", "valuation_count", "display_points"):
+            assert benchmarks[candidate][field] == expected_benchmark[field], field
+        if scenario == "cross-exchange":
+            journal, = [row for row in package["artifacts"] if row.get("candidate_id") == candidate
+                        and row["artifact_type"] == "cash_account_journal.v1"]
+            canonical_path = oracle_root / "run_snapshots" / baseline["run_id"] / "canonical_result_bundle.json"
+            canonical = json.loads(canonical_path.read_bytes())
+            saved, = [row for row in canonical["candidates"] if row["strategy_id"] == candidate]
+            actual = Path(io_path(app / journal["relative_path"]))
+            expected_path = Path(saved["table_paths"]["equity_curve"]).with_name("cash_financial_events.in_progress.sqlite3")
+            assert actual.read_bytes() == Path(io_path(expected_path)).read_bytes()
 
 
 @contextmanager

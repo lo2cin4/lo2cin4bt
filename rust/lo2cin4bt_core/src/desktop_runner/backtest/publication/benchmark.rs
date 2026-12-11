@@ -73,7 +73,7 @@ pub(in crate::desktop_runner) fn comparison_terms(request: &Value) -> Value {
     sim
 }
 
-fn hold_config(config: &Value, primary: &Value, declaration: &Value) -> Result<Value, String> {
+pub(super) fn hold_config(config: &Value, primary: &Value, declaration: &Value) -> Result<Value, String> {
     let mut config = config.clone();
     let window = &primary["workflow"]["window"];
     let history = string(&window["history_start"])?;
@@ -98,7 +98,9 @@ fn hold_config(config: &Value, primary: &Value, declaration: &Value) -> Result<V
     config["platform"]["strategy_mode_id"] = json!("multi_asset_portfolio");
     config["platform"]["workflow_id"] = json!("single_backtest");
     remove(&mut config["platform"], &["strategy_preset_id"]);
-    remove(&mut config["combo_limits"], &["execution_selection"]);
+    if let Some(limits) = config.get_mut("combo_limits") {
+        remove(limits, &["execution_selection"]);
+    }
     remove(&mut config["data"], &["tradable_benchmark"]);
     config["data"]["evaluation_policy"] = json!({"contract_version":"evaluation-policy.v1",
         "start_mode": if history < start { "prehistory" } else { "cold_start" }});

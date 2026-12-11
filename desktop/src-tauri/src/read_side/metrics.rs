@@ -50,22 +50,26 @@ impl Overviews {
                 .all(|name| file_generation(&snapshot.join(name)) == Some(None))
         };
         let stamp = read_stamps()?;
-        if !no_cash_ledger() {
-            return None;
-        }
-        if let Some((old, body)) = self.rows.get(run) {
-            if stamp == *old {
-                return Some(body.clone());
+        if no_cash_ledger() {
+            if let Some((old, body)) = self.rows.get(run) {
+                if stamp == *old {
+                    return Some(body.clone());
+                }
             }
         }
         let package = manifest(&read(root, &commit, stamp[0]?)?, run)?;
         super::track_registry_commit(root, run, &package, &mut Vec::new())?;
         let canonical = verified_json(root, &canonical, stamp[2]?, &package)?;
-        // Cash and ledger-only responses include additional live projections.
-        if !matches!(
+        let native_cash = canonical["artifact_type"] == "cash_spot_bundle"
+            && stamp[4].and_then(|generation| read(root, &registry, generation))
+                .and_then(|raw| decode(&raw))
+                .is_some_and(|record| record["execution_backend"] == "rust_cash_ledger");
+        // Historical cash responses require additional projections.
+        let portfolio = matches!(
             canonical["artifact_type"].as_str()?,
             "perpetual_backtest_bundle" | "multi_asset_portfolio_matrix_bundle"
-        ) {
+        ) && no_cash_ledger();
+        if !portfolio && !native_cash {
             return None;
         }
         if let Some(generation) = stamp[3] {
@@ -73,15 +77,26 @@ impl Overviews {
             decode(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))?.as_object()?;
         }
         let index = verified_json(root, &index, stamp[1]?, &package)?;
-        let value = project_overview(index, run)?;
-        if stamp != read_stamps()? || !no_cash_ledger() {
+        let mut value = project_overview(index, run)?;
+        if native_cash {
+            let mut evidence = Vec::new();
+            value["candidate_metadata"] = super::cash_series::metadata(
+                root, run, &package, &canonical, value["rows"].as_array()?, &mut evidence,
+            )?;
+            if !super::series::unchanged(root, &evidence) {
+                return None;
+            }
+        }
+        if stamp != read_stamps()? || !native_cash && !no_cash_ledger() {
             return None;
         }
         let body = Bytes::from(serde_json::to_vec(&value).ok()?);
         if self.rows.len() >= 16 {
             self.rows.clear();
         }
-        self.rows.insert(run.to_owned(), (stamp, body.clone()));
+        if !native_cash {
+            self.rows.insert(run.to_owned(), (stamp, body.clone()));
+        }
         Some(body)
     }
 }

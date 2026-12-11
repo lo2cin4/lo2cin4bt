@@ -941,7 +941,7 @@ pub(crate) fn derived_cash_capacity_atoms(volume: f64, scale: usize, increment: 
     Ok((exact - exact % increment).to_string())
 }
 
-fn float_to_atoms(value: f64, scale: usize, increment: i128, positive: bool) -> Result<String, String> {
+pub(crate) fn float_to_atoms(value: f64, scale: usize, increment: i128, positive: bool) -> Result<String, String> {
     if !value.is_finite() || (positive && value <= 0.0) || (!positive && value < 0.0) {
         return Err("cash evidence float is outside its valid numeric range".into());
     }

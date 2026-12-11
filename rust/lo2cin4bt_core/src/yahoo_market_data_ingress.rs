@@ -205,11 +205,24 @@ pub struct YahooReqwestTransport {
 
 impl YahooReqwestTransport {
     pub fn new() -> Result<Self, YahooHttpError> {
+        let origin = crate::file_market_data_ingress::loopback_test_origin("LO2CIN4BT_YAHOO_BASE_URL")
+            .map_err(YahooHttpError::Network)?;
+        if let Some(origin) = origin {
+            return Self::build(format!("{origin}v8/finance/chart"), true);
+        }
         Self::with_base_url(YAHOO_DEFAULT_BASE_URL)
     }
 
     pub fn with_base_url(base_url: impl Into<String>) -> Result<Self, YahooHttpError> {
-        let client = reqwest::blocking::Client::builder()
+        Self::build(base_url.into(), false)
+    }
+
+    fn build(base_url: String, loopback: bool) -> Result<Self, YahooHttpError> {
+        let mut builder = reqwest::blocking::Client::builder();
+        if loopback {
+            builder = builder.no_proxy().redirect(reqwest::redirect::Policy::none());
+        }
+        let client = builder
             .user_agent(YAHOO_USER_AGENT)
             .connect_timeout(StdDuration::from_secs(YAHOO_CONNECT_TIMEOUT_SECS))
             .timeout(StdDuration::from_secs(YAHOO_REQUEST_TIMEOUT_SECS))
@@ -217,7 +230,7 @@ impl YahooReqwestTransport {
             .map_err(|err| YahooHttpError::Network(err.to_string()))?;
         Ok(Self {
             client,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url: base_url.trim_end_matches('/').to_string(),
         })
     }
 }

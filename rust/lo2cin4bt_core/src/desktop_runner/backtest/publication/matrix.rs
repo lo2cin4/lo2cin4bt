@@ -119,10 +119,10 @@ fn coordinate_number(value: &Value) -> Option<f64> {
         .or_else(|| value.as_bool().map(|value| f64::from(u8::from(value))))
 }
 
-fn research(rows: &mut [Value], x: &str, y: &str, heatmap: bool) -> (Value, Option<f64>) {
+fn research(rows: &mut [Value], x: &str, y: &str, use_research_rank: bool) -> (Value, Option<f64>) {
     let mut lookup = BTreeMap::new();
     let mut cells = Vec::<Cell>::new();
-    let rank_key = if heatmap { "rank" } else { "research_rank" };
+    let rank_key = if use_research_rank { "rank" } else { "research_rank" };
     for (index, row) in rows.iter_mut().enumerate() {
         let (Some(sharpe), Some(_)) = (row["sharpe"].as_f64(), row["max_drawdown"].as_f64()) else {
             for key in [
@@ -218,7 +218,7 @@ fn research(rows: &mut [Value], x: &str, y: &str, heatmap: bool) -> (Value, Opti
     let best = order
         .first()
         .and_then(|&index| rows[index]["robust_score"].as_f64());
-    if heatmap {
+    if use_research_rank {
         rows.sort_by(rank_order);
     }
     (
@@ -270,7 +270,12 @@ pub(super) fn publish(
     let heatmap = varied.len() >= 2;
     let first = axes.keys().next().map_or("", String::as_str);
     let second = axes.keys().nth(1).map_or(first, String::as_str);
-    let (plateau, best) = research(&mut ranked_rows, first, second, heatmap);
+    let cash = rows.first().is_some_and(|row| row["result_type"] == "cash_spot");
+    let (plateau, best) = if cash && rows.len() == 1 {
+        (Value::Null, None)
+    } else {
+        research(&mut ranked_rows, first, second, heatmap && !cash)
+    };
     let objectives: Vec<_> = [
         "sharpe",
         "sortino",
@@ -297,8 +302,8 @@ pub(super) fn publish(
         "run_id":charts.run,"availability":if heatmap {"available"} else {"table_only_single_axis"},
         "reason":if heatmap {"Saved candidate metrics projected over observed parameter values."}
             else {"Fewer than two observed parameter axes vary; retained candidates are shown as a table."},
-        "result_type":if perpetual {"usdt_perpetual"} else {"portfolio"},
-        "artifact_type":if perpetual {"perpetual_backtest_bundle"} else {"multi_asset_portfolio_matrix_bundle"},
+        "result_type":if perpetual {"usdt_perpetual"} else if cash {"cash_spot"} else {"portfolio"},
+        "artifact_type":if perpetual {"perpetual_backtest_bundle"} else if cash {"cash_spot_bundle"} else {"multi_asset_portfolio_matrix_bundle"},
         "rows":ranked_rows,"source_row_count":count,"shortlist_rows":ranked_rows[..count.min(20)],
         "cluster_summary":[],"parameter_importance":[],
         "study_summary":{"sampler":"post_run_review","mode":if heatmap {"selected_native_summary"} else {"single_axis_parameter_review"},

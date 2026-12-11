@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use arrow_array::{RecordBatch, StringArray, TimestampNanosecondArray};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
+use chrono::{DateTime, NaiveDate, Utc};
 use parquet::arrow::ArrowWriter;
 use serde_json::{json, Map, Value};
 
@@ -112,6 +113,7 @@ fn input_path(submission: &Submission, value: &Value) -> Result<PathBuf, String>
 pub(in crate::desktop_runner) struct Plan {
     payload: Value,
     session_table: Option<RecordBatch>,
+    reference_calendars: Vec<(Value, RecordBatch)>,
 }
 
 impl Plan {
@@ -121,16 +123,54 @@ impl Plan {
     ) -> Result<Value, String> {
         if let Some(batch) = self.session_table {
             let path = snapshot.join("ingress_session_windows.parquet");
-            let file = std::fs::File::create_new(&path).map_err(super::publication::error)?;
-            let mut writer = ArrowWriter::try_new(file, batch.schema(), None)
-                .map_err(super::publication::error)?;
-            writer.write(&batch).map_err(super::publication::error)?;
-            writer.close().map_err(super::publication::error)?;
+            write_session_table(&path, &batch)?;
             self.payload["session_window_authority"]["table_path"] = json!(path);
         }
+        let mut authorities = Vec::new();
+        for (index, (mut authority, batch)) in self.reference_calendars.into_iter().enumerate() {
+            let path = snapshot.join(format!("ingress_reference_calendar_{index}.parquet"));
+            write_session_table(&path, &batch)?;
+            authority["table_path"] = json!(path);
+            authorities.push(authority);
+        }
+        self.payload["reference_calendar_authorities"] = json!(authorities);
         self.payload["output_dir"] = json!(snapshot.join("market_data_bundle"));
         Ok(self.payload)
     }
+}
+
+fn write_session_table(path: &Path, batch: &RecordBatch) -> Result<(), String> {
+    use super::publication::error;
+    let mut writer = ArrowWriter::try_new(
+        std::fs::File::create_new(path).map_err(error)?,
+        batch.schema(),
+        None,
+    )
+    .map_err(error)?;
+    writer.write(batch).map_err(error)?;
+    writer.close().map_err(error)?;
+    Ok(())
+}
+
+fn sidecar(manifest: &mut Value, table_id: &str, role: &str, kind: &str) -> Result<(), String> {
+    let fields = crate::market_data_kernel::table_behavior_fields(role)
+        .ok_or("Missing native sidecar field contract")?;
+    let ordered_fields: Vec<_> = fields
+        .iter()
+        .map(|(name, arrow_type, nullable, semantic_role)| {
+            let nullable = *nullable || role == "stock_basis_action_evidence_v2"
+                && matches!(*name, "adj_close" | "dividends" | "stock_splits");
+            json!({"name":name,"arrow_type":arrow_type,"nullable":nullable,"semantic_role":semantic_role})
+        })
+        .collect();
+    let path = format!("{role}.parquet");
+    let zero = "0".repeat(64);
+    manifest["tables"][table_id] = json!({"table_id":table_id,"role":role,"transport":"parquet",
+        "path":path,"row_count":0,"ordered_fields":ordered_fields,
+        "logical_rows_hash_algorithm":"arrow-logical-row-sha256.v1","logical_rows_hash":zero});
+    manifest["lineage"]["source_units"][table_id] =
+        json!([{"kind":kind,"unit_id":path,"ordinal":1,"logical_rows_hash":zero}]);
+    Ok(())
 }
 
 pub(in crate::desktop_runner) fn plan(
@@ -167,10 +207,18 @@ pub(in crate::desktop_runner) fn plan(
         format!("{provider}_rust_v1")
     };
     let local = matches!(provider, "csv" | "parquet");
+    let cash = &request["simulation"]["cash_quantity_capability"];
+    let window = (!local).then(|| provider_window(request)).transpose()?;
     let source = if local {
         file_source(submission, options, stream_id, provider, &connector)?
     } else {
-        network_source(submission, requirements, stream, &connector)?
+        network_source(
+            submission,
+            requirements,
+            stream,
+            &connector,
+            window.ok_or("Missing network window")?,
+        )?
     };
     let mut manifest: Value = serde_json::from_str(TEMPLATE).map_err(super::publication::error)?;
     let reference_template =
@@ -198,11 +246,18 @@ pub(in crate::desktop_runner) fn plan(
     let calendar_file = format!("session_windows_{}.parquet", calendar.to_ascii_lowercase());
     let mut table = manifest["tables"]["session_windows"]["XNYS"].clone();
     let session_table = if authority.is_null() && !local {
+        if requirements["calendar"].is_object()
+            || !requirements["calendar_overrides"].is_null()
+            || !requirements["asset_calendars"].is_null()
+        {
+            return Err("Native ingress requires the registered calendar".into());
+        }
+        let (start, end) = window.ok_or("Missing static calendar window")?;
         let (evidence, batch) = static_authority(
-            requirements,
             session,
             &table["ordered_fields"],
             super::binance_perpetual(request),
+            date_range(start, end)?,
         )?;
         authority = evidence;
         manifest["calendars"][calendar]["rules_version"] = authority["rules_version"].clone();
@@ -237,10 +292,49 @@ pub(in crate::desktop_runner) fn plan(
         manifest["execution_stream"]["archived_contract_spec_sha256"] =
             settings["archived_contract_spec_sha256"].clone();
     }
-    if let Some(feature) = binance_benchmark(request) {
+    let mut reference_calendars = Vec::new();
+    let mut reference_streams = Vec::new();
+    for feature in requirements["external_features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         let id = feature["feature_id"]
             .as_str()
-            .ok_or("Missing benchmark feature identity")?;
+            .ok_or("Missing reference feature identity")?;
+        let reference_calendar = feature["calendar_id"]
+            .as_str()
+            .ok_or("Missing reference calendar")?;
+        if reference_calendar != calendar && manifest["calendars"][reference_calendar].is_null() {
+            let range = &feature["source"]["window"];
+            let (reference_start, reference_end) = date_range(
+                provider_date(range, "start")?,
+                provider_date(range, "end_exclusive")?,
+            )?;
+            let mut table = manifest["tables"]["session_windows"][calendar].clone();
+            let (authority, batch) = static_authority(
+                feature,
+                &table["ordered_fields"],
+                false,
+                (reference_start, reference_end),
+            )?;
+            let table_id = format!("session_windows.{reference_calendar}");
+            let path = format!(
+                "session_windows_{}.parquet",
+                reference_calendar.to_ascii_lowercase()
+            );
+            table["table_id"] = json!(table_id);
+            table["path"] = json!(path);
+            manifest["tables"]["session_windows"][reference_calendar] = table;
+            manifest["calendars"][reference_calendar] = json!({
+                "calendar_id":reference_calendar,"timezone":feature["timezone"],
+                "rules_version":authority["rules_version"],"logical_rows_hash":authority["logical_rows_hash"],
+                "session_window_table":reference_calendar
+            });
+            manifest["lineage"]["source_units"][&table_id] =
+                json!([{"kind":"file_chunk","unit_id":path,"ordinal":1,"logical_rows_hash":zero}]);
+            reference_calendars.push((authority, batch));
+        }
         let mut identity = feature.clone();
         identity["availability"]
             .as_object_mut()
@@ -250,41 +344,60 @@ pub(in crate::desktop_runner) fn plan(
         let availability_model = ["model", "lag", "identity_component"]
             .map(|key| availability[key].as_str().unwrap())
             .join(":");
-        manifest["reference_streams"] = json!([{
-            "feature_id":id,"feature_identity":identity,"source":{"kind":"provider_bars","provider_id":"binance","symbol":feature["source"]["symbol"]},
-            "connector_id":connector,"availability_identity":availability,"calendar_id":calendar,"timezone":session["timezone"],
+        reference_streams.push(json!({
+            "feature_id":id,"feature_identity":identity,"source":{"kind":"provider_bars","provider_id":provider,"symbol":feature["source"]["symbol"]},
+            "connector_id":connector,"availability_identity":availability,"calendar_id":reference_calendar,"timezone":feature["timezone"],
             "bar_spec":feature["bar_spec"],"event_time_field":"event_timestamp","available_time_field":"available_timestamp",
-            "source_row_id_field":"source_row_id","table":id,"session_window_table":calendar
-        }]);
+            "source_row_id_field":"source_row_id","table":id,"session_window_table":reference_calendar
+        }));
         let table_id = format!("reference_rows.{id}");
-        let mut table = reference_template;
+        let mut table = reference_template.clone();
         table["table_id"] = json!(table_id);
         table["path"] = json!(format!("reference_rows_{id}.parquet"));
         table["row_count"] = json!(0);
         eligibility["path"] = json!("eligibility_mapping.parquet");
         eligibility["row_count"] = json!(0);
         manifest["tables"]["reference_rows"][id] = table;
-        manifest["tables"]["eligibility_mapping"] = eligibility;
+        manifest["tables"]["eligibility_mapping"] = eligibility.clone();
         manifest["lineage"]["references"][id] = json!({"source_hash":zero,"connector_id":connector,"availability_model":availability_model});
         manifest["lineage"]["source_units"][&table_id] =
             json!([{"kind":"source_page","unit_id":table_id,"ordinal":1,"logical_rows_hash":zero}]);
         manifest["lineage"]["source_units"]["eligibility_mapping"] = json!([{"kind":"derived_table","unit_id":"cross_market_session_eligibility.v1","ordinal":1,"logical_rows_hash":zero}]);
     }
+    manifest["reference_streams"] = json!(reference_streams);
+    if cash.is_object() {
+        let role = if provider == "yfinance" {
+            "cash_execution_evidence_v3"
+        } else {
+            "cash_execution_evidence_v2"
+        };
+        sidecar(&mut manifest, "cash_execution_evidence", role, "file_chunk")?;
+        if cash["stock_price_basis_policy"].is_object() {
+            sidecar(
+                &mut manifest,
+                "stock_basis_action_evidence",
+                "stock_basis_action_evidence_v2",
+                "file_chunk",
+            )?;
+        }
+    }
     Ok(Plan {
         payload: json!({
             "schema_version":"desktop_market_data_ingress.v1","run_id":submission.run_id,"module":"autorunner",
             "draft_manifest":manifest,"session_window_authority":authority,"batch_rows":8192,
-            "source":source
+            "source":source,
+            "cash":cash.as_object().map(|_| json!({"capability":cash,"instrument_terms":request["simulation"]["instrument_terms"]}))
         }),
         session_table,
+        reference_calendars,
     })
 }
 
 fn static_authority(
-    requirements: &Value,
     session: &Value,
     fields: &Value,
     perpetual: bool,
+    (start, end_inclusive): (NaiveDate, NaiveDate),
 ) -> Result<(Value, RecordBatch), String> {
     let error = super::publication::error;
     let id =
@@ -294,15 +407,6 @@ fn static_authority(
     if session["timezone"] != metadata.timezone {
         return Err("Execution timezone differs from the registered calendar".into());
     }
-    if requirements["calendar"].is_object()
-        || !requirements["calendar_overrides"].is_null()
-        || !requirements["asset_calendars"].is_null()
-    {
-        return Err("Custom execution calendars require worker orchestration".into());
-    }
-    let start = provider_date(requirements, "start_date")?.date_naive();
-    let end_inclusive =
-        (provider_date(requirements, "end_date")? - chrono::Duration::nanoseconds(1)).date_naive();
     let windows = static_sessions_in_range(id, start, end_inclusive).map_err(error)?;
     if windows.is_empty() || windows.len() > 40_000 {
         return Err("Execution calendar is empty or exceeds the native session budget".into());
@@ -343,7 +447,7 @@ fn static_authority(
             Arc::new(timestamps(false)?),
             Arc::new(timestamps(true)?),
             Arc::new(StringArray::from(vec![
-                if perpetual {
+                if metadata.calendar_id == "CRYPTO_24_7" {
                     "24x7"
                 } else {
                     "regular"
@@ -367,6 +471,54 @@ fn provider_date(requirements: &Value, key: &str) -> Result<chrono::DateTime<chr
         .as_str()
         .ok_or("Missing provider request window")?;
     crate::strategy_compiler::instant(value).map_err(super::publication::error)
+}
+
+fn provider_window(request: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
+    let requirements = &request["data_requirements"];
+    let mut start = provider_date(requirements, "start_date")?;
+    let end = provider_date(requirements, "end_date")?;
+    let cash = &request["simulation"]["cash_quantity_capability"];
+    if matches!(
+        cash["execution_timing"]["reference_policy"].as_str(),
+        Some("previous_completed_close" | "decision_completed_close")
+    ) {
+        let history = request["strategy"]["decision_plan"]["computed_fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|field| {
+                field["op"] == "indicator.calendar_return" && field["sampling"] == "month_end"
+            })
+            .map(|field| {
+                field["start_lag"]
+                    .as_u64()
+                    .and_then(|lag| u32::try_from(lag).ok())
+                    .ok_or("Calendar return requires a resolved month lag")
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .max();
+        start = if let Some(months) = history {
+            use chrono::Datelike;
+            start
+                .with_day(1)
+                .and_then(|date| date.checked_sub_months(chrono::Months::new(months)))
+        } else {
+            start.checked_sub_days(chrono::Days::new(8))
+        }
+        .ok_or("Cash price history exceeds the supported date range")?;
+    }
+    Ok((start, end))
+}
+
+fn date_range(start: DateTime<Utc>, end: DateTime<Utc>) -> Result<(NaiveDate, NaiveDate), String> {
+    if start >= end {
+        return Err("Invalid provider window".into());
+    }
+    let last = end
+        .checked_sub_signed(chrono::Duration::nanoseconds(1))
+        .ok_or("Provider end overflow")?;
+    Ok((start.date_naive(), last.date_naive()))
 }
 
 fn file_source(
@@ -399,6 +551,7 @@ fn network_source(
     requirements: &Value,
     stream: &Value,
     connector: &str,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
 ) -> Result<Value, String> {
     let provider = requirements["provider"]
         .as_str()
@@ -419,12 +572,10 @@ fn network_source(
     {
         return Err("Network options require unsupported provider evidence".into());
     }
-    let date = |key| {
-        provider_date(requirements, key)
-            .map(|instant| instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-    };
-    let start = date("start_date")?;
-    let end = date("end_date")?;
+    let date =
+        |instant: DateTime<Utc>| instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+    let start = date(start);
+    let end = date(end);
     let spec = &stream["bar_spec"];
     let step = spec["step"]
         .as_u64()
@@ -432,15 +583,13 @@ fn network_source(
         .ok_or("Missing bar step")?;
     let unit = spec["unit"].as_str().ok_or("Missing bar unit")?;
     if provider == "yfinance" {
-        if unit != "day"
-            || step != 1
-            || requirements["bar_time"]["price_model"]["price_basis"] != "raw"
-        {
-            return Err("Yahoo Finance desktop ingress requires raw daily bars".into());
+        if unit != "day" || step != 1 {
+            return Err("Yahoo Finance desktop ingress requires daily bars".into());
         }
         return Ok(
             json!({"provider":provider,"start":start,"end_exclusive":end,
-            "source_identity":stream["stream_id"],"max_attempts":3}),
+            "source_identity":stream["stream_id"],"max_attempts":3,
+            "common_available":requirements["start_policy"] == "common_available"}),
         );
     }
     let (suffix, seconds) = match unit {
