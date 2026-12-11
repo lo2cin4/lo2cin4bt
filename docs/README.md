@@ -4,12 +4,12 @@
 
 ## 一般用戶
 
-第一次安裝、執行回測或理解結果時，建議依次閱讀：
+Windows x64 用戶可下載 v2.4.0 可攜 ZIP，完整解壓縮後雙擊 `lo2cin4bt.exe`。第一次啟動、執行回測或理解結果時，可依次閱讀下列文件。
 
-1. [安裝與首次啟動](INSTALL.md)
+1. [Windows 免安裝桌面版](INSTALL.md#windows-portable-zip-path-a)
 2. [執行流程](runtime-flow.md)
-4. [版本更新紀錄](CHANGELOG.md)
-5. [疑難排解](../Troubleshooting.md)
+3. [v2.4.0 中英文更新紀錄](CHANGELOG.md#240)
+4. [啟動、截圖及 AI Copilot 疑難排解](../Troubleshooting.md)
 
 ## 策略作者與進階研究者
 
@@ -17,6 +17,7 @@
 - [策略模式與工作流程合約](contracts/strategy-mode-and-workflow-contract.md)
 - [回測架構](backtest-architecture.md)
 - [回測測試指南](BACKTEST_TESTING.md)
+- [選用 Python 環境與 macOS／Linux 瀏覽器版](INSTALL.md#optional-python-and-browser-app-path-b)
 - [AI 手動技能指南](ai/AI_MANUAL_SKILL.md)
 
 ## 貢獻者與維護者
@@ -25,7 +26,8 @@
 - [品質關卡](QUALITY_GATES.md)
 - [儲存庫結構](REPOSITORY_STRUCTURE.md)
 - [Rust 工具鏈](RUST_TOOLCHAIN.md)
-- [Rust 快速路線覆蓋](rust-fast-path-coverage.md)
+- [v2.4.0 原生 Rust 覆蓋範圍](rust-fast-path-coverage.md)
+- [Windows 可攜 ZIP 建置與指令](../scripts/README.md#windows-portable-build)
 - [應用程式核心合約](app-core-contracts.md)
 - [合約遷移索引](contracts/README.md)
 - [命名規則](NAMING.md)

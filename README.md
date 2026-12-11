@@ -2,25 +2,26 @@
 
 [英文版（English）](README.en.md)
 
+![版本 v2.4.0](https://img.shields.io/badge/version-v2.4.0-blue)
 ![覆蓋率門檻（coverage gate）](https://img.shields.io/badge/coverage_gate-50%25_min-blue)
 
 ![lo2cin4bt 霓虹平台預覽](assets/readme/lo2cin4btneon.jpg)
 
-> 你現在是 lo2cin4bt 的專案經理（Project Manager，PM）。請檢查本機環境、選取內建策略示範，並幫我執行 QQQ 日線簡單移動平均線（Simple Moving Average，SMA）穿越回測。整個流程只做本機研究，不要實盤交易或下單。
+**v2.4.0 Windows x64 免安裝桌面版**。下載 `lo2cin4bt-v2.4.0-windows-x64.zip`，完整解壓縮後雙擊 `lo2cin4bt.exe`。[三步快速開始](#-三步快速開始)
 
 ## 🧭 甚麼是 lo2cin4bt
 
-lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需要向 AI 說出想要的策略，無須寫任何代碼，便可以建立本機回測，並在瀏覽器應用程式中檢查結果。
+lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你可以向 AI 描述策略，在本機建立回測並檢視結果。
 
-目前程式版本為 2.4.0；更新摘要見[更新紀錄](docs/CHANGELOG.md)。
+v2.4.0 提供免安裝 Windows x64 桌面版。可直接在執行中心試跑範例，亦可使用自己的設定與資料。詳見[更新紀錄](docs/CHANGELOG.md#240)。
 
-注意：lo2cin4bt 不涉及任何投資建議。
+lo2cin4bt 不涉及任何投資建議。
 
 ## ✨ 為何使用 lo2cin4bt
 
 - **開源可檢查**：用戶可以檢查框架怎樣處理資料、訊號與回測結果。
 - **本機研究**：資料與策略研究留在自己的電腦，不需要先上雲端。
-- **新手友善流程**：先把想法交給 AI，再由 AI 建立工作區設定，最後在瀏覽器檢查結果。
+- **新手友善流程**：先把想法交給 AI，再由 AI 建立工作區設定，最後在桌面應用程式檢查結果。
 - **回測與視覺化一體化**：單次回測、參數矩陣、前向分析（Walk-Forward Analysis，WFA）與結果頁都屬於同一條本機流程。
 - **單一 Rust 執行路線**：策略先在同一個 Rust 引擎內向量化預計算指標、訊號與目標權重，再按時間順序完成成交、持倉、成本、風控與資金記帳；這些是同一引擎的內部階段，不是兩條回測路線。績效追蹤器（`metricstracker`）由 Rust 與 Polars 計算。
 - **資料與資產彈性**：只要格式與可用時間講清楚，就可以使用本機檔案或市場資料來源。
@@ -31,29 +32,20 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 
 可在 CONFIG 啟用買入持有基準帳戶；部分內建範例已明確啟用。支援的設定會在主策略結果發布後嘗試建立基準帳戶。已有結果可在來源資料足夠時補建基準，無須重跑主策略；市場價格參考線與模擬帳戶績效分開顯示。詳見[基準設定](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in)。
 
-策略組合是 2.3.0 中的淨值配置研究模式。頁面可選取相容的已保存策略、分配比例並保存結果；只做初始配置時，權重其後會自由漂移。選擇再平衡時，另按使用者輸入的手續費和估計滑點計算成本；來源淨值已包含原策略成本，不再重扣。結果以 100 為起點，沒有自動換匯，也不是共用帳戶逐筆整股訂單重播；原股票回測的本金與整股政策仍各自適用。
+策略資金組合提供以淨值為基礎的配置研究。頁面可選取相容的已保存策略、分配比例並保存結果；只做初始配置時，權重其後會自由漂移。選擇再平衡時，另按使用者輸入的手續費和估計滑點計算成本；來源淨值已包含原策略成本，不再重扣。結果以 100 為起點，沒有自動換匯，也不是共用帳戶逐筆整股訂單重播；原股票回測的本金與整股政策仍各自適用。
 
 ## ⚡ 三步快速開始
 
-1. 在 GitHub 點擊「程式碼（Code）」，選擇「下載壓縮檔（Download ZIP）」，然後解壓縮資料夾。
-2. 如果你使用命令列介面（Command-Line Interface，CLI）助手，請在 PowerShell 輸入 `cd <你下載後的 lo2cin4bt 資料夾>`，然後啟動工具，例如 `opencode`、`claude`、`aider` 或 `codex`。
-3. 叫你的 AI 代理先讀 `AGENTS.md`、README、指定的 skill 和 AI manual，再按任務讀取相關文件；不要掃描快取、生成結果或私人資料。然後貼上以下提示詞：
+1. 從 [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases) 下載 `lo2cin4bt-v2.4.0-windows-x64.zip`。下載約 26 MiB，解壓縮後約 64.4 MiB，共 88 個檔案。
+2. 將整個 ZIP 解壓縮至可寫入的資料夾，連同同目錄的 `engine_service_cli.exe` 保留，然後**雙擊 `lo2cin4bt.exe`**。
+3. 開啟「執行中心」，在「內置」清單勾選 QQQ 日線簡單移動平均線（SMA）穿越範例，按「執行回測批次」。
 
-```text
-你現在是 lo2cin4bt 的專案經理（Project Manager，PM）。請先閱讀 AGENTS.md、README.md、agents/lo2cin4bt_PM.agent.md，以及必要的技能（skills）與文件（docs）。
-請只以目前 lo2cin4bt 專案資料夾內的 AGENTS.md、README.md、agents/lo2cin4bt_PM.agent.md、skills/ 和 docs/ 為準；不要依賴上層資料夾或我本機其他代理（agent）設定。
-請檢查我的 Python、Node.js、Rust、前端建置狀態和工作區（workspace）狀態；如果缺少必要組件，先列出缺少甚麼、建議安裝方式和會改動哪些本機路徑，得到我確認後才安裝；如果執行中心沒有內建策略，請檢查 backtester/contracts/strategy/examples/ 的讀取狀態。
-請列出目前有哪些代理（agents）與技能（skills）、它們分別負責甚麼，以及作為新手我可以怎樣使用你。整個流程只做本機研究、回測與學習；不要做實盤交易、下單或要求我提供券商密碼。
-```
-
-以上提示詞適用於獨立下載或 clone 的 standalone repo。若此 repo 位於由上層 instructions 管理的 managed workspace，應先讀取上層 instructions，並由上層決定 runtime agent；`agents/lo2cin4bt_PM.agent.md` 仍是公開 standalone repo 的入口，不取代上層 authority。
+核心功能毋須安裝 Python、uv、Node.js、Playwright 或 Rust 工具鏈。桌面視窗使用 Windows 的 WebView2 執行階段。一鍵報告截圖由 Rust 透過 Chrome DevTools Protocol（CDP）驅動系統上的 Microsoft Edge，找不到 Edge 時可使用 Chrome。
 
 ## ✅ 新手做得到的事
 
 - 成功啟動 lo2cin4bt。
-- 打開瀏覽器回測平台。
-- 找到並執行內建策略示範。
-- 試跑目前 11 個公開內建回測範例。
+- 在執行中心試跑 11 份內建策略和 11 份內建 WFA 範例。
 - 查看結果、圖表、績效指標、持倉與交易紀錄。
 - 由 `lo2cin4btWorkAgent` 依據專案技能說明執行中心及已保存結果。
 - 由 `lo2cin4btWorkAgent` 使用 `lo2cin4bt-strategy-builder` 技能開發策略。
@@ -65,7 +57,7 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 - AI 代理不應該建立有明顯前視偏誤而完全沒有警告的策略。
 - 不支援的策略邏輯不應該被包裝成可執行的設定檔。
 - 平台不應該引導你做實盤下單、資金移動或券商設定變更。
-- 不應該需要提交應用程式介面金鑰（Application Programming Interface key，API key）、券商密碼、私人資料或其他敏感資訊。
+- 內建回測毋須 API 金鑰或券商密碼。使用 AI Copilot 時，可在其 API 設定輸入所選供應商的金鑰。
 
 ## 📁 新手安全工作區
 
@@ -84,76 +76,28 @@ lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你只需
 
 ## 🔄 本機回測流程
 
-1. 把以下提示詞貼給 AI：
+1. 在執行中心選擇內建 `strategy_run` 或 `wfa_run` 範例，也可選擇工作區內的自訂設定。
+2. 執行回測、參數矩陣或前向分析（WFA），並在執行中心查看進度。
+3. 完成後開啟「績效總覽」（Metrics Overview），再切換至回測詳情、參數矩陣或 WFA 頁面檢視所選結果。
 
-```text
-你現在是 lo2cin4bt/agents/lo2cin4bt_PM.agent.md。請先閱讀 agents/lo2cin4bt_PM.agent.md，並按它的指示載入必要的技能（skills）與文件（docs）。
-請先完成環境檢查；執行中心直接讀取 backtester/contracts/strategy/examples/ 的內建示範（examples）。
-請建立或選取 QQQ 日線雙均線穿越策略設定，其他參數使用新手安全預設；只做本機回測，不要實盤交易。
-請啟動本機應用程式，並只打開或重用一個 http://127.0.0.1:2424/ 前端分頁。進入執行中心選取 QQQ 日線簡單移動平均線（SMA）穿越設定檔，跑本機回測；完成後在同一個前端分頁打開績效總覽（Metrics Overview）結果頁，簡短說明是否成功。
-```
-
-2. 等待 AI 完成回測並打開視覺化平台。
+如想讓 AI 助手協助檢查設定或理解結果，可參照[安裝指南的 AI 助手設定](docs/INSTALL.md#ai-assistant-setup)。
 
 ## 🧰 安裝
 
-先準備 Python、Node.js，以及程式庫（repository）固定的 Rust 1.96.0 工具鏈（toolchain）；Rust 安裝與相容性說明見 [`docs/RUST_TOOLCHAIN.md`](docs/RUST_TOOLCHAIN.md)。
+- **Windows x64 桌面版**。按上方步驟完整解壓縮，雙擊 `lo2cin4bt.exe` 即可使用。
+- **選用 Python 環境**。在原始碼資料夾執行 `uv sync --locked`，供 Futu OpenD／IBKR 市場資料連接器、自訂 Python 指標（`indicators/extensions/*.py`）、`StatAnalyser`、自訂 Optuna／穩健分群 WFA，以及 Python CLI、MCP 或開發測試使用。
+- **macOS／Linux 或從原始碼建置**。macOS 與 Linux 可透過原始碼啟動瀏覽器版。Windows 原始碼建置及可攜 ZIP 封裝步驟見[安裝指南](docs/INSTALL.md)與 [Rust 工具鏈](docs/RUST_TOOLCHAIN.md)。
 
-Windows：
+啟動、截圖及 AI Copilot 設定問題可參閱[疑難排解](Troubleshooting.md)。
 
-```powershell
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-.\scripts\setup.ps1
-uv run --locked --exact python main.py
-```
+## ⚙️ Rust 桌面核心與選用 Python
 
-macOS / Linux：
+- **原生執行及發布**。Rust／Tauri 桌面閘道為支援的流程提供 71／71 條（100%）公開 HTTP API 路由。全部 11／11 份內建策略與 11／11 份內建前向分析（WFA）設定均由 Rust 端到端執行及發布。內建範例涵蓋 Yahoo Finance 的美股及 ETF、KOSPI 至 SNDK 跨市場策略、Binance `BTCUSDT` 永續合約及 Coinbase `BTC-USD` 現貨。
+- **結果與報告**。策略資金組合、所選候選重播、基準目錄與認證匯入，以及回測、參數矩陣、WFA 和策略資金組合的結果讀取，均由桌面版的 Rust 路徑處理。Rust 亦負責結果驗證、績效計算和圖表資料。
+- **桌面介面與 AI Copilot**。深色無邊框視窗設有可點擊的 lo2cin4bt 選單。`Ctrl+B` 切換左側導覽，`Ctrl+L` 切換右側 AI Copilot。切換頁面時捲動位置會回到頂端，內建範例的 76 則備註均有繁體中文翻譯。AI Copilot 支援自備 API 金鑰（BYOK），可即時向 OpenAI、Anthropic、Google Gemini、OpenRouter、DeepSeek、Ollama 或自訂 OpenAI 相容端點查詢模型。Windows 使用 DPAPI 加密儲存在本機的金鑰。
+- **按需啟動 Python**。桌面版啟動時會建立 0 個 Python 子程序。當請求需要 Python 時，才會啟動選用的 Python 背景程序（`on_demand`）。已記錄的 Windows 冷啟動測量約為 244 ms，常駐記憶體（RSS）約 8.2 MiB。
 
-```bash
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-bash scripts/setup.sh
-uv run --locked --exact python main.py
-```
-
-打開：
-
-```text
-http://127.0.0.1:2424/
-```
-
-更新現有資料夾：
-
-```powershell
-git pull
-.\scripts\setup.ps1
-```
-
-你亦可以建立 lo2cin4bt 桌面捷徑：
-
-```powershell
-.\scripts\create_windows_shortcut.ps1
-```
-
-之後雙擊桌面上的 `lo2cin4bt` 捷徑即可啟動本機回測平台。如果日後你移動了專案資料夾，請重新執行一次捷徑建立指令。
-
-Python 與前端依賴建議至少預留 1.5 GB；這不包括 Rust 工具鏈、編譯快取、市場資料及結果。Rust 編譯產物可能佔用數十 GiB，詳見 [Rust 工具鏈](docs/RUST_TOOLCHAIN.md)。
-
-詳細安裝步驟見 [`docs/INSTALL.md`](docs/INSTALL.md)，常見問題見 [`Troubleshooting.md`](Troubleshooting.md)。
-
-## ⚙️ Python 與 Rust 分工
-
-目前正式路徑由 Python 與 Rust 分工完成同一次回測：
-
-- **Python（平台控制層）**：接收 AI 建立的策略設定，檢查格式與平台能力，從資料供應者（provider）或本機檔案載入市場資料，安排執行中心工作，並維持與 Rust 引擎的持續服務通訊（persistent service transport）。Python 亦負責產出物（artifact）、清單（manifest）、登記冊（registry）及前端資料索引（payload index）的讀寫和流程編排（orchestration），但不負責正式路徑的成交與資金曲線真值。
-- **Rust（回測計算核心）**：計算已支援的指標與計算欄位（computed fields），產生訊號、日曆觸發、排名和目標權重，再按時間順序處理成交、持倉、現金、交易成本、風控動作與資金記帳。Rust 亦負責標準結果驗證（canonical result validation）、績效指標（metrics）及圖表資料包（`PlotBundle`）投影（projection）。
-- **參數矩陣與前向分析**：Python 負責展開參數候選、切分前向分析（WFA）時段及安排工作；每一個候選回測仍會進入同一個 Rust 核心。Rust 未支援的策略形狀會報錯，不會暗中改用 Python 回測。
-- **兩者的連接方式**：`runtime_transport/rust_core_bridge.py` 管理專案固定的持續 Rust 引擎服務（persistent Rust engine service）`engine_service_cli`，並透過 JSON 與 Parquet 格式的資料合約（data contract）交換資料。
-
-對用戶而言，完整流程是：向 AI 說出策略 → Python 檢查設定、載入資料及安排工作 → Rust 執行回測、驗證結果及計算績效 → Python 保存結果並交給瀏覽器顯示。
-
-目前支援的正式路徑不需要額外安裝 PyO3、maturin 或 Python 擴充套件檔（extension wheel）。
+詳見 [Rust 覆蓋範圍](docs/rust-fast-path-coverage.md)與[執行流程](docs/runtime-flow.md)。
 
 ## 📈 內建 QQQ 日線簡單移動平均線（SMA）穿越示範
 
@@ -203,7 +147,7 @@ backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfin
 | BTCUSDT 1 分鐘 SMA 參數矩陣 | USDT 結算永續合約的 110 組 SMA 參數研究 |
 | BTCUSDT 1 分鐘跌幅／持有矩陣 | 跌幅 1%、持有 1 或 20 根 K 線，共 2 組候選；另有 WFA 設定 |
 | KOSPI→SNDK 跨市場方向 | 來源市場時序、官方交易日、無沿用與同日帶正負號目標 |
-| BTC 月內第 N 個星期事件 | 日曆與交易時段事件 |
+| Coinbase BTC-USD 月內第 N 個星期事件 | 日曆與交易時段事件 |
 | QQQ、TLT、GLD 月度避險覆蓋 | 多腿事件與避險配置 |
 | SPY、QQQ 月度配對價差 | 配對與相對價值交易 |
 | VOO、QQQ、IWM、GLD 選股擇時 | 多資產篩選、排名與前幾名選取 |
@@ -237,8 +181,8 @@ AI 會把你的策略概念拆成資料來源、計算欄位、訊號、資產�
 | <img src="assets/readme/logos/binance.svg" alt="Binance" height="26"> | `binance` | 加密貨幣現貨與永續合約開高低收及成交量（OHLCV），例如 BTCUSDT | 可用 | 無須帳戶即可讀取行情資料。 |
 | <img src="assets/readme/logos/coinbase.svg" alt="Coinbase" height="26"> | `coinbase` | Coinbase 產品識別碼格式，例如 `BTC-USD` | 可用 | 無須帳戶即可讀取行情資料。 |
 | <img src="assets/readme/logos/files.svg" alt="Local files" height="26"> | 本機檔案 | 逗號分隔值檔案（CSV）、Parquet、研究資料集 | 可用 | 私人資料集請放在 `workspace/datasets/`。 |
-| <img src="assets/readme/logos/futu-display.svg" alt="FUTU" height="26"> | `futu` | 進階港美股市場資料 | 進階 | 只建議用於唯讀市場資料（read-only market data）；請跟官方文件完成資料設定。 |
-| <img src="assets/readme/logos/ibkr-icon.png" alt="IBKR" height="30"> | `ibkr` | 進階股票、交易所買賣基金（ETF）、期貨市場資料 | 進階 | 官方網站：<https://www.interactivebrokers.com/> |
+| <img src="assets/readme/logos/futu-display.svg" alt="FUTU" height="26"> | `futu` | 進階港美股市場資料 | 進階（選用 Python） | 依官方文件設定 Futu OpenD 的唯讀市場資料。 |
+| <img src="assets/readme/logos/ibkr-icon.png" alt="IBKR" height="30"> | `ibkr` | 進階股票、交易所買賣基金（ETF）、期貨市場資料 | 進階（選用 Python） | [IBKR 官方網站](https://www.interactivebrokers.com/) |
 
 lo2cin4bt 目前不支援下單功能。
 

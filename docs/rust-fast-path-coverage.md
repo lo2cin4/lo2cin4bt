@@ -1,32 +1,47 @@
 # Rust Fast Path Coverage
 
-Updated: 2026-07-02
-
-This inventory tracks the current shipped `strategy_run` examples and workspace runs.
+This inventory covers the v2.4.0 Rust/Tauri desktop, including native
+execution and publication from the Windows x64 portable bundle.
 
 ## Covered Now
 
-| Config / family | Current Rust path | Status |
-| --- | --- | --- |
-| `strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json` | `single_asset_next_open_timeline_rust_full_batch` | Covered |
-| `strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json` | `single_asset_next_open_timeline_rust_full_batch` | Covered |
-| `strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json` | `single_asset_calendar_same_session_rust_full_batch` | Covered |
-| `strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json` | `daily_rank_rust_direct_bundle` or `daily_rank_rust_producer` | Covered |
-| `strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json` | `fixed_allocation_rust_direct_bundle` / `scheduled_target_weight_rust` | Covered |
+| Desktop surface | Native Rust coverage |
+| --- | --- |
+| Public HTTP API | 71 / 71 routes (100%) have native gateway coverage for supported requests. |
+| Bundled `strategy_run` examples | 11 / 11 execute and publish entirely in Rust, including Parameter Matrix examples. |
+| Bundled `wfa_run` wrappers | 11 / 11 execute and publish entirely in Rust, including grid search and fixed-rule rolling validation. |
+| Saved results | Compositions, selected-candidate replay for eligible results, and Backtest, Parameter Matrix, WFA, and Composition reads. |
+| Benchmarks | Benchmark Catalog and certified import. |
+| AI Copilot | BYOK, live model discovery, and local Windows DPAPI key encryption. |
+| One-click report screenshots | Rust drives Microsoft Edge over Chrome DevTools Protocol (CDP), with Chrome available when Edge is absent. Capture uses zero Python, Node.js, or Playwright. |
 
-## Repo-Tested Extra Family
+The [bundled catalogue](../backtester/contracts/strategy/examples/) covers
+Yahoo Finance US ETFs and stocks and the cross-market KOSPI-to-SNDK strategy,
+Binance `BTCUSDT` perpetuals, and Coinbase `BTC-USD` cash. Each bundled
+strategy has a corresponding WFA wrapper.
 
-| Family | Current Rust path | Status |
-| --- | --- | --- |
-| Calendar baseline/event overlay | `calendar_overlay_timeline_rust_full_batch` | Covered |
-| Generic multi-leg event timeline | shared Rust timeline accounting | Covered |
+## Shared Engine Coverage
 
-## Still Fail-Fast By Design
+| Strategy family | Shared Rust execution |
+| --- | --- |
+| Single-asset signals and calendar events | Signal precomputation, calendar triggers, and timeline accounting. |
+| Multi-asset ranking, rotation, spreads, and overlays | Eligibility, ranking, target weights, and shared timeline accounting as specified by the config. |
+| Fixed allocation | Scheduled target weights, fills, costs, and accounting. |
 
-These are not silent Python slow paths anymore:
+Supported runs use the same engine contract from execution through result
+validation, metrics, and chart projection. See [Runtime Flow](runtime-flow.md).
 
-- Daily-rank parameter matrices with more than one candidate and no dedicated Rust full-batch producer
-- Generic portfolio parameter matrices that do not match a supported Rust producer shape
-- Any future strategy family not explicitly mapped to a Rust producer
+## Optional Python Workflows
 
-Those shapes now fail fast with a clear runtime error until a native Rust producer is added.
+The desktop launches with zero Python child processes. The optional worker
+starts on demand for requests that need Python, including these workflows.
+
+- Futu OpenD and IBKR broker market-data SDK adapters.
+- Custom Python indicator plugins in `indicators/extensions/*.py`.
+- Running the `StatAnalyser` statistical workflow. Supported saved summaries
+  can be read natively.
+- Custom WFA configurations that use Optuna or robust clustering.
+
+Python CLI, MCP, and developer tests use the optional source environment.
+Custom configs and older result artifacts are subject to capability and
+artifact admission checks. See the [optional Python setup](INSTALL.md#optional-python-and-browser-app-path-b).

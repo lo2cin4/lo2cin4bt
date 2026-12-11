@@ -1,10 +1,39 @@
 # Runtime Flow
 
-This note is a reader map for `app/runtime/runtime.py`. `AppRuntimeService`
-is the Python control plane, so it touches config discovery, job stages,
-market-data loading, artifact freezing, registries, payload indexes, and
-lineage. Result-changing strategy, simulation, risk, validation, metric, and
-plot-projection calculations belong to the shared Rust engine.
+The v2.4.0 desktop uses a Rust/Tauri gateway and a shared Rust engine. The
+Windows x64 portable bundle executes and publishes all 11 bundled strategies
+and all 11 bundled WFA wrappers with zero Python processes. The same Rust core
+performs simulation, risk, validation, metrics, and chart projection for the
+source-based browser app.
+
+## Desktop Startup
+
+```mermaid
+flowchart TD
+  A["Double-click lo2cin4bt.exe"] --> B["locate_repo_root() resolves the portable bundle"]
+  B --> C["Start the in-process Rust gateway and serve the bundled frontend"]
+  C --> D["Prewarm the sibling engine_service_cli.exe"]
+  C --> E["Open the Tauri window in WebView2"]
+  C --> F["Keep the Python worker idle at startup"]
+  C --> G["One-click screenshots use Rust and Edge CDP, with Chrome fallback"]
+  F --> H["A request requires Python"]
+  H --> I["Start the optional worker from the source environment"]
+```
+
+[Desktop startup](../desktop/src-tauri/src/main.rs) checks a valid
+`LO2CIN4BT_REPO_ROOT` override first. By default, `locate_repo_root()` looks
+for `plotter/web/dist/index.html` alongside the executable before searching
+parent directories. The gateway binds to loopback, using port `2424` by
+default. The scheduler prewarms the compiler through the sibling Rust
+executable while the desktop opens the frontend.
+
+The [worker supervisor](../desktop/src-tauri/src/worker.rs) starts Python
+on demand when a request requires it. A full source environment is needed for
+Futu OpenD or IBKR, custom Python indicators, `StatAnalyser`, and custom Optuna
+or robust-clustering WFA. One-click report capture follows the
+[native screenshot path](../desktop/src-tauri/src/screenshots/) and uses zero
+Python, Node.js, or Playwright. WebView2 renders the desktop, while the
+screenshot capture uses the installed Edge or Chrome browser.
 
 ## Saved strategy composition
 
@@ -26,16 +55,16 @@ reports them without debiting them again. Initial-only allocation has no outer
 rebalance cost, and the model assumes no opening or terminal allocation cost.
 Saved scalar values do not provide a historical commission/slippage breakdown.
 
-## Run Center: Run Button Flow
+## Run Center Run Button Flow
 
 ```mermaid
 flowchart TD
   A["User clicks Run in Run Center"] --> B["Resolve selected strategy_run or wfa_run config"]
-  B --> C["Validate config schema and normalize paths"]
+  B --> C["Validate and normalize the config at the Rust gateway"]
   C --> D["Create app job record and stage tracker"]
-  D --> E["Load and align MarketDataBundle"]
+  D --> E["Load and align market data through native ingress"]
   E --> F["Compile NormalizedStrategyPlan and EngineRequest"]
-  F --> G["Send request to the persistent Rust engine service"]
+  F --> G["Execute through the persistent Rust engine service"]
   G --> H["Produce CanonicalResultBundle"]
   H --> I["Run mandatory Rust result validation"]
   I --> J["Produce Rust metrics and PlotBundle"]
@@ -46,13 +75,13 @@ flowchart TD
 ## Ten Steps
 
 1. The app receives a run request from Run Center.
-2. `AppRuntimeService` resolves the config file from `workspace/runs`,
-   `workspace/wfa`, or bundled examples.
+2. The gateway resolves the config file from `workspace/runs`,
+   `workspace/wfa`, or the bundled catalogue.
 3. The config is validated and normalized into the current `strategy_run` or
    `wfa_run` contract.
 4. A job record is created so the UI can show progress stages.
-5. Market data is loaded through `dataloader/market_data_loader.py`, aligned,
-   and materialized as one `MarketDataBundle`.
+5. Native market-data ingress loads and aligns the input for the admitted
+   example and prepares it for the engine.
 6. Strategy semantics are compiled into `NormalizedStrategyPlan` and
    `EngineRequest`; profiles describe authoring shape, not engine selection.
 7. The persistent Rust engine service executes supported operations, signals,
@@ -60,8 +89,8 @@ flowchart TD
 8. Every candidate returns a `CanonicalResultBundle` and must pass the Rust
    result validator before downstream use.
 9. Rust metricstracker and plot projection produce canonical metrics and
-   `PlotBundle`; Python freezes these under the owning app run with manifests,
-   lineage, and content-addressed shared chart-series indexes.
+   `PlotBundle`. Native publication saves the app-managed result and its
+   manifests and indexes.
 10. Registry-first frontend payload indexes expose Metrics Overview,
     Backtests, Parameter Matrix, WFA, and related views without recomputing
     result truth in the UI.
@@ -83,23 +112,29 @@ are internal optimizations. They are not public strategy-family paths.
 
 ## Loader Boundary
 
-Runtime code should use `dataloader/market_data_loader.py` for
-provider/file-backed market frames. Single-asset strategies are one-symbol
-`strategy_run` configs loaded by the unified runner.
+The desktop sends bundled examples through the core's
+[native market-data ingress](../rust/lo2cin4bt_core/src/desktop_runner/market_data_ingress.rs).
+The Python browser app and worker use
+[the Python market-data loader](../dataloader/market_data_loader.py).
+Single-asset strategies use one-symbol `strategy_run` configs.
 
 ## Rust Boundary
 
-The supported Python/Rust split is contract-based and process-based:
+The desktop and Python source environments use a process boundary with the
+same Rust core.
 
-- Python owns config validation and normalization, provider/file market-data
-  loading, scheduling, service transport, artifact/manifest/registry I/O,
-  payload indexes, and app job state.
+- In the desktop app, the Rust gateway owns admission, scheduling,
+  publication, and native result reads for supported requests. The desktop
+  scope is summarized in [Rust Fast Path Coverage](rust-fast-path-coverage.md).
+- The source-based browser app starts with `main.py`. Its
+  [Python AppRuntimeService](../app/runtime/runtime.py) handles config
+  discovery, job stages, data loading, artifacts, registries, and lineage.
 - Rust owns supported indicators and computed fields, signals, calendar
   triggers, ranking, target weights, sequential simulation/accounting, risk
   actions, canonical result validation, metrics, and PlotBundle projection.
-- `runtime_transport/rust_core_bridge.py` is the runtime boundary. It manages
-  the repo-pinned persistent `engine_service_cli` process and exchanges
-  JSON/parquet-backed contracts with it.
+- On the Python path, `runtime_transport/rust_core_bridge.py` manages the
+  repo-pinned persistent `engine_service_cli` process and exchanges
+  JSON- and Parquet-backed contracts with it.
 - `runtime_transport/engine_service_client.py` owns only process lifecycle,
   readiness, request deadlines, cancellation, and bounded stderr capture.
 - `runtime_contracts/` owns provider authority and timeframe contracts without
@@ -108,9 +143,6 @@ The supported Python/Rust split is contract-based and process-based:
 - Rust classifies every request into exactly one executable route before any
   backtest work. Ambiguous route markers fail closed; there is no priority
   fallback between strategy implementations.
-
-Do not describe the active runtime as a PyO3 or maturin extension path. That is
-not the current production integration model.
 
 ## App-Managed Output Boundary
 

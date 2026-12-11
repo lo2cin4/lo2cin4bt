@@ -8,6 +8,40 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
 
+## [2.4.0]
+
+### 繁體中文
+
+- **Windows x64 免安裝桌面版**。下載約 26 MiB 的 `lo2cin4bt-v2.4.0-windows-x64.zip`，完整解壓縮後雙擊 `lo2cin4bt.exe`。同目錄附有 `engine_service_cli.exe`。
+- **原生 Rust 桌面閘道與核心**。支援的桌面流程涵蓋全部 71／71 條（100%）公開 HTTP API 路由。11／11 份內建策略及 11／11 份內建前向分析（WFA）設定均以純 Rust 執行及發布。策略資金組合、所選候選重播、基準目錄與認證匯入，以及各研究流程的結果讀取，亦由 Rust 處理。
+- **一鍵報告截圖**。Rust 透過 CDP 控制系統上的 Microsoft Edge，找不到 Edge 時可使用 Chrome。截圖毋須 Python、Node.js 或 Playwright。
+- **按需啟動 Python**。桌面版冷啟動時會建立 0 個 Python 子程序。Futu OpenD／IBKR 市場資料、自訂 Python 指標、`StatAnalyser` 及自訂 Optuna／穩健分群 WFA 可使用選用的 Python 環境。
+- **桌面介面與 AI Copilot**。深色無邊框視窗設有自訂標題列及 lo2cin4bt 選單。`Ctrl+B` 切換左側導覽，`Ctrl+L` 切換右側 AI Copilot。支援自備 API 金鑰、即時偵測模型及 Windows DPAPI 金鑰加密。76 則內建範例備註均有繁體中文翻譯，切換頁面時會回到頂端，表格欄位亦已改善對齊。
+
+### English
+
+- **Zero-install Windows x64 desktop**. Extract the roughly 26 MiB
+  `lo2cin4bt-v2.4.0-windows-x64.zip` and double-click `lo2cin4bt.exe`.
+  The bundle includes the sibling `engine_service_cli.exe`.
+- **Native Rust desktop gateway and core**. Supported desktop workflows have
+  native coverage across 71 / 71 (100%) public HTTP API routes. All 11 / 11
+  bundled strategies and 11 / 11 bundled WFA wrappers execute and publish
+  in pure Rust. Rust also handles Compositions, selected-candidate replay,
+  Benchmark Catalog and certified import, and result reads.
+- **One-click report screenshots**. Rust drives Microsoft Edge through CDP,
+  with Chrome available when Edge is missing. Desktop capture uses zero
+  Python, Node.js, or Playwright.
+- **On-demand Python worker**. The desktop cold start launches zero Python
+  child processes. Use the optional Python environment for Futu OpenD or IBKR
+  market data, custom Python indicators, `StatAnalyser`, and custom Optuna
+  or robust-clustering WFA.
+- **Desktop shell and AI Copilot**. The dark frameless window has a custom
+  titlebar and lo2cin4bt menu. `Ctrl+B` toggles the left navigation and `Ctrl+L`
+  toggles the right AI Copilot panel. AI Copilot discovers live models and
+  encrypts saved user-supplied keys with Windows DPAPI. All 76 built-in example
+  notes have Traditional Chinese translations. Route changes reset the scroll
+  position, and tables have improved column alignment.
+
 ## 2.3.0 - Simulated accounts and backtest analysis
 
 Release date: 2026-12-06.

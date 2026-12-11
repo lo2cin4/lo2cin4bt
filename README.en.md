@@ -2,25 +2,26 @@
 
 [繁體中文](README.md)
 
+![version v2.4.0](https://img.shields.io/badge/version-v2.4.0-blue)
 ![coverage gate](https://img.shields.io/badge/coverage_gate-50%25_min-blue)
 
 ![lo2cin4bt neon platform preview](assets/readme/lo2cin4btneon.jpg)
 
-> You are the PM for lo2cin4bt. Check the local environment, locate the built-in strategy examples, and run a QQQ daily SMA Cross backtest. Keep everything local; do not run live trading or place orders.
+**v2.4.0 zero-install Windows x64 desktop app.** Download `lo2cin4bt-v2.4.0-windows-x64.zip`, extract it, and double-click `lo2cin4bt.exe`. [Three-step quick start](#-three-step-quick-start)
 
 ## 🧭 What Is lo2cin4bt
 
-lo2cin4bt is a quantitative strategy backtesting framework built by lo2cin4 using AI. Describe the strategy you want to AI, and you can create a local backtest and inspect its results in the browser app without writing any code.
+lo2cin4bt is a quantitative strategy backtesting framework built by lo2cin4 using AI. Describe a strategy to AI, then create a local backtest and inspect the results.
 
-Current version: 2.4.0; see the [changelog](docs/CHANGELOG.md).
+v2.4.0 ships a zero-install Windows x64 desktop app. Use Run Center to try the built-in examples or run your own configs and data. See the [changelog](docs/CHANGELOG.md#240).
 
-Note: lo2cin4bt does not provide investment advice.
+lo2cin4bt does not provide investment advice.
 
 ## ✨ Why Choose lo2cin4bt
 
 - **Open source**: users can inspect how the framework handles data, signals, and backtest results.
 - **Runs locally**: data and strategy research stay on your own machine.
-- **Beginner-friendly workflow**: describe the idea to AI, let it create workspace files, then review the result in the browser.
+- **Beginner-friendly workflow**: describe the idea to AI, let it create workspace files, then review the result in the desktop app.
 - **Backtesting and visualization together**: single backtests, parameter matrices, WFA, and result pages are part of one local workflow.
 - **One shared Rust execution route**: one Rust engine vectorizes indicator, signal, and target-weight precomputation, then performs fills, holdings, costs, risk, and equity accounting in time order. These are internal stages of one engine, not separate backtest routes. Metricstracker computes through Rust/Polars.
 - **Flexible data and assets**: local files and market-data sources can be used when their format and availability are clearly defined.
@@ -31,27 +32,20 @@ Note: lo2cin4bt does not provide investment advice.
 
 Configs can opt into a buy-and-hold benchmark account; some bundled examples explicitly enable it. After the primary result, the app attempts to create a configured supported benchmark. Recovery for saved results requires sufficient sealed sources and does not rerun the primary strategy. A market-price reference is separate from an account benchmark. See [benchmark configuration](docs/backtest-config-and-contracts.md#native-benchmark-account-opt-in).
 
-Strategy composition is an implemented research mode in 2.3.0. The page selects compatible saved strategies, allocates weights, submits the job, and reopens its saved result and curve. Initial-only weights drift after allocation. Its starting value of 100 is an unconverted research index, not a shared-cash or jointly executed account; each underlying stock backtest retains its own capital and whole-share policy.
+Strategy composition uses saved strategy NAVs to study allocations. The page selects compatible saved strategies, allocates weights, submits the job, and reopens its saved result and curve. Initial-only weights drift after allocation. Its starting value of 100 is an unconverted research index, not a shared-cash or jointly executed account; each underlying stock backtest retains its own capital and whole-share policy.
 
 ## ⚡ Three-Step Quick Start
 
-1. On GitHub, click `<> Code`, choose `Download ZIP`, then unzip the folder.
-2. If you use a CLI assistant, type `cd <your downloaded lo2cin4bt directory>` in PowerShell, then start your tool, for example `opencode`, `claude`, `aider`, or `codex`.
-3. Ask your AI agent to read `AGENTS.md`, the README, the named skill and AI manual, then only the files relevant to the task. Do not scan caches, generated results or private data. Copy this prompt to AI:
+1. Download `lo2cin4bt-v2.4.0-windows-x64.zip` from [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases). The ZIP is about 26 MiB and extracts to 88 files totaling about 64.4 MiB.
+2. Extract the entire ZIP to a writable folder. Keep `engine_service_cli.exe` beside the launcher and **double-click `lo2cin4bt.exe`**.
+3. Open Run Center, select the QQQ Daily SMA Cross example from **Built-in**, and click **Run Backtest Batch**.
 
-```text
-You are the PM for lo2cin4bt. Read AGENTS.md, README.en.md, agents/lo2cin4bt_PM.agent.md, and the required skills/docs first.
-Use only the AGENTS.md, README.en.md, agents/lo2cin4bt_PM.agent.md, skills/, and docs/ inside the current lo2cin4bt project folder as authority. Do not rely on parent folders or other agent settings from my local machine.
-Check my Python, Node.js, Rust, frontend build, and workspace status. If required components are missing, list what is missing, the recommended install method, and which local paths would change, then wait for my confirmation before installing. If Run Center has no built-in strategies, check its access to backtester/contracts/strategy/examples/.
-Tell me which agents and skills are available, what each one does, and what I can ask you to do as a beginner. Keep everything local for research, backtesting, and learning only. Do not run live trading, place orders, or ask for broker passwords.
-```
+Core features require no Python, uv, Node.js, Playwright, or Rust toolchain. The desktop window uses the Windows WebView2 Runtime. One-click report screenshots use Rust to drive Microsoft Edge through the Chrome DevTools Protocol (CDP), with Chrome available when Edge is missing.
 
 ## ✅ What Beginners Should Be Able To Do
 
 - Start lo2cin4bt successfully.
-- Open the browser-based backtest platform.
-- Find and run the built-in strategy examples.
-- Try the 11 public built-in backtest examples.
+- Try the 11 built-in strategy examples and 11 built-in WFA examples in Run Center.
 - Review results, charts, metrics, holdings, and trade records.
 - Ask `lo2cin4btWorkAgent` to explain Run Center and saved results using the repository skills.
 - Let `lo2cin4btWorkAgent` use the `lo2cin4bt-strategy-builder` skill to try building a strategy.
@@ -63,7 +57,7 @@ Tell me which agents and skills are available, what each one does, and what I ca
 - AI agents should not create a strategy with obvious look-ahead bias without warning you.
 - Unsupported strategy logic should not be disguised as a runnable config.
 - The software should not guide you into real orders, live trading, fund movement, or broker account setting changes.
-- You should not need to submit API keys, broker passwords, private data, or other sensitive information.
+- Built-in backtests require no API key or broker password. For AI Copilot, enter your provider key in its API settings.
 
 ## 📁 Beginner-Safe Workspace
 
@@ -82,95 +76,28 @@ If a strategy uses external data, such as IPO dates, earnings releases, index me
 
 ## 🔄 Local Backtest Flow
 
-1. Copy this prompt to AI:
+1. In Run Center, select a built-in `strategy_run` or `wfa_run` example or a custom config from your workspace.
+2. Start the backtest, Parameter Matrix, or Walk-Forward Analysis (WFA) and follow its progress in Run Center.
+3. Open Metrics Overview when the run finishes. Use Backtests, Parameter Matrix, or WFA to inspect the selected result.
 
-```text
-You are lo2cin4bt/agents/lo2cin4bt_PM.agent.md. Read agents/lo2cin4bt_PM.agent.md first, then load the required skills and docs.
-Check the environment first. Run Center reads built-in examples directly from backtester/contracts/strategy/examples/.
-Create or select a QQQ daily dual-moving-average cross strategy config with beginner-safe defaults. Run local backtests only; do not trade live.
-Launch the local app and open or reuse one http://127.0.0.1:2424/ browser tab. In Run Center, select the QQQ daily SMA Cross config, run the backtest, then open Metrics Overview and briefly report whether it succeeded.
-```
-
-2. Wait for AI to finish the run and open the visualization.
+To use an AI assistant for config checks or result interpretation, see [AI Assistant Setup](docs/INSTALL.md#ai-assistant-setup).
 
 ## 🧰 Install
 
-Prepare Python, Node.js, and the repo-pinned Rust 1.96.0 toolchain first; see [`docs/RUST_TOOLCHAIN.md`](docs/RUST_TOOLCHAIN.md) for Rust install and compatibility notes.
+- **Windows x64 desktop**. Extract the ZIP and double-click `lo2cin4bt.exe` as shown above.
+- **Optional Python environment**. Run `uv sync --locked` in the source checkout for Futu OpenD or IBKR market-data adapters, custom Python indicators (`indicators/extensions/*.py`), `StatAnalyser`, custom Optuna or robust-clustering WFA, and Python CLI, MCP, or developer testing.
+- **macOS, Linux, and source builds**. Run the browser app from source on macOS or Linux. For Windows source build and portable ZIP packaging steps, see the [install guide](docs/INSTALL.md) and [Rust toolchain guide](docs/RUST_TOOLCHAIN.md).
 
-Windows:
+For launch, screenshot, or AI Copilot setup issues, see [Troubleshooting](Troubleshooting.md).
 
-```powershell
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-.\scripts\setup.ps1
-uv run --locked --exact python main.py
-```
+## ⚙️ Native Rust Desktop And Optional Python
 
-macOS / Linux:
+- **Native execution and publication**. The Rust/Tauri desktop gateway provides native coverage for 71 / 71 (100%) public HTTP API routes for supported workflows. All 11 / 11 bundled strategies and 11 / 11 bundled WFA wrappers execute and publish end to end in Rust. The examples cover Yahoo Finance US ETFs and stocks, the KOSPI-to-SNDK cross-market strategy, Binance `BTCUSDT` perpetuals, and Coinbase `BTC-USD` cash.
+- **Results and reports**. The Rust desktop handles Compositions, selected-candidate replay, Benchmark Catalog and certified import, and Backtest, Parameter Matrix, WFA, and Composition result reads. Rust also validates results, computes performance metrics, and prepares chart data.
+- **Desktop shell and AI Copilot**. The frameless dark window has a clickable lo2cin4bt menu. `Ctrl+B` toggles the left navigation and `Ctrl+L` toggles the right AI Copilot panel. Pages reset to the top on navigation, and all 76 built-in example notes are available in Traditional Chinese. AI Copilot supports bring-your-own-key (BYOK) and live model discovery for OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Ollama, and custom OpenAI-compatible endpoints. Saved keys are encrypted locally on Windows with DPAPI.
+- **On-demand Python**. The desktop starts with zero Python child processes. The optional worker starts on demand when a request requires Python. The recorded Windows cold-start measurement was about 244 ms and 8.2 MiB resident memory (RSS).
 
-```bash
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-bash scripts/setup.sh
-uv run --locked --exact python main.py
-```
-
-Open:
-
-```text
-http://127.0.0.1:2424/
-```
-
-Update an existing folder:
-
-```powershell
-git pull
-.\scripts\setup.ps1
-```
-
-You can also create a lo2cin4bt desktop shortcut:
-
-```powershell
-.\scripts\create_windows_shortcut.ps1
-```
-
-After that, double-click the `lo2cin4bt` desktop shortcut to start the local backtesting app. If you move the project folder later, run the shortcut command again.
-
-Reserve at least 1.5 GB for Python and frontend dependencies alone. Rust tooling and build caches, market data and results need additional space; Rust artifacts can grow to tens of GiB. See the [Rust toolchain guide](docs/RUST_TOOLCHAIN.md).
-
-See [`docs/INSTALL.md`](docs/INSTALL.md) for detailed setup and [`Troubleshooting.md`](Troubleshooting.md) for common issues.
-
-## ⚙️ Python And Rust Boundary
-
-The production path does not run two separate backtests in Python and Rust.
-Each language owns a different part of the workflow:
-
-- **Python, the platform control plane**: receives AI-generated strategy
-  configs, checks their format and platform support, loads market data from a
-  provider or local file, schedules Run Center jobs, and maintains persistent
-  service transport with the Rust engine. Python also handles artifact,
-  manifest, registry, and payload-index I/O and frontend orchestration, but it
-  does not own the canonical fills or equity curve.
-- **Rust, the backtest compute core**: calculates supported indicators and
-  computed fields, produces signals, calendar triggers, rankings, and target
-  weights, then processes fills, positions, cash, trading costs, risk actions,
-  and equity accounting in time order. Rust also owns canonical result
-  validation, performance metrics, and `PlotBundle` projection.
-- **Parameter Matrix and WFA**: Python expands parameter candidates, divides
-  WFA windows, and schedules work. Every candidate still enters the same Rust
-  core. Unsupported strategy shapes fail with a clear error instead of falling
-  back to a Python backtest.
-- **Integration**: `runtime_transport/rust_core_bridge.py` manages the
-  repo-pinned persistent Rust engine service, `engine_service_cli`, and
-  exchanges JSON- and Parquet-backed data contracts with it.
-
-For the user, the complete flow is: describe a strategy to AI → Python checks
-the config, loads data, and schedules the job → Rust runs and validates the
-backtest and calculates its metrics → Python stores the result and presents it
-in the browser.
-
-The supported production path does not require a PyO3 or maturin extension
-wheel.
+See [Rust coverage](docs/rust-fast-path-coverage.md) and [Runtime Flow](docs/runtime-flow.md).
 
 ## 📈 QQQ Daily SMA Cross Demo
 
@@ -220,7 +147,7 @@ The repository includes 11 selectable built-in backtest examples and 11 correspo
 | BTCUSDT 1-Minute SMA Matrix | 110 SMA parameter combinations for a USDT-settled perpetual contract |
 | BTCUSDT 1-Minute Drop/Hold Matrix | 1% drop and a 1- or 20-bar hold, two candidates, with a WFA config |
 | KOSPI→SNDK Cross-Market Direction | Source-market timing, official sessions, no carry, and same-day signed targets |
-| BTC Monthly Nth Weekday Event | Calendar and trading-session events |
+| Coinbase BTC-USD Monthly Nth Weekday Event | Calendar and trading-session events |
 | QQQ, TLT, GLD Monthly Hedge Overlay | Multi-leg events and hedge allocation |
 | SPY, QQQ Monthly Pair Spread | Pair and relative-value trading |
 | VOO, QQQ, IWM, GLD Selection Timing | Multi-asset filtering, ranking, and top-N selection |
@@ -254,8 +181,8 @@ If a strategy needs behavior the engine does not support yet, AI should stop and
 | <img src="assets/readme/logos/binance.svg" alt="Binance" height="26"> | `binance` | Crypto spot and perpetual klines / OHLCV, such as BTCUSDT | Available | No account is required for market data. |
 | <img src="assets/readme/logos/coinbase.svg" alt="Coinbase" height="26"> | `coinbase` | Coinbase product format, such as `BTC-USD` | Available | No account required for market data. |
 | <img src="assets/readme/logos/files.svg" alt="Local files" height="26"> | Local files | CSV, Parquet, research datasets | Available | Put private datasets under `workspace/datasets/`. |
-| <img src="assets/readme/logos/futu-display.svg" alt="FUTU" height="26"> | `futu` | Advanced HK / US market data | Advanced | Market-data use only; follow the official documentation for read-only data setup. |
-| <img src="assets/readme/logos/ibkr-icon.png" alt="IBKR" height="30"> | `ibkr` | Advanced stocks, ETFs, futures market data | Advanced | Official link: <https://www.interactivebrokers.com/> |
+| <img src="assets/readme/logos/futu-display.svg" alt="FUTU" height="26"> | `futu` | Advanced HK / US market data | Advanced (optional Python) | Follow the official Futu OpenD documentation for read-only market-data setup. |
+| <img src="assets/readme/logos/ibkr-icon.png" alt="IBKR" height="30"> | `ibkr` | Advanced stocks, ETFs, futures market data | Advanced (optional Python) | [IBKR official site](https://www.interactivebrokers.com/) |
 
 lo2cin4bt currently does not support order placement.
 
@@ -284,8 +211,10 @@ lo2cin4bt aims to keep strategy ideas inside a documented, checkable research wo
 
 This repository maintains the backtest engine, application, and technical references for agents. Human tutorials will be maintained separately on the website.
 
+- [Docs index](docs/README.md)
 - [Install](docs/INSTALL.md)
 - [Runtime Flow](docs/runtime-flow.md)
+- [Bilingual changelog](docs/CHANGELOG.md)
 - [Backtest Testing](docs/BACKTEST_TESTING.md)
 - [Quality Gates](docs/QUALITY_GATES.md)
 - [Repository Structure](docs/REPOSITORY_STRUCTURE.md)

@@ -1,21 +1,100 @@
 # Install And First Run
 
-lo2cin4bt is designed to run locally without Docker. New users need:
+For lo2cin4bt v2.4.0, Windows x64 users can start with the portable ZIP. Use
+the source checkout for the optional Python workflows, the macOS/Linux
+browser app, or a Windows desktop build.
 
-- Python 3.12 or newer
-- uv 0.13.6
-- Node.js 24 LTS recommended. Minimum supported frontend runtime is Node.js
-  20.19.0 or 22.12.0 because Vite 6 requires those patch levels.
-- Rust 1.96.0 through rustup for the Rust backtester/metricstracker core
-- Git
-- An AI coding assistant is recommended, either in an IDE or CLI
+## Windows Portable ZIP (Path A)
+
+1. Download `lo2cin4bt-v2.4.0-windows-x64.zip` from [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases).
+   The ZIP is about 26 MiB and extracts to 88 files totaling about 64.4 MiB.
+2. Extract the entire ZIP to a writable folder. Keep the files and folders
+   together, including `engine_service_cli.exe` beside `lo2cin4bt.exe`.
+3. Double-click **`lo2cin4bt.exe`**. In Run Center, open **Built-in**, select the
+   QQQ Daily SMA Cross example, and click **Run Backtest Batch**.
+
+The portable app needs no Python, uv, Node.js, Playwright, or Rust toolchain.
+The window uses Microsoft Edge WebView2 Runtime, normally already present on
+Windows 10/11. Rust drives the installed Microsoft Edge browser for one-click
+report screenshots using the Chrome DevTools Protocol (CDP). Chrome is the
+fallback when Edge is absent.
+
+Run Center reads 11 strategy examples and 11 WFA wrappers directly from the
+bundled `backtester/contracts/strategy/examples/` catalogue. Both sets execute
+and publish natively in Rust. See [Troubleshooting](../Troubleshooting.md) for
+portable startup, WebView2, or browser detection issues.
+
+## Optional Python and Browser App (Path B)
+
+Use a source checkout with Python 3.12 or newer and uv 0.13.6 for these workflows.
+
+- Futu OpenD or IBKR read-only market-data adapters.
+- Custom Python indicator plugins under `workspace/indicators/extensions/`.
+- The `StatAnalyser` statistical analysis workflow.
+- Custom WFA with Optuna or robust clustering.
+- Python CLI, MCP, or developer testing.
+
+From the repository root, sync the locked environment. For the broker SDKs,
+add `--group brokers`.
+
+```bash
+uv sync --locked
+```
+
+The desktop starts the Python worker on demand when a request needs it. For
+source-based use, keep the full checkout with its Python modules and `.venv`.
+
+### Windows Browser App From Source
+
+Install the [source host tools](#host-tools-policy), then run the existing
+setup and launcher from the checkout.
+
+```powershell
+.\scripts\setup.ps1
+uv run --locked --exact python main.py
+```
+
+### macOS / Linux Browser App From Source
+
+Install the [source host tools](#host-tools-policy), then run the source setup
+and launcher.
+
+```bash
+git clone https://github.com/lo2cin4/lo2cin4bt.git
+cd lo2cin4bt
+bash scripts/setup.sh
+uv run --locked --exact python main.py
+```
+
+For either browser app launch, open `http://127.0.0.1:2424/` and select the
+QQQ SMA example from **Built-in** in Run Center.
+
+## Building the Windows Portable ZIP (Path C)
+
+Build on Windows with Node.js 24 LTS, the repository-pinned Rust 1.96.0
+toolchain, and the Windows MSVC x64 build tools. From the checkout, install
+the frontend dependencies and populate both Cargo caches before invoking the
+packager. The packaging script runs the frontend and Rust builds offline.
+
+```powershell
+npm.cmd --prefix plotter/web ci
+cargo +1.96.0 fetch --locked --manifest-path rust/lo2cin4bt_core/Cargo.toml
+cargo +1.96.0 fetch --locked --manifest-path desktop/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+.\scripts\build_windows_portable.ps1
+```
+
+The script builds the frontend, the Rust engine, and the Tauri desktop app.
+It packages the app and its bundled assets as `lo2cin4bt-v2.4.0-windows-x64.zip`
+and writes the companion `.zip.sha256` file under `../.cache/release/`.
+Use `-SkipBuild` to package existing release binaries and frontend assets.
+See the [scripts guide](../scripts/README.md) and [Rust toolchain guide](RUST_TOOLCHAIN.md).
 
 ## Host Tools Policy
 
-The GitHub repository does not bundle Python, Node.js, Rust, `.venv/`,
-`node_modules`, Cargo build output, or Rust registry caches. That keeps
-downloads small and follows normal open-source project practice. Install host
-tools once, then let `scripts/setup.*` and `scripts/doctor.py` detect them.
+For the source checkout, install Git, Python 3.12 or newer, uv 0.13.6,
+Node.js 24 LTS, and Rust 1.96.0 through rustup for the browser app.
+The frontend's minimum supported Node.js versions are 20.19.0 or 22.12.0.
+The setup and doctor scripts detect the host tools.
 
 Install host tools through their official installers or package managers and
 make them available on `PATH`. If you prefer managed tool directories on
@@ -50,35 +129,10 @@ Building the Rust core may require tens of GiB in addition to Python and fronten
 dependencies. Keep the active executable, market data and saved results in mind
 before removing any cache.
 
-## Windows Quick Start
+### Manual Browser App Install
 
-```powershell
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-.\scripts\setup.ps1
-uv run --locked --exact python main.py
-```
-
-Then open:
-
-```text
-http://127.0.0.1:2424/
-```
-
-Run Center reads included examples directly from `backtester/contracts/strategy/examples/`. Select the QQQ SMA example in the Built-in tab.
-
-## macOS / Linux Quick Start
-
-```bash
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-bash scripts/setup.sh
-uv run --locked --exact python main.py
-```
-
-Run Center reads included examples directly from `backtester/contracts/strategy/examples/`. Select the QQQ SMA example in the Built-in tab.
-
-## Manual Install
+For source setups that manage their own build steps, run the equivalent
+dependency, frontend, and health commands.
 
 ```bash
 uv sync --locked
@@ -126,12 +180,10 @@ dependencies first, use `.\scripts\setup.ps1 -SkipFrontend` or
 manual `npm ci && npm run build` before
 `uv run --locked --exact python main.py` can show the frontend.
 
-On first app launch, lo2cin4bt copies included examples from
-`backtester/contracts/strategy/examples/` into ignored local folders under
-`workspace/runs/` and `workspace/wfa/`. This keeps GitHub clean while making Run
-Center usable immediately after setup. WFA configs should reference executable
-strategy configs with explicit repo-relative paths such as
-`workspace/runs/my-strategy.json`, not bare filenames.
+Run Center reads examples directly from `backtester/contracts/strategy/examples/`.
+Save custom configs directly in `workspace/runs/` or `workspace/wfa/`. Set an
+explicit repository-relative `strategy_run_path` in each custom WFA wrapper,
+such as `workspace/runs/my-strategy.json`.
 
 ## Development Install
 
@@ -154,14 +206,8 @@ data, but do not enable live trading, enable order placement, move funds, change
 positions, change account settings, or treat gateway setup as a release
 requirement for local backtesting.
 
-Optional FUTU market-data account note:
-
-- Official redeem page: <https://redeem.futunn.com/redeem>.
-- If you independently need a FUTU market-data account, the app flow is:
-  download Futubull, register or log in, tap Discover, Me, Event Center,
-  Redeem Center, then enter `AZ57KU`.
-- In lo2cin4bt this is only for read-only market data. Do not enable trading,
-  order placement, fund movement, position changes, or account-setting changes.
+Futu's official market-data redemption page is available for users who need it.
+[Open Futu's redemption page](https://redeem.futunn.com/redeem).
 
 ## AI Assistant Setup
 
@@ -189,7 +235,7 @@ Select the built-in QQQ daily SMA example from the bundled contracts, run it loc
 and explain the output using only repo files and generated artifacts.
 ```
 
-Expected first-run evidence:
+For the browser app, check the first run in this order.
 
 - `http://127.0.0.1:2424/api/app/health` returns `{"status":"ok"}`.
 - Run Center opens in the browser.
@@ -206,13 +252,14 @@ For deeper automation or maintenance work, ask the assistant to also read:
 
 ## Troubleshooting
 
-Run:
+For the portable app, use [Troubleshooting](../Troubleshooting.md). For the
+source-based browser app, start with the environment check.
 
 ```bash
 uv run --locked --exact python scripts/doctor.py
 ```
 
-If the frontend is missing, run:
+If the source checkout has no built frontend, build it.
 
 ```bash
 cd plotter/web
@@ -222,4 +269,4 @@ npm run build
 
 If Python dependencies fail to install, verify that uv is exactly 0.13.6,
 `.python-version` selects Python 3.12, and `uv lock --check` succeeds. For
-current troubleshooting, use `skills/lo2cin4bt/references/troubleshooting.md`.
+more source troubleshooting, see the [repository troubleshooting reference](../skills/lo2cin4bt/references/troubleshooting.md).
