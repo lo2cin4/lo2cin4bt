@@ -199,6 +199,7 @@ def _start_gateway(
     detached: bool = False,
     binary: Path | None = None,
     no_script_runtimes: bool = False,
+    discover_root: bool = False,
 ) -> Iterator[Gateway]:
     port, worker_port = ports
     env = {
@@ -211,6 +212,8 @@ def _start_gateway(
         "CARGO_NET_OFFLINE": "true",
     }
     env.pop("LO2CIN4BT_PYTHON_WORKER_MODE", None)
+    if discover_root:
+        env.pop("LO2CIN4BT_REPO_ROOT", None)
     if no_script_runtimes:
         env["PATH"] = os.pathsep.join(
             folder for folder in env["PATH"].split(os.pathsep)
@@ -228,7 +231,7 @@ def _start_gateway(
         launched = time.perf_counter()
         process = subprocess.Popen(
             [executable, "--headless"],
-            cwd=repo_root if binary else REPO_ROOT,
+            cwd=repo_root if binary and not discover_root else REPO_ROOT,
             env=env,
             stdin=None if detached else subprocess.DEVNULL,
             stdout=None if detached else output,
@@ -686,7 +689,7 @@ def test_wfa_submission_rejects_invalid_windowing_without_python(tmp_path: Path)
         "schema_version": "wfa_run",
         "strategy_run_path": "missing.json",
         "platform": {"workflow_id": "walk_forward_analysis"},
-        "windowing": {"mode": "anchored"},
+        "windowing": {"mode": "invalid"},
     }), encoding="utf-8")
     ports = _ephemeral_ports()
     with socket.socket() as blocked_worker:
@@ -2520,7 +2523,7 @@ def test_bundled_candidate_order_matches_python_compiler() -> None:
 
 
 @contextmanager
-def _mock_cash_market_data(pause) -> Iterator[str]:
+def _mock_cash_market_data(pause, *, price_cycle=71) -> Iterator[str]:
     from datetime import UTC, timedelta
     from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -2557,7 +2560,7 @@ def _mock_cash_market_data(pause) -> Iterator[str]:
                 opens = [calendar.session_open(day) for day in dates]
                 opens = [stamp for stamp in opens if start <= stamp < end]
                 seed = sum(map(ord, symbol)) % 17
-                prices = [100 + seed + (stamp.date().toordinal() % 71) for stamp in opens]
+                prices = [100 + seed + (stamp.date().toordinal() % price_cycle) for stamp in opens]
                 timestamps = [int(stamp.timestamp()) for stamp in opens]
                 dividends = {str(timestamp): {"date": timestamp, "amount": 0.25}
                              for timestamp, stamp in zip(timestamps, opens, strict=True)

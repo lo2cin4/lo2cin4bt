@@ -1,6 +1,6 @@
 [package]
 name = "lo2cin4bt_core"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 rust-version = "1.96"
 license = "CC-BY-NC-4.0"

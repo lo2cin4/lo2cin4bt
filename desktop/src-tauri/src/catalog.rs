@@ -38,9 +38,9 @@ static LABEL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 });
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z0-9]+").unwrap());
 
-pub(crate) fn run_center_configs(root: &Path) -> io::Result<Value> {
+pub(crate) fn run_center_configs(root: &Path, product: &Path) -> io::Result<Value> {
     let root = display_path(root)?;
-    let examples = root.join("backtester/contracts/strategy/examples");
+    let examples = display_path(product)?.join("backtester/contracts/strategy/examples");
     let workspace = root.join("workspace");
     let sidecar = workspace.join("config-visibility.json");
     let visibility = match fs::read(&sidecar) {

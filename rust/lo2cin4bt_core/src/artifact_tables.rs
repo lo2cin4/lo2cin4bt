@@ -1,9 +1,10 @@
 #[cfg(test)]
 use crate::arrow_table::{read_parquet as read_arrow_parquet};
 use arrow_array::{
-    ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray, UInt64Array,
+    ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
+    TimestampNanosecondArray, UInt64Array,
 };
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
@@ -55,6 +56,12 @@ enum ColumnKind {
     Float,
     Bool,
     String,
+    SessionDate,
+}
+
+fn session_midnight(value: &Value) -> Option<i64> {
+    chrono::NaiveDate::parse_from_str(value.as_str()?, "%Y-%m-%d")
+        .ok()?.and_hms_opt(0, 0, 0)?.and_utc().timestamp_nanos_opt()
 }
 
 /// Explicit valuation evidence; unlike target instructions these are the
@@ -348,6 +355,10 @@ fn digest_result_batch(
             }
             digest.update([1]);
             match array.data_type() {
+                DataType::Timestamp(TimeUnit::Nanosecond, None) => digest.update(
+                    array.as_any().downcast_ref::<TimestampNanosecondArray>().unwrap()
+                        .value(row).to_le_bytes(),
+                ),
                 DataType::Int64 => digest.update(
                     array
                         .as_any()
@@ -604,6 +615,9 @@ pub(crate) fn validate_result_source_parquet(
                     value.is_null()
                 } else {
                     match kind {
+                        ColumnKind::SessionDate => session_midnight(value) == Some(
+                            array.as_any().downcast_ref::<TimestampNanosecondArray>().unwrap().value(index)
+                        ),
                         ColumnKind::String => value_as_string(value).is_some_and(|value| {
                             array
                                 .as_any()
@@ -769,6 +783,7 @@ fn arrow_schema_for_columns(columns: &[(String, ColumnKind)]) -> Arc<Schema> {
                         ColumnKind::Float => DataType::Float64,
                         ColumnKind::Bool => DataType::Boolean,
                         ColumnKind::String => DataType::Utf8,
+                        ColumnKind::SessionDate => DataType::Timestamp(TimeUnit::Nanosecond, None),
                     },
                     true,
                 )
@@ -795,6 +810,9 @@ fn result_rows_record_batch(
         .iter()
         .map(|(name, kind)| -> ArrayRef {
             match kind {
+                ColumnKind::SessionDate => Arc::new(TimestampNanosecondArray::from(
+                    rows.iter().map(|row| row.get(name).and_then(session_midnight)).collect::<Vec<_>>(),
+                )),
                 ColumnKind::Integer => Arc::new(Int64Array::from(
                     rows.iter()
                         .map(|row| row.get(name).and_then(Value::as_i64))
@@ -1141,9 +1159,13 @@ fn table_schema(table_key: &str) -> &'static [(&'static str, ColumnKind)] {
     }
     match table_key {
         "wfa_window_rows" => &[
-            ("window_id", ColumnKind::Float),
+            ("window_id", ColumnKind::Integer),
             ("wfa_row_type", ColumnKind::String),
             ("semantic_combo", ColumnKind::String),
+            ("train_start", ColumnKind::SessionDate),
+            ("train_end", ColumnKind::SessionDate),
+            ("test_start", ColumnKind::SessionDate),
+            ("test_end", ColumnKind::SessionDate),
         ],
         "equity_curve" | "execution_equity_curve" => &[
             ("Backtest_id", ColumnKind::String),
@@ -1345,6 +1367,7 @@ mod tests {
                         Value::Null
                     } else {
                         match kind {
+                            ColumnKind::SessionDate => Value::from("2024-01-01"),
                             ColumnKind::Integer => Value::from(if name == "source_index" {
                                 0i64
                             } else {
@@ -1399,6 +1422,11 @@ mod tests {
                         continue;
                     }
                     match kind {
+                        ColumnKind::SessionDate => assert_eq!(
+                            column.as_any().downcast_ref::<TimestampNanosecondArray>().unwrap()
+                                .value(0),
+                            session_midnight(&Value::from("2024-01-01")).unwrap(),
+                        ),
                         ColumnKind::Integer => assert_eq!(
                             column
                                 .as_any()

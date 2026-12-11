@@ -84,8 +84,8 @@ pub fn validate(config: &Value) -> Result<&str, String> {
     }
     let windowing = &config["windowing"];
     let mode = size_mode(windowing);
-    if lower(windowing.get("mode").unwrap_or(&json!("rolling")), "") != "rolling" {
-        return Err("WFA windowing mode must be rolling.".into());
+    if !matches!(lower(&windowing["mode"], "rolling").as_str(), "rolling" | "anchored") {
+        return Err("WFA windowing mode must be rolling or anchored.".into());
     }
     if !mode.is_empty()
         && !matches!(mode.as_str(), "auto" | "adaptive")
@@ -390,13 +390,14 @@ pub(crate) fn plan_sessions(
         Some(lookback)
     };
     let (train, test, step) = sizes(&config["windowing"], labels.len(), minimum)?;
+    let anchored = lower(&config["windowing"]["mode"], "rolling") == "anchored";
     let width = train.saturating_add(test);
     let windows: Vec<_> = if width <= labels.len() {
         (0..=labels.len() - width)
             .step_by(step)
             .map(|start| {
                 json!({
-                    "train_start": labels[start],
+                    "train_start": labels[if anchored { 0 } else { start }],
                     "train_end": labels[start + train - 1],
                     "test_start": labels[start + train],
                     "test_end": labels[start + width - 1],

@@ -410,8 +410,9 @@ impl Scheduler {
                 return AdmissionError::invalid("config_paths cannot be empty").response();
             }
             let compiler = self.compiler.clone();
+            let product = self.worker.product_root().to_owned();
             let admitted = tokio::task::spawn_blocking(move || {
-                let jobs = preflight(&root, &compiler, &mut submission)?;
+                let jobs = preflight(&root, &product, &compiler, &mut submission)?;
                 Ok::<_, AdmissionError>((submission, jobs, root))
             })
             .await;
@@ -814,11 +815,16 @@ impl BatchStream {
 
 fn preflight(
     root: &Path,
+    product: &Path,
     compiler: &strategy_compiler::Compiler,
     submission: &mut Submission,
 ) -> Result<Vec<Value>, AdmissionError> {
     let root =
         catalog::display_path(root).map_err(|err| AdmissionError::invalid(err.to_string()))?;
+    let product =
+        catalog::display_path(product).map_err(|err| AdmissionError::invalid(err.to_string()))?;
+    let example_path = Path::new("backtester/contracts/strategy/examples");
+    let examples = product.join(example_path);
     let mut jobs = Vec::with_capacity(submission.config_paths.len());
     for raw in &mut submission.config_paths {
         let requested = Path::new(raw.trim());
@@ -835,10 +841,10 @@ fn preflight(
                 "Legacy config aliases are no longer accepted.",
             ));
         }
-        let resolved = catalog::display_path(&root.join(requested)).map_err(|_| {
+        let base = if requested.starts_with(example_path) { &product } else { &root };
+        let resolved = catalog::display_path(&base.join(requested)).map_err(|_| {
             AdmissionError::invalid(format!("Batch config file does not exist: {raw}"))
         })?;
-        let examples = root.join("backtester/contracts/strategy/examples");
         let builtin = resolved == examples.join(name);
         let mut module = submission.module.as_str();
         if builtin {
@@ -866,9 +872,7 @@ fn preflight(
         let allowed_builtin = builtin
             && (module == "autorunner" && catalog::BUILTINS.contains(&name)
                 || module == "wfa" && name.starts_with("wfa-run-") && name.ends_with(".json"));
-        if !resolved.starts_with(&root)
-            || (!allowed_builtin && !under_config_root(&root, &resolved, module))
-        {
+        if !allowed_builtin && (!resolved.starts_with(&root) || !under_config_root(&root, &resolved, module)) {
             return Err(AdmissionError::invalid(format!(
                 "Batch config escaped its configured workspace: {raw}"
             )));
@@ -901,6 +905,8 @@ fn preflight(
                 }
                 let base = if relative.components().count() == 1 {
                     resolved.parent().unwrap()
+                } else if allowed_builtin || relative.starts_with(example_path) {
+                    &product
                 } else {
                     &root
                 };
@@ -926,7 +932,12 @@ fn preflight(
                 let strategy = catalog::display_path(&source).map_err(|_| {
                     AdmissionError::invalid("Referenced strategy_run does not exist")
                 })?;
-                if !strategy.starts_with(&root) || (allowed_builtin && strategy != source) {
+                let authoritative = if allowed_builtin || relative.starts_with(example_path) {
+                    strategy.starts_with(&examples) && strategy == source
+                } else {
+                    strategy.starts_with(&root)
+                };
+                if !authoritative {
                     return Err(AdmissionError::invalid(
                         "Referenced strategy_run escaped the repository.",
                     ));

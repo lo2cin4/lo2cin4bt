@@ -46,7 +46,12 @@ impl Scheduler {
             }
             let canonical = catalog::display_path(&config).map_err(|error| error.to_string())?;
             let repo = catalog::display_path(&root).map_err(|error| error.to_string())?;
-            if canonical != config || !canonical.starts_with(repo) {
+            let product = catalog::display_path(scheduler.worker.product_root())
+                .map_err(|error| error.to_string())?;
+            let examples = product.join("backtester/contracts/strategy/examples");
+            if canonical != config
+                || (!canonical.starts_with(repo) && canonical.parent() != Some(examples.as_path()))
+            {
                 return Err("Batch config location changed after admission.".into());
             }
             let content = read_config(&canonical).map_err(|error| error.2)?;
@@ -59,7 +64,7 @@ impl Scheduler {
             let result = strategy_compiler::mutating_operation(
                 &root,
                 operation,
-                json!({"content":content,"repo_root":root,"run_id":run_id,"config_path":canonical,
+                json!({"content":content,"repo_root":root,"product_root":product,"run_id":run_id,"config_path":canonical,
                     "config_filename":filename,"server_session_id":&*scheduler.session,
                     "owner_pid":std::process::id(),"owner_process_started_at":composition::process_start()}),
                 canceled,

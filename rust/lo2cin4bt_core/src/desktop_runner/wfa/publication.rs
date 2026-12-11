@@ -11,6 +11,7 @@ use crate::desktop_runner::backtest::{
     ingress,
     publication::{
         attach_ingress_evidence, json_path, run_path, staged_file, valid_run_id, Transaction,
+        WfaWindow,
     },
     Submission,
 };
@@ -33,7 +34,7 @@ pub(super) struct Input<'a> {
 }
 
 pub(super) fn execute(
-    input: Input<'_>,
+    mut input: Input<'_>,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
@@ -73,7 +74,14 @@ pub(super) fn execute(
     )?;
     let mut ingress = input.ingress.materialize(&snapshot)?;
     ingress["module"] = json!(MODULE);
+    let calendars: Vec<_> = ingress["reference_calendar_authorities"]
+        .as_array().into_iter().flatten()
+        .filter_map(|authority| authority["table_path"].as_str().map(PathBuf::from))
+        .collect();
     let sealed = market_data_ingress::run(ingress, canceled, progress)?;
+    for path in calendars {
+        fs::remove_file(path).map_err(error)?;
+    }
     let temporary_calendar = snapshot.join("ingress_session_windows.parquet");
     if temporary_calendar.is_file() {
         fs::remove_file(temporary_calendar).map_err(error)?;
@@ -85,6 +93,11 @@ pub(super) fn execute(
     );
     let manifest_path = bundle_root.join("manifest.json");
     let manifest = read_json(&manifest_path)?;
+    if input.candidates[0]["simulation"]["cash_quantity_capability"].is_object() {
+        crate::desktop_runner::backtest::publication::bind_stock_source(
+            &bundle_root, &manifest, &mut input.candidates, canceled,
+        )?;
+    }
     let bundle_ref = snapshot.join("market_data_bundle_ref.json");
     write_json(
         &bundle_ref,
@@ -117,12 +130,17 @@ pub(super) fn execute(
         None,
         canceled,
     )?);
-    for table in std::iter::once(&manifest["tables"]["execution_rows"]).chain(
-        manifest["tables"]["session_windows"]
-            .as_object()
-            .ok_or("Missing session tables")?
-            .values(),
-    ) {
+    let tables = &manifest["tables"];
+    let mut source_tables = vec![&tables["execution_rows"]];
+    for role in ["session_windows", "reference_rows"] {
+        source_tables.extend(tables[role].as_object().into_iter().flat_map(|map| map.values()));
+    }
+    for table in [&tables["eligibility_mapping"], &tables["cash_execution_evidence"],
+        &tables["stock_basis_action_evidence"], &manifest["execution_stream"]["account_inputs"],
+        &tables["cash_execution_evidence"]["source_derivation_input"]] {
+        source_tables.extend(table.as_object().map(|_| table));
+    }
+    for table in source_tables {
         let relative = table["path"].as_str().ok_or("Missing sealed table path")?;
         records.push(artifact(
             &app,
@@ -132,6 +150,18 @@ pub(super) fn execute(
             canceled,
         )?);
     }
+    let mut window_submission = input.submission.clone();
+    window_submission.content = String::from_utf8(input.strategy_bytes.to_vec()).map_err(error)?;
+    let windows = input.options.retain_windows.then_some(WfaWindow {
+        transaction: &mut transaction,
+        submission: &window_submission,
+        config: input.strategy,
+        app: &app,
+        sealed: &sealed,
+        manifest_path: &manifest_path,
+        manifest: &manifest,
+        source_snapshot: &snapshot,
+    });
     let results = execution::execute(
         Workload {
             config: &normalized_wrapper,
@@ -139,8 +169,10 @@ pub(super) fn execute(
             options: &input.options,
             candidates: &input.candidates,
             bundle_root: &bundle_root,
-            manifest,
+            scratch: &snapshot,
+            manifest: manifest.clone(),
         },
+        windows,
         canceled,
         progress,
     )?;
@@ -336,7 +368,7 @@ pub(super) fn execute(
         "registry_commit_hash":format!("sha256:{}", digest(&registry_bytes)),
         "candidates":candidates,"artifacts":records
     }))?;
-    let final_registry = staged_file(&registry_path, &registry_bytes)?;
+    transaction.registry(registry_path, &registry_bytes)?;
     checkpoint(canceled)?;
     if crate::wfa_planner::read_config_bytes(input.wrapper_source)?
         != input.submission.content.as_bytes()
@@ -346,10 +378,7 @@ pub(super) fn execute(
         return Err("wfa_frozen_config_mismatch: source changed during execution".into());
     }
     checkpoint(canceled)?;
-    final_registry
-        .persist_noclobber(&registry_path)
-        .map_err(error)?;
-    transaction.committed = true;
+    transaction.commit()?;
     Ok(json!({"status":"completed","run_id":run,"semantic_label":semantic}))
 }
 
@@ -530,6 +559,8 @@ fn dashboard(
     let count = results.metadata["candidate_count"]
         .as_u64()
         .unwrap_or_default();
+    let linked: BTreeSet<_> = rows.iter()
+        .filter_map(|row| row["linked_backtest"]["run_id"].as_str()).collect();
     json!({"schema_version":"3.9","projection_revision":"saved_window_verdict.v4",
         "contract_id":"lo2cin4bt-app-wfa-dashboard-payload-v1","run_id":run,"objective":objective,
         "strategy_summary":summary,"rows":rows,"combo_groups":groups,
@@ -537,7 +568,8 @@ fn dashboard(
         "portfolio_window_summary":portfolio,"stitched_oos":results.stitched,
         "batch_metadata":{"workflow":if fixed {"rolling_validation"} else {"window_is_optimization"},
             "source_workflows":[workflow],"row_contract":"selected_optimum_per_window",
-            "source_run_id":null,"linked_backtest_run_ids":[],"review_mode":"run_center_wfa","pack_strategy":null,
+            "source_run_id":if linked.len() == 1 {linked.first().copied()} else {None},
+            "linked_backtest_run_ids":linked,"review_mode":"run_center_wfa","pack_strategy":null,
             "candidate_count":groups.len(),"search_candidate_count":count,"selected_parameter_set_count":groups.len(),
             "research_mode":if fixed {"fixed_policy_validation"} else if count == 1 {"fixed_parameter_validation"} else {"is_optimization"},
             "source_row_count":rows.len(),"selected_row_count":rows.len(),

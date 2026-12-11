@@ -124,11 +124,16 @@ struct Sources<'a> {
 
 impl Sources<'_> {
     fn add(&mut self, path: &Path) -> Result<String, String> {
+        self.add_from(path, self.snapshot, "")
+    }
+
+    fn add_from(&mut self, path: &Path, owner: &Path, prefix: &str) -> Result<String, String> {
         let relative = path
-            .strip_prefix(self.snapshot)
+            .strip_prefix(owner)
             .map_err(error)?
             .to_string_lossy()
             .replace('\\', "/");
+        let relative = format!("{prefix}{relative}");
         let (_, hash) = measure(path, self.canceled)?;
         if !self.refs.contains(&relative) {
             self.refs.push(relative);
@@ -503,11 +508,16 @@ fn publish_price_views(
         hashes: Vec::new(),
         canceled: saved.canceled,
     };
-    sources.add(input.manifest_path)?;
-    sources.add(&source_path)?;
+    let (owner, prefix) = if let Some((parent, snapshot)) = input.parent {
+        (snapshot, format!("wfa-parent:{parent}/"))
+    } else {
+        (input.snapshot, String::new())
+    };
+    sources.add_from(input.manifest_path, owner, &prefix)?;
+    sources.add_from(&source_path, owner, &prefix)?;
     let stock = if stock.is_object() {
         let path = super::fenced(bundle, Path::new(string(&stock["path"])?))?;
-        sources.add(&path)?;
+        sources.add_from(&path, owner, &prefix)?;
         Some(
             crate::market_data_kernel::read_stock_basis_rows_with_cancellation(
                 &path,
@@ -517,10 +527,10 @@ fn publish_price_views(
     } else {
         None
     };
-    sources.add(&super::fenced(
+    sources.add_from(&super::fenced(
         bundle,
         Path::new(string(&evidence["path"])?),
-    )?)?;
+    )?, owner, &prefix)?;
     let refs = &result["cash_ledger_result"]["artifacts"];
     let financial = saved.path(&refs["financial_events"]["path"])?;
     sources.add(&financial)?;

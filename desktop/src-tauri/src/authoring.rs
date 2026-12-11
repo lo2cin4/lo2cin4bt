@@ -166,7 +166,8 @@ impl Authoring {
                 let Some(path) = path else {
                     return validation();
                 };
-                return blocking(move || read_config(&root, &path)).await;
+                let product = gateway.product_root().to_owned();
+                return blocking(move || read_config(&root, &product, &path)).await;
             }
             Action::ListTemplates => {
                 return blocking(move || templates(&root, action, &Value::Null)).await
@@ -506,14 +507,17 @@ fn workspace_target(root: &Path, raw: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn read_config(root: &Path, config_path: &str) -> Result<Value> {
+fn read_config(root: &Path, product: &Path, config_path: &str) -> Result<Value> {
     if config_path.contains('\0') {
         return Err(bad("embedded null byte"));
     }
     let root = display_path(root).map_err(|error| bad(error.to_string()))?;
-    let raw = root.join(config_path);
+    let examples_relative = Path::new("backtester/contracts/strategy/examples");
+    let product = display_path(product).map_err(|error| bad(error.to_string()))?;
+    let base = if Path::new(config_path).starts_with(examples_relative) { &product } else { &root };
+    let raw = base.join(config_path);
     let requested = resolve(&raw).map_err(|error| bad(io_detail(&raw, error)))?;
-    let examples = root.join("backtester/contracts/strategy/examples");
+    let examples = product.join(examples_relative);
     let builtin = requested
         .file_name()
         .and_then(|name| name.to_str())
@@ -1239,7 +1243,7 @@ mod tests {
         fs::create_dir_all(builtin.parent().unwrap()).unwrap();
         let bytes = b"\xef\xbb\xbf{\r\n}\r\n";
         fs::write(&builtin, bytes).unwrap();
-        let result = read_config(&root, builtin.to_str().unwrap()).unwrap();
+        let result = read_config(&root, &root, builtin.to_str().unwrap()).unwrap();
         assert_eq!(
             result["config_path"],
             json!(display_path(&builtin).unwrap())
@@ -1251,11 +1255,11 @@ mod tests {
             matches!(OpenConfig::load(&root, &overwrite), Err(failure) if failure == bad(TARGET_ERROR))
         );
         assert_eq!(
-            read_config(&root, "workspace/runs/../../outside.json"),
+            read_config(&root, &root, "workspace/runs/../../outside.json"),
             Err(bad(TARGET_ERROR))
         );
         assert_eq!(
-            read_config(&root, "workspace/runs/nested/draft.json"),
+            read_config(&root, &root, "workspace/runs/nested/draft.json"),
             Err(bad(TARGET_ERROR))
         );
         assert_eq!(fs::read(builtin).unwrap(), bytes);

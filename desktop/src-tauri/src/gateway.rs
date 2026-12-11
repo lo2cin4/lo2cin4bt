@@ -152,6 +152,10 @@ impl Gateway {
         self.scheduler.clone()
     }
 
+    pub(crate) fn product_root(&self) -> &Path {
+        self.worker.product_root()
+    }
+
     pub(crate) fn new(root: PathBuf, worker: WorkerSupervisor) -> Self {
         let session_id = format!("app-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let started_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
@@ -338,7 +342,7 @@ impl Gateway {
             }
             Route::Static => {
                 serve_static(
-                    self.root.join("plotter/web/dist"),
+                    self.product_root().join("plotter/web/dist"),
                     request.uri().path().to_owned(),
                     request.method() == Method::HEAD,
                 )
@@ -356,6 +360,7 @@ impl Gateway {
     pub(crate) fn health(&self) -> serde_json::Value {
         json!({
             "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
             "gateway": "rust_in_process_v1",
             "server_session_id": self.session_id,
             "server_started_at": self.started_at,
@@ -365,7 +370,8 @@ impl Gateway {
 
     pub(crate) async fn run_center_configs(&self) -> Result<serde_json::Value, &'static str> {
         let root = self.root.clone();
-        match tokio::task::spawn_blocking(move || catalog::run_center_configs(&root)).await {
+        let product = self.product_root().to_owned();
+        match tokio::task::spawn_blocking(move || catalog::run_center_configs(&root, &product)).await {
             Ok(Ok(configs)) => Ok(configs),
             failure => {
                 eprintln!("Run Center config listing failed: {failure:?}");

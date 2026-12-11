@@ -21,6 +21,8 @@ mod matrix;
 mod benchmark;
 mod perpetual;
 pub(in crate::desktop_runner) use benchmark::{comparison_terms, ACCOUNT_FILE};
+pub(in crate::desktop_runner) use cash::bind_stock_source;
+pub(in crate::desktop_runner) use perpetual::storage_id;
 
 pub(super) fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
@@ -29,6 +31,7 @@ pub(super) fn error(value: impl std::fmt::Display) -> String {
 #[derive(Default)]
 pub(in crate::desktop_runner) struct Transaction {
     owned: Vec<PathBuf>,
+    registries: Vec<(PathBuf, NamedTempFile)>,
     pub(in crate::desktop_runner) committed: bool,
 }
 
@@ -65,6 +68,21 @@ impl Transaction {
             .persist_noclobber(path)
             .map_err(error)?;
         self.owned.push(path.to_owned());
+        Ok(())
+    }
+
+    pub(in crate::desktop_runner) fn registry(&mut self, path: PathBuf, bytes: &[u8]) -> Result<(), String> {
+        let staged = staged_file(&path, bytes)?;
+        self.registries.push((path, staged));
+        Ok(())
+    }
+
+    pub(in crate::desktop_runner) fn commit(&mut self) -> Result<(), String> {
+        for (path, staged) in self.registries.drain(..) {
+            staged.persist_noclobber(&path).map_err(error)?;
+            self.owned.push(path);
+        }
+        self.committed = true;
         Ok(())
     }
 }
@@ -112,7 +130,11 @@ pub(in crate::desktop_runner) fn attach_ingress_evidence(
 ) -> Result<(PathBuf, PathBuf, Value), String> {
     let ingress_dir = bundle_dir.parent().ok_or("Ingress has no directory")?;
     for name in ["dataloader_health.json", "data_lineage_manifest.json"] {
-        fs::rename(ingress_dir.join(name), snapshot.join(name)).map_err(error)?;
+        let source = ingress_dir.join(name);
+        let dest = snapshot.join(name);
+        if source != dest {
+            fs::copy(source, dest).map_err(error)?;
+        }
     }
     let health_path = snapshot.join("dataloader_health.json");
     let lineage_path = snapshot.join("data_lineage_manifest.json");
@@ -155,7 +177,7 @@ pub(super) fn execute(
     }
     let repo = submission.repo_root.canonicalize().map_err(error)?;
     let config_path = submission.config_path.canonicalize().map_err(error)?;
-    if !config_path.starts_with(&repo)
+    if !submission.contains_config(&repo, &config_path)?
         || config_path.file_name().and_then(|part| part.to_str())
             != Some(&submission.config_filename)
     {
@@ -166,6 +188,7 @@ pub(super) fn execute(
     fs::create_dir_all(&snapshots).map_err(error)?;
     let mut transaction = Transaction {
         owned: Vec::new(),
+        registries: Vec::new(),
         committed: false,
     };
     let snapshot = transaction.directory(snapshots.join(run))?;
@@ -295,7 +318,7 @@ pub(super) fn execute(
     } else {
         None
     };
-    publish(
+    let result = publish(
         &mut transaction,
         PublishInput {
             submission,
@@ -309,9 +332,91 @@ pub(super) fn execute(
             created_at: &created_at,
             materialization,
             cash_benchmark: cash_benchmark.as_ref(),
+            parent: None,
         },
         canceled,
-    )
+    )?;
+    checkpoint(canceled)?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+pub(in crate::desktop_runner) struct WfaWindow<'a> {
+    pub transaction: &'a mut Transaction,
+    pub submission: &'a Submission,
+    pub config: &'a Value,
+    pub app: &'a Path,
+    pub sealed: &'a Value,
+    pub manifest_path: &'a Path,
+    pub manifest: &'a Value,
+    pub source_snapshot: &'a Path,
+}
+
+impl WfaWindow<'_> {
+    pub(in crate::desktop_runner) fn stage(&mut self, run: &str) -> Result<PathBuf, String> {
+        let snapshot = self.transaction.directory(run_path(self.app, "run_snapshots", run)?)?;
+        fs::create_dir(snapshot.join("managed_artifacts")).map_err(error)?;
+        Ok(snapshot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::desktop_runner) fn publish(
+        &mut self,
+        run: String,
+        snapshot: &Path,
+        request: &Value,
+        envelope: &Value,
+        benchmark: bool,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(Value),
+    ) -> Result<(), String> {
+        let mut child = self.submission.clone();
+        let parent = child.run_id.clone();
+        child.run_id = run;
+        let mut config = self.config.clone();
+        config["platform"]["is_default"] = json!(false);
+        config["metadata"]["parent_run_id"] = json!(parent);
+        if request["workflow"]["resolved_parameters"]["allocation_profile"].is_string() {
+            config["allocation"] = request["strategy"]["decision_plan"]["allocation"].clone();
+            config["fill_model"] = request["simulation"]["fill_model"].clone();
+        }
+        write_json(&snapshot.join("strategy_run.json"), &config)?;
+        let relative = self.manifest_path.strip_prefix(self.source_snapshot).map_err(error)?;
+        write_json(&snapshot.join("wfa_parent_source.json"), &json!({
+            "schema_version":"wfa_parent_source.v1","parent_run_id":parent,
+            "bundle_id":self.sealed["bundle_id"],"content_hash":self.sealed["content_hash"],
+            "manifest_relative_path":relative.to_string_lossy().replace('\\', "/"),
+        }))?;
+        let cash_benchmark = if benchmark && cash::is_cash(request) {
+            cash::prepare_benchmark(
+                &child, &config, request,
+                (self.manifest_path.parent().ok_or("Missing WFA sealed bundle")?, self.manifest),
+                &snapshot.join("managed_artifacts"),
+                (&super::super::market_data_ingress::run, canceled, progress),
+            )?
+        } else {
+            None
+        };
+        publish(
+            self.transaction,
+            PublishInput {
+                submission: &child,
+                app: self.app,
+                snapshot,
+                config: &config,
+                requests: std::slice::from_ref(request),
+                sealed: self.sealed,
+                manifest_path: self.manifest_path,
+                envelope,
+                created_at: &chrono::Utc::now().to_rfc3339(),
+                materialization: if benchmark { "full" } else { "window_train" },
+                cash_benchmark: cash_benchmark.as_ref(),
+                parent: Some((&parent, self.source_snapshot)),
+            },
+            canceled,
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -327,6 +432,7 @@ struct PublishInput<'a> {
     created_at: &'a str,
     materialization: &'a str,
     cash_benchmark: Option<&'a cash::Benchmark>,
+    parent: Option<(&'a str, &'a Path)>,
 }
 
 struct PublishedCandidates<'a> {
@@ -549,6 +655,11 @@ fn publish(
     let native_perpetual = super::binance_perpetual(request);
     let native_cash = cash::is_cash(request);
     let mut records = Vec::new();
+    if input.parent.is_some() {
+        records.push(selected_replay::artifact(
+            app, &snapshot.join("wfa_parent_source.json"), "managed_artifact", None, canceled,
+        )?);
+    }
     let managed = snapshot.join("managed_artifacts");
     let PublishedCandidates {
         rows,
@@ -795,6 +906,10 @@ fn publish(
         registry["strategy_mode"] = json!(if native_cash { "cash_ledger_only" } else { "perpetual_account" });
         registry["symbol"] = stream["symbols"][0].clone();
     }
+    if let Some((parent, _)) = input.parent {
+        registry["parent_run_id"] = json!(parent);
+        registry["source_workflow"] = json!(workflow);
+    }
     let stages: Vec<_> = [
         "config_validation",
         "dataloader",
@@ -924,11 +1039,7 @@ fn publish(
         "registry_commit_hash":format!("sha256:{:x}",Sha256::digest(&registry_bytes)),
         "candidates":package_candidates,"artifacts":records});
     transaction.json(&json_path(app, "result_packages", run)?, &commit)?;
-    let final_registry = staged_file(&registry_path, &registry_bytes)?;
     checkpoint(canceled)?;
-    final_registry
-        .persist_noclobber(&registry_path)
-        .map_err(error)?;
-    transaction.committed = true;
+    transaction.registry(registry_path, &registry_bytes)?;
     Ok(json!({"status":"completed","run_id":run,"semantic_label":semantic}))
 }

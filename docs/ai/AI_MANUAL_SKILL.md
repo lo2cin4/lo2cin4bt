@@ -6,7 +6,7 @@
 
 For a task, follow the named entrypoints and load relevant references rather
 than scanning generated outputs, caches or unrelated private workspace data.
-The current 2.3.0 repository version is a draft, not a release claim.
+The current repository version is 2.4.0.
 
 Saved strategy composition is a separate research-index workflow: select
 compatible committed candidates, allocate, confirm, run and reopen the saved

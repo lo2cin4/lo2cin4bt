@@ -117,6 +117,9 @@ fn current_engine(repo: &Path) -> Result<()> {
         Ok(true)
     }
     let binary = strategy_compiler::executable(repo).ok_or(ENGINE)?;
+    if strategy_compiler::sibling_executable().as_ref() == Some(&binary) {
+        return Ok(());
+    }
     let built = binary
         .metadata()
         .and_then(|meta| meta.modified())

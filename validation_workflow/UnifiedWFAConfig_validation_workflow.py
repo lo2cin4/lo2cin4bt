@@ -19,7 +19,7 @@ def validate_unified_wfa_config(config):
     windowing = config.get('windowing')
     windowing = windowing if isinstance(windowing, dict) else {}
     mode = str(windowing.get('mode', 'rolling')).strip().lower()
-    if mode != 'rolling':
+    if mode not in {'rolling', 'anchored'}:
         raise ValueError(f'unsupported unified WFA windowing mode: {mode}')
     sizing = str(windowing.get('size_mode') or windowing.get('window_size_mode') or windowing.get('sizing') or '').strip().lower()
     size_aliases = {'fixed', 'manual', 'manual_size', 'input', 'number', 'numbers'}

@@ -965,7 +965,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 
 [[package]]
 name = "lo2cin4bt_core"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "approx",
  "arrow-array",

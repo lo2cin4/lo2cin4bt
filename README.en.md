@@ -12,7 +12,7 @@
 
 lo2cin4bt is a quantitative strategy backtesting framework built by lo2cin4 using AI. Describe the strategy you want to AI, and you can create a local backtest and inspect its results in the browser app without writing any code.
 
-Current version: 2.3.0; see the [changelog](docs/CHANGELOG.md).
+Current version: 2.4.0; see the [changelog](docs/CHANGELOG.md).
 
 Note: lo2cin4bt does not provide investment advice.
 

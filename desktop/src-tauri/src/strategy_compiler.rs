@@ -247,7 +247,20 @@ pub(crate) fn bundled_executable(root: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+pub(crate) fn sibling_executable() -> Option<PathBuf> {
+    bundled_executable(std::env::current_exe().ok()?.parent()?)
+}
+
 pub(crate) fn executable(root: &Path) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("LO2CIN4BT_RUST_ENGINE_BIN")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+    {
+        return path.canonicalize().ok().filter(|path| path.is_file());
+    }
+    if let Some(sibling) = sibling_executable() {
+        return Some(sibling);
+    }
     if let Some(bundled) = bundled_executable(root) {
         return Some(bundled);
     }

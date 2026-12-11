@@ -1,6 +1,6 @@
 [project]
 name = "lo2cin4bt"
-version = "2.3.0"
+version = "2.4.0"
 description = "Browser-first quantitative research, backtesting, parameter-matrix, and WFA workspace."
 readme = "README.md"
 requires-python = ">=3.12"

@@ -1907,7 +1907,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lo2cin4bt-desktop"
-version = "2.4.0-dev"
+version = "2.4.0"
 dependencies = [
  "async-stream",
  "base64 0.22.1",

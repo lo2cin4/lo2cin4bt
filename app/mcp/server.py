@@ -22,7 +22,7 @@ from app.api.ui_focus import ALLOWED_SEARCH_KEYS, ALLOWED_UI_ROUTES, validate_ui
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SERVER_NAME = "lo2cin4bt"
-SERVER_VERSION = "2.4.0-dev"
+SERVER_VERSION = "2.4.0"
 DEFAULT_BASE_URL = "http://127.0.0.1:2424"
 
 

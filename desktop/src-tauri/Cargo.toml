@@ -1,6 +1,6 @@
 [package]
 name = "lo2cin4bt-desktop"
-version = "2.4.0-dev"
+version = "2.4.0"
 description = "Cross-platform Tauri v2 desktop workbench shell for lo2cin4bt"
 authors = ["lo2cin4"]
 license = "CC-BY-NC-4.0"

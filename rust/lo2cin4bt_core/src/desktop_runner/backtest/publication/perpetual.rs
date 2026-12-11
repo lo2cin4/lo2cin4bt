@@ -11,7 +11,7 @@ use super::{
 
 const RESULT: &str = "perpetual_backtest_result.v1";
 
-pub(super) fn storage_id(candidate: &str) -> String {
+pub(in crate::desktop_runner) fn storage_id(candidate: &str) -> String {
     let mut safe = String::new();
     for part in candidate
         .split(|ch: char| !ch.is_ascii_alphanumeric())

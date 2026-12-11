@@ -193,16 +193,14 @@ fn locate_repo_root() -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    let mut probe_dirs = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        probe_dirs.push(cwd);
+    let exe_dir = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    if let Some(portable) = exe_dir.as_ref()
+        .filter(|dir| dir.join("plotter/web/dist/index.html").is_file())
+    {
+        return Some(portable.clone());
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            probe_dirs.push(parent.to_path_buf());
-        }
-    }
-    for start in probe_dirs {
+    for start in std::env::current_dir().ok().into_iter().chain(exe_dir) {
         let mut cursor: Option<&Path> = Some(start.as_path());
         for _ in 0..8 {
             if let Some(dir) = cursor {
@@ -293,19 +291,29 @@ async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Resu
         }
         Err(error) => return Err(error),
     };
-    let root = locate_repo_root().ok_or_else(|| {
+    let product = locate_repo_root().ok_or_else(|| {
         io::Error::other("Unable to find the repository. Set LO2CIN4BT_REPO_ROOT.")
     })?;
-    let worker = worker::WorkerSupervisor::new(root.clone(), settings.worker, url.to_owned());
-    let gateway = gateway::Gateway::new(root.clone(), worker.clone());
+    let root = std::env::var_os("LO2CIN4BT_WORKSPACE_ROOT")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| product.clone(), PathBuf::from);
+    for relative in [
+        "workspace/runs",
+        "workspace/wfa",
+        "records",
+        "outputs/app/run_registry",
+        "outputs/app/result_packages",
+        "outputs/app/run_snapshots",
+        "logs",
+    ] {
+        fs::create_dir_all(root.join(relative))?;
+    }
+    let root = catalog::display_path(&root)?;
+    let worker = worker::WorkerSupervisor::new(product, settings.worker, url.to_owned());
+    let gateway = gateway::Gateway::new(root.clone(), worker);
     let scheduler = gateway.scheduler();
     tokio::spawn(gateway.serve(listener));
     scheduler.prewarm_compiler(&root);
-    if std::env::var("LO2CIN4BT_PYTHON_WORKER_MODE").as_deref() == Ok("eager") {
-        tokio::spawn(async move {
-            let _ = worker.ensure_started(&scheduler).await;
-        });
-    }
     Ok(())
 }
 

@@ -34,6 +34,43 @@ fn standard_rolling_grid_passes_wrapper_admission() {
 }
 
 #[test]
+fn all_bundled_wrappers_admit_native_candidates() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let examples = repo.join("backtester/contracts/strategy/examples");
+    let mut count = 0;
+    for entry in fs::read_dir(examples).unwrap() {
+        let wrapper = entry.unwrap().path();
+        let name = wrapper.file_name().unwrap().to_str().unwrap();
+        if !name.starts_with("wfa-run-") || !name.ends_with(".json") {
+            continue;
+        }
+        count += 1;
+        let content = fs::read_to_string(&wrapper).unwrap();
+        let config: Value = serde_json::from_str(&content).unwrap();
+        let reference = wrapper_boundary(&config).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+        let strategy_path = wfa_planner::strategy_source(&repo, &wrapper, reference).unwrap();
+        let bytes = wfa_planner::read_config_bytes(&strategy_path).unwrap();
+        let raw: Value = serde_json::from_slice(&bytes).unwrap();
+        let submission = Submission {
+            repo_root: repo.clone(),
+            product_root: None,
+            config_path: strategy_path,
+            config_filename: name.to_owned(),
+            content,
+            run_id: "admission-test".into(),
+            server_session_id: "test".into(),
+            owner_pid: std::process::id(),
+            owner_process_started_at: None,
+        };
+        let admitted = admit(&config, &submission, &raw, &bytes, &|| false).unwrap()
+            .unwrap_or_else(|reason| panic!("{name}: {reason}"));
+        assert!(!admitted.candidates.is_empty(), "{name}");
+        assert!(admitted.options.retain_windows, "{name}");
+    }
+    assert_eq!(count, 11);
+}
+
+#[test]
 fn worker_features_return_typed_fallback_before_file_access() {
     let mut optuna = grid();
     optuna["optimizer"]["type"] = json!("optuna");

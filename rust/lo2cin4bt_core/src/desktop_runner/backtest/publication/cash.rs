@@ -35,7 +35,7 @@ pub(super) fn publish_views(
 ) -> Result<(), String> {
     let mut paths = Vec::new();
     for (request, result) in input.requests.iter().zip(children(input.envelope)) {
-        let id = string(&request["request_id"])?;
+        let id = string(&request["strategy"]["strategy_id"])?;
         let mut saved = CandidateArtifacts {
             app: input.app,
             root: managed,
@@ -51,7 +51,7 @@ pub(super) fn publish_views(
     Ok(())
 }
 
-pub(super) fn bind_stock_source(
+pub(in crate::desktop_runner) fn bind_stock_source(
     bundle: &Path,
     manifest: &Value,
     requests: &mut [Value],
@@ -327,7 +327,7 @@ pub(super) fn collect<'a>(
             "execution_counts":{"domain_count":input.requests[0]["workflow"]["combo_guard"]["domain_count"],
                 "selected_count":results.len(),"executed_count":results.len()},"candidates":validations})
     } else {
-        validations[string(&input.requests[0]["request_id"])?]["ledger"].clone()
+        validations[string(&input.requests[0]["strategy"]["strategy_id"])?]["ledger"].clone()
     };
     let name = if matrix {
         "cash_matrix_validation"

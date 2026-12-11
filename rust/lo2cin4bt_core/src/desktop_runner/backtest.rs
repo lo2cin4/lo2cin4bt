@@ -14,17 +14,31 @@ use crate::strategy_compiler::{self, CompileError};
 pub(super) mod ingress;
 pub(super) mod publication;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Submission {
     pub(super) content: String,
     pub(super) repo_root: PathBuf,
+    pub(super) product_root: Option<PathBuf>,
     pub(super) run_id: String,
     pub(super) config_path: PathBuf,
     pub(super) config_filename: String,
     pub(super) server_session_id: String,
     pub(super) owner_pid: u32,
     pub(super) owner_process_started_at: Option<f64>,
+}
+
+impl Submission {
+    pub(super) fn product_root(&self) -> Result<PathBuf, String> {
+        self.product_root.as_ref().unwrap_or(&self.repo_root)
+            .canonicalize().map_err(|error| error.to_string())
+    }
+
+    pub(super) fn contains_config(&self, repo: &std::path::Path, config: &std::path::Path) -> Result<bool, String> {
+        Ok(config.starts_with(repo) || config.parent() == Some(
+            self.product_root()?.join("backtester/contracts/strategy/examples").as_path()
+        ))
+    }
 }
 
 pub(super) fn fallback(code: &str, reason: impl AsRef<str>) -> Value {

@@ -66,6 +66,10 @@ impl WorkerSupervisor {
         self.0.address
     }
 
+    pub(crate) fn product_root(&self) -> &Path {
+        &self.0.root
+    }
+
     pub(crate) fn is_ready(&self) -> bool {
         *self.0.state.borrow() == WorkerState::Ready
     }

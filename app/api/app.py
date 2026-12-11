@@ -264,7 +264,7 @@ def create_app(
         ).start()
         yield
 
-    app = FastAPI(title="lo2cin4bt App API", version="2.3.0", lifespan=lifespan)
+    app = FastAPI(title="lo2cin4bt App API", version="2.4.0", lifespan=lifespan)
     app.state.app_service = service
     app.router.route_class = ResultProjectionRoute
     app.include_router(composition_router(service))

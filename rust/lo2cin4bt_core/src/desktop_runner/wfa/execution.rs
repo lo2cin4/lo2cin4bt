@@ -4,10 +4,13 @@ use std::path::Path;
 
 use arrow_array::StringArray;
 use chrono::{Months, NaiveDate, TimeDelta};
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ProjectionMask};
 use serde_json::{json, Value};
 
 use super::{checkpoint, mode};
+use crate::desktop_runner::backtest;
+use crate::desktop_runner::backtest::publication::{storage_id, WfaWindow};
+use sha2::{Digest, Sha256};
 use crate::engine_request::EngineRequestV2;
 use crate::engine_runtime::{
     execute_engine_request_v3_with_callbacks, EngineRequestExecutionV3Input,
@@ -24,6 +27,7 @@ pub(super) struct Options {
     fixed: bool,
     constraints: Value,
     acceptance: Value,
+    pub retain_windows: bool,
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -80,10 +84,8 @@ impl Options {
         raw: &Value,
         bytes: &[u8],
     ) -> Result<Self, String> {
-        if flag(&config["outputs"]["window_backtests"], false) {
-            return Err("Linked window backtest publication requires the worker".into());
-        }
-        if !strategy["data"]["evaluation_policy"].is_null() {
+        let policy = &strategy["data"]["evaluation_policy"];
+        if !policy.is_null() && policy["start_mode"] != "cold_start" {
             return Err("Explicit WFA scoring policy requires the worker".into());
         }
         let domains = strategy["parameter_domains"]
@@ -174,6 +176,7 @@ impl Options {
             fixed,
             constraints,
             acceptance,
+            retain_windows: flag(&config["outputs"]["window_backtests"], false),
         })
     }
 
@@ -304,11 +307,12 @@ impl Sessions {
         let unit = mode(&spec["unit"]);
         let step = spec["step"].as_u64().unwrap_or(1) as usize;
         let mut by_session = BTreeMap::new();
-        for batch in builder.build().map_err(|error| error.to_string())? {
+        let projection = ProjectionMask::roots(builder.parquet_schema(), [label]);
+        for batch in builder.with_projection(projection).build().map_err(|error| error.to_string())? {
             checkpoint(canceled)?;
             let batch = batch.map_err(|error| error.to_string())?;
             let labels = batch
-                .column(label)
+                .column(0)
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .ok_or("Invalid execution session label column")?;
@@ -409,6 +413,29 @@ impl Sessions {
         }
         Ok(&self.labels[history])
     }
+
+    fn evaluation_range(&self, request: &Value) -> std::ops::Range<usize> {
+        let data = &request["data_requirements"];
+        let window = &request["workflow"]["window"];
+        let bound = |key: &str, data_key: &str| {
+            window[key].as_str().or_else(|| data[data_key].as_str())
+                .map(|value| value.split('T').next().unwrap_or(value).to_owned())
+        };
+        // The Python runner uses the entire execution grid for an unbounded
+        // normalized-equity request. Bound stock and perpetual sources keep
+        // their declared score interval while permitting earlier seed data.
+        if !backtest::binance_perpetual(request)
+            && request["simulation"]["cash_quantity_capability"]["stock_price_basis_policy"].is_null()
+            && window["start"].is_null() && window["end"].is_null()
+        {
+            return 0..self.labels.len();
+        }
+        let start = bound("start", "start_date")
+            .map_or(0, |start| self.labels.partition_point(|label| label < &start));
+        let end = bound("end", "end_date")
+            .map_or(self.labels.len(), |end| self.labels.partition_point(|label| label <= &end));
+        start..end
+    }
 }
 
 pub(super) struct Results {
@@ -423,6 +450,7 @@ struct WindowRunner<'a> {
     options: &'a Options,
     bundle: MarketDataBundleV3,
     bundle_root: &'a Path,
+    scratch: &'a Path,
     sessions: Sessions,
     lookback: usize,
     calendar_points: usize,
@@ -435,6 +463,8 @@ struct Scored {
     equity: Vec<Value>,
     portfolio: Value,
     annualization: Value,
+    native_viability: Value,
+    link: Value,
 }
 
 impl WindowRunner<'_> {
@@ -444,38 +474,80 @@ impl WindowRunner<'_> {
         start: &str,
         end: &str,
         scope: &str,
+        publisher: &mut Option<WfaWindow<'_>>,
     ) -> Result<Scored, String> {
         checkpoint(self.canceled)?;
         let id = candidate["strategy"]["strategy_id"]
             .as_str()
             .ok_or("Missing candidate ID")?;
         let mut request = candidate.clone();
-        request["request_id"] = json!(format!("{id}:{scope}:{start}:{end}"));
+        let request_id = format!("{id}:{scope}:{start}:{end}");
+        request["request_id"] = json!(request_id);
+        let perpetual = backtest::binance_perpetual(candidate);
+        let cash = candidate["simulation"]["cash_quantity_capability"].is_object();
+        if perpetual {
+            request["simulation"]["perpetual_execution_spec"]["account"]["identity"]["execution_id"] =
+                json!(request_id);
+        }
         request["workflow"]["run_scope"] = json!(scope);
+        let prior_bar = candidate["simulation"]["cash_quantity_capability"]["capacity_policy"]["kind"]
+            == "prior_completed_bar";
         request["workflow"]["window"] = json!({
-            "history_start":self.sessions.history_start(start, self.lookback, self.calendar_points)?,
+            "history_start":self.sessions.history_start(start, self.lookback.max(usize::from(prior_bar)), self.calendar_points)?,
             "start":start,"end":end,
         });
         request.as_object_mut().unwrap().remove("request_hash");
         request["request_hash"] = json!(crate::strategy_compiler::hash(&request, false));
-        let request: EngineRequestV2 =
-            serde_json::from_value(request).map_err(|error| error.to_string())?;
-        crate::preflight::execution_guard(&request, &self.bundle, None)
+        let train = scope == "validation_train_window";
+        let account = cash || perpetual;
+        let run = publisher.as_ref().filter(|_| account).map(|publisher| {
+            let parent = &publisher.submission.run_id;
+            let identity = format!("{parent}:{}", request["request_hash"]);
+            let hash = format!("{:x}", Sha256::digest(identity.as_bytes()));
+            format!("wfa_{}_{}", &parent[..parent.len().min(20)], &hash[..24])
+        });
+        let snapshot = run.as_ref().map(|run| publisher.as_mut().unwrap().stage(run)).transpose()?;
+        let scratch = (account && snapshot.is_none())
+            .then(|| tempfile::tempdir_in(self.scratch))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let target = snapshot.as_ref().map(|path| path.join("managed_artifacts"))
+            .or_else(|| scratch.as_ref().map(|dir| dir.path().to_owned()))
+            .map(|dir| dir.to_string_lossy().into_owned());
+        let typed: EngineRequestV2 =
+            serde_json::from_value(request.clone()).map_err(|error| error.to_string())?;
+        crate::preflight::execution_guard(&typed, &self.bundle, None)
             .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
 
-        let result = execute_engine_request_v3_with_callbacks(
-            EngineRequestExecutionV3Input {
-                engine_request: request,
-                market_data_bundle: self.bundle.clone(),
-                market_data_bundle_root: self.bundle_root.to_string_lossy().into_owned(),
-                artifact_output_dir: None,
-                artifact_run_id: None,
-            },
-            self.canceled,
-            self.progress,
-        )
-        .map_err(|error| error.to_string())?;
+        let storage = account.then(|| storage_id(&request_id));
+        let bundle_root = self.bundle_root.to_string_lossy().into_owned();
+        let result = if perpetual && train {
+            crate::perpetual_result_artifacts::execute_summary_with_observer(
+                &typed, &self.bundle, &bundle_root, target.as_deref().unwrap(),
+                storage.as_deref().unwrap(), self.canceled, &|_| {}, Some(self.progress),
+            )
+        } else {
+            execute_engine_request_v3_with_callbacks(
+                EngineRequestExecutionV3Input {
+                    engine_request: typed,
+                    market_data_bundle: self.bundle.clone(),
+                    market_data_bundle_root: bundle_root,
+                    artifact_output_dir: target,
+                    artifact_run_id: storage,
+                },
+                self.canceled,
+                self.progress,
+            )
+        }.map_err(|error| error.to_string())?;
         checkpoint(self.canceled)?;
+        if account {
+            let mut scored = score_account(&result, cash, id, (!train).then_some((start, end)), self.canceled)?;
+            if let (Some(run), Some(snapshot), Some(publisher)) = (run, snapshot, publisher) {
+                publisher.publish(run.clone(), &snapshot, &request, &result, !train, self.canceled, self.progress)?;
+                scored.link = json!({"run_id":run,"backtest_id":id,"detail_available":!perpetual || !train});
+            }
+            return Ok(scored);
+        }
         let actual = result["results"]
             .as_array()
             .and_then(|rows| rows.first())
@@ -499,6 +571,9 @@ impl WindowRunner<'_> {
             })
             .cloned()
             .collect();
+        if equity.is_empty() {
+            return Err("WFA candidate has no scored equity rows".into());
+        }
         let (metrics, annualization) = self.options.metrics(id, &equity)?;
         let portfolio = portfolio_snapshot(&equity, tables);
         Ok(Scored {
@@ -506,8 +581,104 @@ impl WindowRunner<'_> {
             equity,
             portfolio,
             annualization,
+            native_viability: Value::Null,
+            link: Value::Null,
         })
     }
+}
+
+fn score_account(
+    result: &Value,
+    cash: bool,
+    candidate: &str,
+    range: Option<(&str, &str)>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Scored, String> {
+    let (performance, validation, owner, path, annualization, portfolio, native_viability, contract) =
+        if cash {
+            let native = &result["cash_performance"];
+            let performance = &native["metrics"];
+            let ledger = &result["cash_ledger_result"];
+            (
+                performance, &result["cash_native_validation"], &native["candidate_id"],
+                &native["equity_curve"]["path"], performance["Annualization"].clone(),
+                json!({"account_model":"cash_spot","accounting_backend":"rust_cash_ledger_v230",
+                    "native_performance":native,"native_trade_summary":ledger["trade_summary"],
+                    "allocation":[],"contribution":[]}),
+                &native["wfa_viability"], "cash_wfa_viability.v1",
+            )
+        } else {
+            let native = &result["perpetual_backtest_result"];
+            let summary = &native["summary"];
+            let performance = &summary["performance"];
+            (
+                performance, &result["result_validation"], &native["candidate_id"],
+                &native["artifacts"]["execution_equity_curve"]["path"],
+                json!({"account_model":"usdt_perpetual","periods_per_year":performance["periods_per_year"],
+                    "risk_free_rate_annual":performance["risk_free_rate_annual"],
+                    "valuation_projection":performance["valuation_projection"]}),
+                json!({"account_model":"usdt_perpetual","accounting_backend":"rust_perpetual_account",
+                    "native_summary":summary,"fill_count":summary["actual_fills"],
+                    "allocation":[],"contribution":[]}),
+                &summary["wfa_viability"], "perpetual_wfa_viability.v1",
+            )
+        };
+    if validation["status"] != "valid" || owner != candidate {
+        return Err("WFA account result lacks canonical validation or candidate identity".into());
+    }
+    if native_viability["schema_version"] != contract {
+        return Err("WFA account result lacks native viability evidence".into());
+    }
+    let metrics = json!({"sharpe":performance["Sharpe"],"calmar":performance["Calmar"],
+        "total_return":performance["Total_return"],"max_drawdown":performance["Max_drawdown"],
+        "cagr":performance["Annualized_return (CAGR)"],"trade_count":performance["Trade_count"]});
+    if ["total_return", "max_drawdown"].iter().any(|key| number(&metrics[key]).is_none()) {
+        return Err("WFA account result lacks finite performance metrics".into());
+    }
+    let equity = range.map(|range| {
+        account_equity(path.as_str().ok_or("Missing WFA account equity artifact")?, range, canceled)
+    }).transpose()?.unwrap_or_default();
+    Ok(Scored {
+        metrics, equity, portfolio, annualization,
+        native_viability: native_viability.clone(),
+        link: Value::Null,
+    })
+}
+
+fn account_equity(
+    path: &str,
+    (start, end): (&str, &str),
+    canceled: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(path).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
+    let indices = ["Equity_value", "Session_label", "Time"]
+        .map(|name| builder.schema().index_of(name))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let projection = ProjectionMask::roots(builder.parquet_schema(), indices);
+    let mut equity = Vec::new();
+    for batch in builder.with_projection(projection).build().map_err(|error| error.to_string())? {
+        checkpoint(canceled)?;
+        let batch = batch.map_err(|error| error.to_string())?;
+        let column = |name| batch.column_by_name(name).ok_or("Missing WFA equity column");
+        let labels = column("Session_label")?.as_any().downcast_ref::<StringArray>()
+            .ok_or("Invalid WFA account session labels")?;
+        let nav = column("Equity_value")?;
+        let time = column("Time")?;
+        for (index, label) in labels.iter().enumerate() {
+            if let Some(label) = label.filter(|label| (start..=end).contains(label)) {
+                equity.push(json!({"Session_label":label,
+                    "Equity_value":crate::detail::detail_arrow_value(nav.as_ref(), index)?,
+                    "Time":crate::detail::detail_arrow_value(time.as_ref(), index)?}));
+            }
+        }
+    }
+    if equity.is_empty() {
+        return Err("WFA account result has no scored equity rows".into());
+    }
+    Ok(equity)
 }
 
 fn portfolio_snapshot(equity: &[Value], tables: &Value) -> Value {
@@ -568,31 +739,38 @@ fn viability(
     scored: &Scored,
     params: &Value,
     size: usize,
+    calendar_span: Option<Option<usize>>,
 ) -> Value {
     let mut config = strategy.clone();
     for (name, value) in params.as_object().into_iter().flatten() {
         config["parameter_domains"][name] = json!([value]);
     }
     config["features"] = json!([config["features"], params]);
-    let lookback = wfa_planner::strategy_lookback(&config);
-    let active = scored.portfolio["active_rebalance_count"]
+    let lookback = wfa_planner::strategy_lookback(&config)
+        .max(calendar_span.flatten().unwrap_or_default());
+    let evidence = &scored.native_viability;
+    let active = evidence["active_executed_session_count"].as_u64().unwrap_or_else(||
+        scored.portfolio["active_rebalance_count"]
         .as_u64()
-        .unwrap_or_default();
-    let exposure = scored
+        .unwrap_or_default());
+    let exposure = number(&evidence["exposure_ratio"]).unwrap_or_else(|| scored
         .equity
         .iter()
         .filter(|row| number(&row["Gross_exposure"]).is_some_and(|value| value.abs() > 1e-12))
         .count() as f64
-        / scored.equity.len() as f64;
-    let nonzero = scored
+        / scored.equity.len() as f64);
+    let nonzero = evidence["nonzero_return_days"].as_u64().unwrap_or_else(|| scored
         .equity
         .iter()
         .skip(1)
         .filter(|row| number(&row["Portfolio_return"]).is_some_and(|value| value.abs() > 1e-12))
-        .count();
+        .count() as u64);
     let enabled = options.constraints["enabled"] == true;
     let mut reasons = Vec::new();
     if enabled {
+        if calendar_span == Some(None) {
+            reasons.push("calendar_month_end_lookback_unavailable".to_owned());
+        }
         for (value, key, reason) in [
             (
                 active as f64,
@@ -639,11 +817,13 @@ pub(super) struct Workload<'a> {
     pub options: &'a Options,
     pub candidates: &'a [Value],
     pub bundle_root: &'a Path,
+    pub scratch: &'a Path,
     pub manifest: Value,
 }
 
 pub(super) fn execute(
     workload: Workload<'_>,
+    mut publisher: Option<WfaWindow<'_>>,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Results, String> {
@@ -653,15 +833,21 @@ pub(super) fn execute(
         options,
         candidates,
         bundle_root,
+        scratch,
         manifest,
     } = workload;
     let sessions = Sessions::read(bundle_root, &manifest, strategy, canceled)?;
+    let range = sessions.evaluation_range(&candidates[0]);
+    if range.is_empty() {
+        return Err("WFA evaluation interval has no execution sessions".into());
+    }
+    let total_sessions = range.len();
     let plan = wfa_planner::plan_sessions(
         config,
         strategy,
         Timeline {
-            session_labels: sessions.labels.clone(),
-            decision_bar_counts: Some(sessions.counts.clone()),
+            session_labels: sessions.labels[range.clone()].to_vec(),
+            decision_bar_counts: Some(sessions.counts[range].to_vec()),
         },
     )?;
     let windows = plan["windows"]
@@ -672,6 +858,7 @@ pub(super) fn execute(
         options,
         bundle: serde_json::from_value(manifest).map_err(|e| e.to_string())?,
         bundle_root,
+        scratch,
         sessions,
         lookback: wfa_planner::strategy_lookback(strategy),
         calendar_points: calendar_points(strategy),
@@ -702,16 +889,39 @@ pub(super) fn execute(
                 json!({"step":"validation_workflow","phase":"train","message":"Evaluating IS candidate",
                 "window_id":window_id,"window_count":windows.len(),"candidate_completed":index,"candidate_total":count}),
             );
-            let scored = runner.score(candidate, start, end, "validation_train_window")?;
+            let scored = runner.score(candidate, start, end, "validation_train_window", &mut publisher)?;
             let parameters = &candidate["workflow"]["resolved_parameters"];
-            let evidence = viability(options, strategy, &scored, parameters, train_size);
-            diagnostics.push(merge(window, json!({
+            let account = &scored.native_viability;
+            let calendar = (account["schema_version"] == "cash_wfa_viability.v1")
+                .then(|| calendar_points_for(strategy, parameters))
+                .filter(|points| *points > 0);
+            let calendar_span = calendar.map(|points| {
+                let month_ends: Vec<_> = labels.windows(2).enumerate()
+                    .filter(|(_, pair)| (start..=end).contains(&pair[0].as_str()) && pair[0][..7] != pair[1][..7])
+                    .map(|(index, _)| index)
+                    .collect();
+                month_ends.windows(points).map(|ends| ends[points - 1] - ends[0]).max()
+            });
+            let size = if calendar.is_some() {
+                account["scored_session_count"].as_u64().unwrap_or_default() as usize
+            } else {
+                train_size
+            };
+            let evidence = viability(options, strategy, &scored, parameters, size, calendar_span);
+            let backend = match account["schema_version"].as_str() {
+                Some("cash_wfa_viability.v1") => "rust_cash_account",
+                Some("perpetual_wfa_viability.v1") => "rust_perpetual_account",
+                _ => "rust_native",
+            };
+            let mut diagnostic = merge(window, json!({
                 "window_id":window_id,"workflow":strategy["platform"]["workflow_id"],
                 "wfa_row_type":"candidate_diagnostic","candidate_id":candidate["strategy"]["strategy_id"],
                 "semantic_combo":semantic_combo(parameters),"params_json":parameters.to_string(),
-                "train_backend":"rust_native","is_sharpe":scored.metrics["sharpe"],"is_calmar":scored.metrics["calmar"],
+                "train_backend":backend,"is_sharpe":scored.metrics["sharpe"],"is_calmar":scored.metrics["calmar"],
                 "is_total_return":scored.metrics["total_return"],"is_metrics":scored.metrics,
-            }), &evidence));
+            }), &evidence);
+            attach_link(&mut diagnostic, &scored.link);
+            diagnostics.push(diagnostic);
             annualization = scored.annualization;
             scores.push((scored.metrics, evidence));
         }
@@ -781,6 +991,7 @@ pub(super) fn execute(
                         test_start,
                         test_end,
                         "validation_test_window",
+                        &mut publisher,
                     )?)
                 }
             };
@@ -824,6 +1035,7 @@ pub(super) fn execute(
             row.as_object_mut()
                 .unwrap()
                 .extend(verdict.as_object().unwrap().clone());
+            attach_link(&mut row, &test.link);
             rows.push(row);
         }
     }
@@ -844,7 +1056,7 @@ pub(super) fn execute(
         "workflow":strategy["platform"]["workflow_id"],"window_count":windows.len(),
         "windowing":{"effective_train_size":plan["train_size"],"effective_test_size":plan["test_size"],"effective_step_size":plan["step_size"],
             "requested_size_mode":config["windowing"]["size_mode"],"actual_window_count":windows.len(),
-            "total_observations":runner.sessions.labels.len(),"strategy_max_lookback":runner.lookback,
+            "total_observations":total_sessions,"strategy_max_lookback":runner.lookback,
             "train_warmup_policy":"use_available_pre_window_history_and_report_completeness"},
         "objectives":options.objectives,"primary_objective":config["optimizer"]["primary_objective"].as_str().unwrap_or(&options.objectives[0]),
         "candidate_count":count,"total_candidate_count":count,"candidate_budget":null,"candidate_budget_seed":null,
@@ -858,6 +1070,15 @@ pub(super) fn execute(
         stitched: Value::Object(stitched),
         annualization,
     })
+}
+
+fn attach_link(row: &mut Value, link: &Value) {
+    if link.is_object() {
+        row["linked_backtest_run_id"] = link["run_id"].clone();
+        row["linked_backtest_id"] = link["backtest_id"].clone();
+        row["linked_backtest"] = link.clone();
+        row["result_materialization"] = json!(if link["detail_available"] == true { "full" } else { "summary_only" });
+    }
 }
 
 fn semantic_combo(parameters: &Value) -> Value {
@@ -897,6 +1118,10 @@ fn merge(window: &Value, mut row: Value, fields: &Value) -> Value {
 }
 
 fn calendar_points(strategy: &Value) -> usize {
+    calendar_points_for(strategy, &Value::Null)
+}
+
+fn calendar_points_for(strategy: &Value, parameters: &Value) -> usize {
     strategy["computed_fields"]
         .as_array()
         .into_iter()
@@ -907,7 +1132,11 @@ fn calendar_points(strategy: &Value) -> usize {
         .filter_map(|field| {
             let lag = &field["start_lag"];
             lag.as_u64().or_else(|| {
-                let axis = &strategy["parameter_domains"][lag["param_ref"].as_str()?];
+                let name = lag["param_ref"].as_str()?;
+                if let Some(value) = parameters[name].as_u64() {
+                    return Some(value);
+                }
+                let axis = &strategy["parameter_domains"][name];
                 crate::strategy_compiler::axis(axis)
                     .ok()?
                     .1
@@ -933,7 +1162,11 @@ fn stitch(options: &Options, selected: &[&Value], candidate: &str) -> Result<Val
         trades += number(&window["oos_trade_count"]).unwrap_or_default();
         // Earlier windows own overlapping sessions. A fresh account contributes
         // its first observable return only when both observations are in that account.
-        for row in curve {
+        // The WFA grid uses market sessions. Stitch the close of each session
+        // so intraday windows contribute their complete session return.
+        let closes = curve.iter().enumerate().filter(|(index, row)|
+            curve.get(index + 1).is_none_or(|next| row["Session_label"] != next["Session_label"]));
+        for (_, row) in closes {
             let date = row["Session_label"]
                 .as_str()
                 .ok_or("Missing OOS session label")?;

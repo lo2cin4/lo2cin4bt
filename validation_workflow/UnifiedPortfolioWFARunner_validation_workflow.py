@@ -1823,9 +1823,10 @@ class UnifiedPortfolioWFARunner:
             step_size = min(step_size, test_size) if step_size > 0 else test_size
 
         windows: List[Dict[str, pd.Timestamp]] = []
+        anchored = str(windowing.get("mode", "rolling")).strip().lower() == "anchored"
         start = 0
         while start + train_size + test_size <= len(close_index):
-            train_start = pd.Timestamp(cast(Any, close_index[start]))
+            train_start = pd.Timestamp(cast(Any, close_index[0 if anchored else start]))
             train_end = pd.Timestamp(cast(Any, close_index[start + train_size - 1]))
             test_start = pd.Timestamp(cast(Any, close_index[start + train_size]))
             test_end = pd.Timestamp(
