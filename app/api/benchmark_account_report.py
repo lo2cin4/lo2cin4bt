@@ -29,6 +29,7 @@ def load_report(registry, run_id, candidate_id):
         for r in committed["artifacts"]
         if r["artifact_type"] == "tradable_benchmark_account_file.v1"
         and Path(r["relative_path"]).name == "parent_relation.json"
+        and r.get("candidate_id") in (None, "", candidate_id)
     ]
     saved_relation = None
     if not matches:
@@ -168,7 +169,7 @@ def load_report(registry, run_id, candidate_id):
         for key in ("candidate_id", "execution_id", "strategy_id"):
             identity.pop(key)
         terms["fill_model"] = request["simulation"]["fill_model"]
-        if saved_relation:
+        if saved_relation or relation.get("source_contract"):
             from backtester.SavedBenchmark_backtester import financial_terms
 
             if relation.get("source_contract"):
@@ -235,7 +236,7 @@ def load_report(registry, run_id, candidate_id):
                             )
                         },
                     )
-                    if saved_relation
+                    if saved_relation or relation.get("source_contract")
                     else dict(
                         requested=relation["window"],
                         formal={k: timing[k] for k in keys},

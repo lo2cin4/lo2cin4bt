@@ -17,6 +17,29 @@ const TEMPLATE: &str = include_str!(
 
 const OHLCV: [&str; 5] = ["open", "high", "low", "close", "volume"];
 
+pub(super) fn binance_benchmark(request: &Value) -> Option<&Value> {
+    if !super::binance_perpetual(request) {
+        return None;
+    }
+    let data = &request["data_requirements"];
+    let [feature] = data["external_features"].as_array()?.as_slice() else {
+        return None;
+    };
+    let benchmark = &data["benchmark"];
+    if data["provider_config"]["external_features"]
+        .as_array()
+        .is_some_and(|features| !features.is_empty())
+        || feature["source"]["provider_id"] != "binance"
+        || feature["source"]["symbol"].as_str()?
+            != benchmark["symbol"]
+                .as_str()
+                .or_else(|| benchmark.as_str())?
+    {
+        return None;
+    }
+    Some(feature)
+}
+
 fn file_path(value: &Value) -> &Value {
     if value.is_string() {
         value
@@ -92,7 +115,10 @@ pub(in crate::desktop_runner) struct Plan {
 }
 
 impl Plan {
-    pub(in crate::desktop_runner) fn materialize(mut self, snapshot: &Path) -> Result<Value, String> {
+    pub(in crate::desktop_runner) fn materialize(
+        mut self,
+        snapshot: &Path,
+    ) -> Result<Value, String> {
         if let Some(batch) = self.session_table {
             let path = snapshot.join("ingress_session_windows.parquet");
             let file = std::fs::File::create_new(&path).map_err(super::publication::error)?;
@@ -107,7 +133,10 @@ impl Plan {
     }
 }
 
-pub(in crate::desktop_runner) fn plan(submission: &Submission, request: &Value) -> Result<Plan, String> {
+pub(in crate::desktop_runner) fn plan(
+    submission: &Submission,
+    request: &Value,
+) -> Result<Plan, String> {
     let requirements = &request["data_requirements"];
     let options = &requirements["provider_config"];
     let clock = &requirements["bar_time"];
@@ -144,6 +173,9 @@ pub(in crate::desktop_runner) fn plan(submission: &Submission, request: &Value) 
         network_source(submission, requirements, stream, &connector)?
     };
     let mut manifest: Value = serde_json::from_str(TEMPLATE).map_err(super::publication::error)?;
+    let reference_template =
+        manifest["tables"]["reference_rows"]["reference_market_direction"].clone();
+    let mut eligibility = manifest["tables"]["eligibility_mapping"].clone();
     let columns = &stream["timestamp_semantics"];
     let bar = &stream["bar_spec"];
     manifest["execution_stream"] = json!({
@@ -166,7 +198,12 @@ pub(in crate::desktop_runner) fn plan(submission: &Submission, request: &Value) 
     let calendar_file = format!("session_windows_{}.parquet", calendar.to_ascii_lowercase());
     let mut table = manifest["tables"]["session_windows"]["XNYS"].clone();
     let session_table = if authority.is_null() && !local {
-        let (evidence, batch) = static_authority(requirements, session, &table["ordered_fields"])?;
+        let (evidence, batch) = static_authority(
+            requirements,
+            session,
+            &table["ordered_fields"],
+            super::binance_perpetual(request),
+        )?;
         authority = evidence;
         manifest["calendars"][calendar]["rules_version"] = authority["rules_version"].clone();
         manifest["calendars"][calendar]["logical_rows_hash"] =
@@ -194,6 +231,45 @@ pub(in crate::desktop_runner) fn plan(submission: &Submission, request: &Value) 
             calendar_table:[{"kind":"file_chunk","unit_id":calendar_file,"ordinal":1,"logical_rows_hash":zero}]
         }
     });
+    if super::binance_perpetual(request) {
+        let settings = &options["provider_options"];
+        manifest["execution_stream"]["market_type"] = settings["market_type"].clone();
+        manifest["execution_stream"]["archived_contract_spec_sha256"] =
+            settings["archived_contract_spec_sha256"].clone();
+    }
+    if let Some(feature) = binance_benchmark(request) {
+        let id = feature["feature_id"]
+            .as_str()
+            .ok_or("Missing benchmark feature identity")?;
+        let mut identity = feature.clone();
+        identity["availability"]
+            .as_object_mut()
+            .unwrap()
+            .remove("display_value");
+        let availability = &identity["availability"];
+        let availability_model = ["model", "lag", "identity_component"]
+            .map(|key| availability[key].as_str().unwrap())
+            .join(":");
+        manifest["reference_streams"] = json!([{
+            "feature_id":id,"feature_identity":identity,"source":{"kind":"provider_bars","provider_id":"binance","symbol":feature["source"]["symbol"]},
+            "connector_id":connector,"availability_identity":availability,"calendar_id":calendar,"timezone":session["timezone"],
+            "bar_spec":feature["bar_spec"],"event_time_field":"event_timestamp","available_time_field":"available_timestamp",
+            "source_row_id_field":"source_row_id","table":id,"session_window_table":calendar
+        }]);
+        let table_id = format!("reference_rows.{id}");
+        let mut table = reference_template;
+        table["table_id"] = json!(table_id);
+        table["path"] = json!(format!("reference_rows_{id}.parquet"));
+        table["row_count"] = json!(0);
+        eligibility["path"] = json!("eligibility_mapping.parquet");
+        eligibility["row_count"] = json!(0);
+        manifest["tables"]["reference_rows"][id] = table;
+        manifest["tables"]["eligibility_mapping"] = eligibility;
+        manifest["lineage"]["references"][id] = json!({"source_hash":zero,"connector_id":connector,"availability_model":availability_model});
+        manifest["lineage"]["source_units"][&table_id] =
+            json!([{"kind":"source_page","unit_id":table_id,"ordinal":1,"logical_rows_hash":zero}]);
+        manifest["lineage"]["source_units"]["eligibility_mapping"] = json!([{"kind":"derived_table","unit_id":"cross_market_session_eligibility.v1","ordinal":1,"logical_rows_hash":zero}]);
+    }
     Ok(Plan {
         payload: json!({
             "schema_version":"desktop_market_data_ingress.v1","run_id":submission.run_id,"module":"autorunner",
@@ -208,6 +284,7 @@ fn static_authority(
     requirements: &Value,
     session: &Value,
     fields: &Value,
+    perpetual: bool,
 ) -> Result<(Value, RecordBatch), String> {
     let error = super::publication::error;
     let id =
@@ -265,14 +342,21 @@ fn static_authority(
             )),
             Arc::new(timestamps(false)?),
             Arc::new(timestamps(true)?),
-            Arc::new(StringArray::from(vec!["regular"; windows.len()])),
+            Arc::new(StringArray::from(vec![
+                if perpetual {
+                    "24x7"
+                } else {
+                    "regular"
+                };
+                windows.len()
+            ])),
         ],
     )
     .map_err(super::publication::error)?;
     let fields = serde_json::from_value(fields.clone()).map_err(super::publication::error)?;
     let hash = crate::market_data_logical_hash::logical_record_batch_hash(&batch, fields)?;
     Ok((
-        json!({"calendar_id":metadata.calendar_id,"rules_version":metadata.source_rules_version,
+        json!({"calendar_id":metadata.calendar_id,"rules_version":if perpetual { "runtime-v1" } else { &metadata.source_rules_version },
         "logical_rows_hash":hash}),
         batch,
     ))
@@ -320,11 +404,18 @@ fn network_source(
         .as_str()
         .ok_or("Missing provider")?;
     let settings = &requirements["provider_config"]["provider_options"];
+    let market = settings["market_type"].as_str().unwrap_or("spot");
+    let perpetual = provider == "binance" && market == "usdt_perpetual";
     if settings.as_object().is_some_and(|settings| {
-        settings
-            .iter()
-            .any(|(key, value)| provider != "binance" || key != "market_type" || value != "spot")
-    }) || !stream["source"]["market_type"].is_null() && stream["source"]["market_type"] != "spot"
+        settings.iter().any(|(key, value)| {
+            provider != "binance"
+                || match key.as_str() {
+                    "market_type" => value != "spot" && !perpetual,
+                    "account_inputs" | "archived_contract_spec_sha256" => !perpetual,
+                    _ => true,
+                }
+        })
+    }) || !stream["source"]["market_type"].is_null() && stream["source"]["market_type"] != market
     {
         return Err("Network options require unsupported provider evidence".into());
     }
@@ -365,6 +456,15 @@ fn network_source(
         "cancellation":{"token_id":submission.run_id,"checkpoint":"between_batches"}});
     if provider == "binance" {
         request["interval"] = json!(format!("{step}{suffix}"));
+        if perpetual {
+            let config: crate::perpetual_account_data::AccountInputConfig =
+                serde_json::from_value(settings["account_inputs"].clone())
+                    .map_err(super::publication::error)?;
+            config.interval_ms()?;
+            request["account_inputs"] = settings["account_inputs"].clone();
+            request["archived_contract_spec_sha256"] =
+                settings["archived_contract_spec_sha256"].clone();
+        }
     } else {
         request["granularity_seconds"] =
             json!(step.checked_mul(seconds).ok_or("Bar step overflow")?);

@@ -256,7 +256,13 @@ pub struct BinanceReqwestTransport {
     market: BinanceMarket,
     perpetual_symbols: Option<std::collections::BTreeSet<String>>,
     spot_reference: bool,
+    test_origin: Option<reqwest::Url>,
     archive: archive::Archive,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BINANCE_TEST_ORIGIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 impl BinanceReqwestTransport {
@@ -288,7 +294,29 @@ impl BinanceReqwestTransport {
     }
 
     pub fn for_market(market: BinanceMarket) -> Result<Self, BinanceHttpError> {
-        let client = reqwest::blocking::Client::builder()
+        let test_origin = std::env::var("LO2CIN4BT_BINANCE_BASE_URL").ok();
+        #[cfg(test)]
+        let test_origin = BINANCE_TEST_ORIGIN.with(|value| value.borrow().clone()).or(test_origin);
+        Self::with_origin(market, test_origin.as_deref())
+    }
+
+    fn with_origin(market: BinanceMarket, test_origin: Option<&str>) -> Result<Self, BinanceHttpError> {
+        let test_origin = test_origin.map(|value| {
+            let url = reqwest::Url::parse(value).map_err(|error| BinanceHttpError::Network(error.to_string()))?;
+            let loopback = url.host_str().and_then(|host| host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok()).is_some_and(|ip| ip.is_loopback());
+            if url.scheme() != "http" || !loopback || url.port().is_none_or(|port| matches!(port, 2424 | 2425))
+                || url.path() != "/" || !url.username().is_empty() || url.password().is_some()
+                || url.query().is_some() || url.fragment().is_some()
+            {
+                return Err(BinanceHttpError::Network("Binance test origin must be an HTTP loopback address with an explicit test port".into()));
+            }
+            Ok(url)
+        }).transpose()?;
+        let mut builder = reqwest::blocking::Client::builder();
+        if test_origin.is_some() {
+            builder = builder.no_proxy().redirect(reqwest::redirect::Policy::none());
+        }
+        let client = builder
             // Bound each provider page independently.  The outer CLI deadline
             // covers the whole historical request; this prevents one stalled
             // HTTP connection from consuming that entire budget.
@@ -296,7 +324,11 @@ impl BinanceReqwestTransport {
             .timeout(StdDuration::from_secs(60))
             .build()
             .map_err(|error| BinanceHttpError::Network(error.to_string()))?;
-        Ok(Self { client, market, perpetual_symbols: None, spot_reference: false, archive: archive::Archive::default() })
+        let mut archive = archive::Archive::default();
+        if let Some(origin) = &test_origin {
+            archive.origin = Some(origin.join("data/futures/um").expect("static archive path").to_string());
+        }
+        Ok(Self { client, market, perpetual_symbols: None, spot_reference: false, test_origin, archive })
     }
 
     pub(crate) fn use_public_spot_reference_endpoint(&mut self) {
@@ -346,13 +378,14 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
                 start_ms, end_ms - 1, MAX_KLINES_PER_REQUEST).map_err(BinanceHttpError::Network)?;
             return Ok(BinanceHttpResponse { status: 200, body: rows.to_string(), retry_after_seconds: None });
         }
-        let response = self
-            .client
-            .get(if self.spot_reference {
-                "https://data-api.binance.vision/api/v3/klines"
+        let endpoint = if let Some(origin) = &self.test_origin {
+            origin.join("api/v3/klines").expect("static klines path").to_string()
+        } else if self.spot_reference {
+                "https://data-api.binance.vision/api/v3/klines".to_owned()
             } else {
-                self.market.kline_endpoint()
-            })
+                self.market.kline_endpoint().to_owned()
+            };
+        let response = self.client.get(endpoint)
             .query(&[
                 ("symbol", symbol.to_string()),
                 ("interval", interval.to_string()),
@@ -393,10 +426,11 @@ impl BinanceKlineTransport for BinanceReqwestTransport {
                 let client = self.client.clone();
                 let market = self.market;
                 let spot_reference = self.spot_reference;
+                let test_origin = self.test_origin.clone();
                 let symbol = symbol.to_string();
                 let interval = interval.to_string();
                 std::thread::spawn(move || {
-                    let mut transport = BinanceReqwestTransport { client, market, perpetual_symbols: None, spot_reference,
+                    let mut transport = BinanceReqwestTransport { client, market, perpetual_symbols: None, spot_reference, test_origin,
                         archive: archive::Archive::default() };
                     fetch_page_with_retry(&mut transport, &symbol, &window, &interval, max_attempts)
                 })

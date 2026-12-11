@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, RecordBatch, StringArray};
+use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter;
 use serde_json::{json, Map, Value};
@@ -40,6 +40,12 @@ pub(super) fn write(
     let mut roles = Vec::new();
     let mut paths = Vec::new();
     let mut counts = Vec::new();
+    let mut kinds = Vec::new();
+    let mut available = Vec::new();
+    let mut summary_hashes = Vec::new();
+    let mut request_hashes = Vec::new();
+    let mut source_hashes = Vec::new();
+    let mut execution_specs = Vec::new();
     let mut detail_tables = Map::new();
     let mut detail_indices = Map::new();
     let mut used_indices = std::collections::BTreeSet::new();
@@ -54,6 +60,24 @@ pub(super) fn write(
             return Err("Engine locator has duplicate candidate identity".into());
         }
         let mut refs = Map::new();
+        if row["result_materialization"] == "summary_only" {
+            if !row["tables"].as_object().is_some_and(Map::is_empty)
+                || row["detail_available"] != false
+            {
+                return Err("Invalid Summary locator".into());
+            }
+            ids.push(id);
+            indices.push(index);
+            roles.push("verified_summary");
+            paths.push(display(Path::new(string(&row["summary_path"])?)));
+            counts.push(1);
+            kinds.push("verified_summary");
+            available.push(false);
+            summary_hashes.push(Some(string(&row["summary_sha256"])?));
+            request_hashes.push(Some(string(&row["request_hash"])?));
+            source_hashes.push(Some(string(&row["source_content_hash"])?));
+            execution_specs.push(Some(row["execution_spec"].to_string()));
+        }
         for (role, selected) in row["tables"]
             .as_object()
             .ok_or("Missing candidate table map")?
@@ -76,6 +100,12 @@ pub(super) fn write(
             roles.push(role.as_str());
             paths.push(path);
             counts.push(count);
+            kinds.push("table");
+            available.push(true);
+            summary_hashes.push(None);
+            request_hashes.push(None);
+            source_hashes.push(None);
+            execution_specs.push(None);
         }
         detail_tables.insert(id.into(), json!(refs));
     }
@@ -89,6 +119,12 @@ pub(super) fn write(
         Field::new("table_name", DataType::Utf8, false),
         Field::new("path", DataType::Utf8, false),
         Field::new("row_count", DataType::Int64, false),
+        Field::new("record_kind", DataType::Utf8, false),
+        Field::new("detail_available", DataType::Boolean, false),
+        Field::new("summary_sha256", DataType::Utf8, true),
+        Field::new("request_hash", DataType::Utf8, true),
+        Field::new("source_content_hash", DataType::Utf8, true),
+        Field::new("execution_spec_json", DataType::Utf8, true),
     ]));
     let batch = RecordBatch::try_new(
         schema.clone(),
@@ -101,6 +137,12 @@ pub(super) fn write(
             Arc::new(StringArray::from(roles)),
             Arc::new(StringArray::from(paths)),
             Arc::new(Int64Array::from(counts)),
+            Arc::new(StringArray::from(kinds)),
+            Arc::new(BooleanArray::from(available)),
+            Arc::new(StringArray::from(summary_hashes)),
+            Arc::new(StringArray::from(request_hashes)),
+            Arc::new(StringArray::from(source_hashes)),
+            Arc::new(StringArray::from(execution_specs)),
         ],
     )
     .map_err(error)?;
@@ -124,7 +166,6 @@ pub(super) fn write(
         "storage_run_id":run,"candidate_count":candidates,"index_schema":"candidate_detail_index.v1",
         "index_path":display(&index),"index_content_hash":record["content_hash"],
         "hash_algorithm":"sha256","reader":"shared_backtest_detail_reader.v1"});
-    std::fs::remove_file(path).map_err(error)?;
     Ok(DetailIndex {
         metadata,
         record,

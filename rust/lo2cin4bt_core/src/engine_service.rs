@@ -119,6 +119,7 @@ pub enum EngineOperation {
     DesktopSelectedReplay,
     DesktopMarketDataIngress,
     DesktopBacktestExecute,
+    DesktopPerpetualReport,
     DesktopWfaExecute,
     ParquetMarketDataIngress,
     PythonConnectorIngress,
@@ -1655,6 +1656,9 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::DesktopBacktestExecute => {
             crate::desktop_runner::backtest::run(payload, canceled, progress)
+        }
+        EngineOperation::DesktopPerpetualReport => {
+            crate::desktop_runner::perpetual_reports::run(payload, canceled)
         }
         EngineOperation::DesktopWfaExecute => crate::desktop_runner::wfa::run(payload, canceled, progress),
         EngineOperation::ParquetMarketDataIngress => {

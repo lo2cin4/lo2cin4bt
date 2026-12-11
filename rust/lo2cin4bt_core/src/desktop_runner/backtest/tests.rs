@@ -2,6 +2,282 @@ use super::*;
 
 const PERPETUAL: &str =
     include_str!("../../../../../tests/fixtures/perpetual/strategy-run-config-binding.json");
+const DROP_HOLD: &str = include_str!("../../../../../backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json");
+const SMA_WIDE: &str = include_str!("../../../../../backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json");
+const MONTHLY: &str = include_str!("../../../../../backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json");
+
+fn candidate_ids(content: &str) -> Vec<String> {
+    let compiled = admit_strategy(serde_json::from_str(content).unwrap()).unwrap();
+    candidate_parameters(&compiled, content.as_bytes())
+        .unwrap()
+        .iter()
+        .map(|params| {
+            let candidate = resolve_candidate(&compiled["engine_request"], params).unwrap();
+            let plan = prepared_plan(&candidate).unwrap();
+            assert!(sidecar_boundary(&plan, &candidate).is_none());
+            candidate["request_id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn bundled_configs_keep_their_declared_accounts_and_candidate_order() {
+    assert_eq!(
+        candidate_ids(DROP_HOLD),
+        [
+            "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_1p0_hold_bars_1",
+            "btcusdt_binance_1m_drop_hold:parameter_matrix:entry_drop_pct_1p0_hold_bars_20",
+        ]
+    );
+    let prefix = "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:";
+    assert_eq!(
+        candidate_ids(SMA_WIDE),
+        [format!("{prefix}long_ma_200_short_ma_10")]
+    );
+    let edited = SMA_WIDE.replace("\r\n", "\n").replace(",\n    \"execution_selection\": [\n      {\n        \"short_ma\": 10,\n        \"long_ma\": 200\n      }\n    ]", "");
+    let expected: Vec<_> = (10..=100)
+        .step_by(10)
+        .flat_map(|short| {
+            (200..=300)
+                .step_by(10)
+                .map(move |long| format!("{prefix}long_ma_{long}_short_ma_{short}"))
+        })
+        .collect();
+    assert_eq!(candidate_ids(&edited), expected);
+    let monthly: Value = serde_json::from_str(MONTHLY).unwrap();
+    assert_eq!(monthly["data"]["provider"], "coinbase");
+    assert_eq!(monthly["simulation"]["account"]["account_type"], "cash");
+    assert_eq!(
+        admit_strategy(monthly).unwrap_err()["status"],
+        "fallback_required"
+    );
+}
+
+#[test]
+fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation() {
+    use std::io::{BufRead, BufReader, Cursor, Write};
+    use std::net::TcpListener;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let start = 1_735_689_600_000i64;
+    let minute = 60_000;
+    let hour = 60 * minute;
+    let kline = |time: i64, step: i64, close: i64| {
+        format!(
+            "{time},50000,51000,48000,{close},10000,{},0,1,0,0,0\n",
+            time + step - 1
+        )
+    };
+    let mut archives = BTreeMap::new();
+    let mut archive = |kind: &str, name: &str, csv: String| {
+        use sha2::{Digest, Sha256};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            format!("{name}.csv"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(csv.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let key = format!("/data/futures/um/{kind}/{name}.zip");
+        archives.insert(
+            format!("{key}.CHECKSUM"),
+            format!("{:x}  {name}.zip\n", Sha256::digest(&bytes)).into_bytes(),
+        );
+        archives.insert(key, bytes);
+    };
+    archive(
+        "daily/klines/BTCUSDT/1m",
+        "BTCUSDT-1m-2025-01-01",
+        (0..1440)
+            .map(|i| {
+                kline(
+                    start + i * minute,
+                    minute,
+                    if i == 10 { 49000 } else { 50000 },
+                )
+            })
+            .collect(),
+    );
+    archive(
+        "daily/markPriceKlines/BTCUSDT/1h",
+        "BTCUSDT-1h-2024-12-31",
+        kline(start - hour, hour, 50000),
+    );
+    archive(
+        "daily/markPriceKlines/BTCUSDT/1h",
+        "BTCUSDT-1h-2025-01-01",
+        (0..24)
+            .map(|i| kline(start + i * hour, hour, 50000))
+            .collect(),
+    );
+    archive(
+        "monthly/fundingRate/BTCUSDT",
+        "BTCUSDT-fundingRate-2025-01",
+        format!("{},8,0.0001\n", start + hour),
+    );
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    assert!(![2424, 2425].contains(&address.port()));
+    listener.set_nonblocking(true).unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let key = line.split_whitespace().nth(1).unwrap().to_owned();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let (status, body) = archives
+                    .get(&key)
+                    .map_or(("404 Not Found", &[][..]), |body| {
+                        ("200 OK", body.as_slice())
+                    });
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        let outcome = std::panic::catch_unwind(|| {
+            crate::binance_market_data_ingress::BINANCE_TEST_ORIGIN
+                .with(|origin| *origin.borrow_mut() = Some(format!("http://{address}")));
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("test.json");
+            let app = root.path().join("outputs/app");
+            for (run_id, single, cancel) in [
+                ("perp-single", true, false),
+                ("perp-matrix", false, false),
+                ("perp-cancel", false, true),
+            ] {
+                let mut config: Value = serde_json::from_str(DROP_HOLD).unwrap();
+                config["data"]["start_date"] = json!("2025-01-01T00:00:00Z");
+                config["data"]["end_date"] = json!("2025-01-02T00:00:00Z");
+                config["data"].as_object_mut().unwrap().remove("benchmark");
+                if single {
+                    config["platform"]["workflow_id"] = json!("single_backtest");
+                    config["parameter_domains"] = json!({});
+                    fn replace_refs(value: &mut Value) {
+                        if let Some(name) = value["param_ref"].as_str() {
+                            *value = if name == "hold_bars" {
+                                json!(1)
+                            } else {
+                                json!(1.0)
+                            };
+                        } else if let Some(fields) = value.as_object_mut() {
+                            fields.values_mut().for_each(replace_refs);
+                        } else if let Some(items) = value.as_array_mut() {
+                            items.iter_mut().for_each(replace_refs);
+                        }
+                    }
+                    replace_refs(&mut config);
+                }
+                std::fs::write(&path, config.to_string()).unwrap();
+                let canceled = AtomicBool::new(false);
+                let outcome = run(
+                    json!({"content":config.to_string(),"repo_root":root.path(),"run_id":run_id,
+                    "config_path":path,"config_filename":"test.json","server_session_id":"test","owner_pid":std::process::id(),"owner_process_started_at":null}),
+                    &|| canceled.load(Ordering::Relaxed),
+                    &|event| {
+                        if cancel
+                            && event["rows_processed"].is_number()
+                            && event["stage"] == "backtester"
+                        {
+                            canceled.store(true, Ordering::Relaxed);
+                        }
+                    },
+                );
+                if cancel {
+                    assert!(canceled.load(Ordering::Relaxed), "{outcome:?}");
+                    assert!(outcome.is_err(), "{outcome:?}");
+                    for dir in [
+                        "run_snapshots",
+                        "chart_payloads",
+                        "run_registry",
+                        "result_packages",
+                        "ai_review",
+                    ] {
+                        assert!(!app.join(dir).join(run_id).exists());
+                        assert!(!app.join(dir).join(format!("{run_id}.json")).exists());
+                    }
+                    continue;
+                }
+                assert_eq!(
+                    outcome.as_ref().unwrap()["status"],
+                    "completed",
+                    "{outcome:?}"
+                );
+                let read = super::super::selected_replay::read_json;
+                let registry = read(&app.join(format!("run_registry/{run_id}.json"))).unwrap();
+                let package = read(&app.join(format!("result_packages/{run_id}.json"))).unwrap();
+                let manifest = read(Path::new(
+                    registry["market_data_bundle_manifest"].as_str().unwrap(),
+                ))
+                .unwrap();
+                assert_eq!(
+                    manifest["execution_stream"]["account_inputs"]["mark_interval"],
+                    "1h"
+                );
+                assert_eq!(manifest["tables"]["execution_rows"]["row_count"], 1440);
+                assert_eq!(package["status"], "committed");
+                for kind in [
+                    "perpetual_account_journal.v1",
+                    "perpetual_fills.v1",
+                    "metricstracker_parquet",
+                    "canonical_result_bundle_json",
+                    "candidate_detail_index_parquet",
+                    "dataloader_health_json",
+                    "data_lineage_manifest_json",
+                ] {
+                    assert!(
+                        package["artifacts"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|record| record["artifact_type"] == kind),
+                        "{kind}"
+                    );
+                }
+                for owner in package["candidates"].as_array().unwrap() {
+                    let report = super::super::perpetual_reports::run(
+                        json!({"app_root":app,"run_id":run_id,"candidate_id":owner["candidate_id"],
+                            "view":"perpetual-benchmark-report"}),
+                        &|| false,
+                    )
+                    .unwrap();
+                    assert_eq!(report["available"], true);
+                    assert_eq!(
+                        report["pair_contract"]["execution_policy"],
+                        "first_eligible_open.v1"
+                    );
+                }
+            }
+        });
+        stop.store(true, Ordering::Relaxed);
+        if let Err(error) = outcome {
+            std::panic::resume_unwind(error);
+        }
+    });
+}
 
 fn submit(config: &Value) -> Value {
     run(json!({"content":config.to_string()}), &|| false, &|_| {}).unwrap()
@@ -30,7 +306,7 @@ fn sidecar_admission_checks_compiler_evidence_roles() {
         "execution_stream.account_inputs",
     ] {
         assert_eq!(
-            sidecar_boundary(&plan(role)).unwrap()["code"],
+            sidecar_boundary(&plan(role), &Value::Null).unwrap()["code"],
             "unsupported_sidecar"
         );
     }

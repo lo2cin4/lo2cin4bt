@@ -5,8 +5,6 @@ use std::path::Path;
 use arrow_array::StringArray;
 use chrono::{Months, NaiveDate, TimeDelta};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use super::{checkpoint, mode};
@@ -26,32 +24,6 @@ pub(super) struct Options {
     fixed: bool,
     constraints: Value,
     acceptance: Value,
-}
-
-#[derive(Deserialize)]
-struct DomainOrder {
-    #[serde(default, deserialize_with = "domain_names")]
-    parameter_domains: Vec<String>,
-}
-
-fn domain_names<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
-    struct Names;
-    impl<'de> Visitor<'de> for Names {
-        type Value = Vec<String>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("ordered parameter domains")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(self, mut entries: M) -> Result<Self::Value, M::Error> {
-            let mut keys = Vec::new();
-            while let Some((key, _)) = entries.next_entry::<String, IgnoredAny>()? {
-                keys.push(key);
-            }
-            Ok(keys)
-        }
-    }
-    de.deserialize_map(Names)
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -114,34 +86,10 @@ impl Options {
         if !strategy["data"]["evaluation_policy"].is_null() {
             return Err("Explicit WFA scoring policy requires the worker".into());
         }
-        let ordered: DomainOrder =
-            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-                .map_err(|error| error.to_string())?;
         let domains = strategy["parameter_domains"]
             .as_object()
             .ok_or("Missing parameter domains")?;
-        if ordered.parameter_domains.len() != domains.len() {
-            return Err("Missing declared parameter domain order".into());
-        }
-        let mut parameters = vec![BTreeMap::new()];
-        for name in ordered.parameter_domains {
-            let (_, values) = crate::strategy_compiler::axis(&domains[&name])
-                .map_err(|error| error.to_string())?;
-            if values.is_empty() || parameters.len().saturating_mul(values.len()) > 100_000 {
-                return Err("WFA grid is empty or exceeds the native candidate limit".into());
-            }
-            parameters = parameters
-                .into_iter()
-                .flat_map(|params| {
-                    let name = &name;
-                    values.iter().map(move |value| {
-                        let mut row = params.clone();
-                        row.insert(name.clone(), value.clone());
-                        row
-                    })
-                })
-                .collect();
-        }
+        let parameters = crate::desktop_runner::backtest::parameter_grid(domains, bytes, 100_000)?;
         let fixed = strategy["platform"]["workflow_id"] == "rolling_validation";
         if fixed && parameters.len() != 1 {
             return Err("Rolling validation requires exactly one configured policy".into());

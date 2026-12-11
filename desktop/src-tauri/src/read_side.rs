@@ -66,6 +66,9 @@ impl ReadSide {
         if let Some(reply) = self.projected_response(method, uri, headers, root, Bytes::new()).await {
             return Some(reply);
         }
+        if let Some(reply) = screenshot_capture::native_perpetual_read(uri, root).await {
+            return Some(reply);
+        }
         let route = Route::parse(uri)?;
         if matches!(route, Route::Download(..)) && headers.contains_key(hyper::header::RANGE) {
             return None;

@@ -13,6 +13,7 @@ const KLINE_HEADER: &str = "open_time,open,high,low,close,volume,close_time,quot
 
 #[derive(Default)]
 pub(super) struct Archive {
+    pub(super) origin: Option<String>,
     cached: Option<(String, Vec<(i64, Value)>)>,
 }
 
@@ -159,7 +160,8 @@ impl Archive {
                 (format!("{symbol}-fundingRate-{}.zip", first.format("%Y-%m")), format!("monthly/{kind}/{symbol}"),
                  midnight(first), midnight(next))
             };
-            let url = format!("{ORIGIN}/{directory}/{name}");
+            let origin = self.origin.as_deref().unwrap_or(ORIGIN);
+            let url = format!("{origin}/{directory}/{name}");
             if self.cached.as_ref().is_none_or(|(old, _)| *old != url) {
                 let zip = fetch(client, &url, MAX_ZIP)?;
                 let checksum = String::from_utf8(fetch(client, &format!("{url}.CHECKSUM"), 8192)?).map_err(|err| err.to_string())?;

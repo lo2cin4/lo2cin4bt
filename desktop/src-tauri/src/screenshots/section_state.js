@@ -42,6 +42,7 @@ async ({url, run, candidate, id, perpetual, mode}) => {
   section.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'})
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   const box = section.getBoundingClientRect()
+  if (!section.isConnected || !section.checkVisibility() || box.width <= 0 || box.height <= 0) return null
   const x = Math.floor(box.left + window.scrollX)
   const y = Math.floor(box.top + window.scrollY)
   return {state: 'ready', clip: {

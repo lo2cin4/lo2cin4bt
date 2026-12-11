@@ -9,13 +9,17 @@ use tempfile::NamedTempFile;
 use super::super::selected_replay;
 use super::{IngressRunner, Submission};
 use crate::engine_runtime::{
-    execute_engine_request_batch_v3_with_callbacks, EngineRequestBatchExecutionV3Input,
+    execute_engine_request_batch_v3_with_callbacks, execute_engine_request_v3_with_callbacks,
+    EngineRequestBatchExecutionV3Input, EngineRequestExecutionV3Input,
 };
 use selected_replay::{display, read_json, write_json};
 
 mod charts;
 mod detail_index;
 mod matrix;
+mod benchmark;
+mod perpetual;
+pub(in crate::desktop_runner) use benchmark::{comparison_terms, ACCOUNT_FILE};
 
 pub(super) fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
@@ -136,7 +140,7 @@ fn checkpoint(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 pub(super) fn execute(
     submission: &Submission,
     config: &Value,
-    candidates: Vec<Value>,
+    mut candidates: Vec<Value>,
     ingress: super::ingress::Plan,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -182,9 +186,18 @@ pub(super) fn execute(
     );
     let manifest_path = bundle.join("manifest.json");
     let manifest = selected_replay::read_json(&manifest_path)?;
-    let managed = snapshot.join("managed_artifacts/portfolio");
-    fs::create_dir_all(&managed).map_err(error)?;
+    let native_perpetual = super::binance_perpetual(&candidates[0]);
+    if native_perpetual {
+        perpetual::bind_scoring_window(&bundle, &manifest, &mut candidates, canceled)?;
+    }
     let candidate = &candidates[0];
+    let matrix = candidate["workflow"]["workflow_id"] == "parameter_matrix";
+    let managed = snapshot.join(if native_perpetual {
+        "managed_artifacts"
+    } else {
+        "managed_artifacts/portfolio"
+    });
+    fs::create_dir_all(&managed).map_err(error)?;
     let dataloader = json!({"source":"multi_asset","start_date":candidate["data_requirements"]["start_date"],
         "asset_symbols":candidate["data_requirements"]["symbols"],"bar_time":candidate["data_requirements"]["bar_time"],
         "stream_binding":candidate["strategy"]["stream_binding"],"__config_file_path":display(&config_path)});
@@ -209,9 +222,22 @@ pub(super) fn execute(
     )?;
     let prepare = super::prepared_plan(candidate).map_err(|diagnostic| diagnostic.message)?;
     let materialization = charts::string(&prepare["capability_summary"]["result_materialization"])?;
-    let input: EngineRequestBatchExecutionV3Input = serde_json::from_value(json!({
+    let storage_id = if native_perpetual {
+        let id = if matrix {
+            format!(
+                "{}:parameter_matrix:fixed",
+                charts::string(&candidate["strategy"]["base_strategy_id"])?
+            )
+        } else {
+            charts::string(&candidate["strategy"]["strategy_id"])?.to_owned()
+        };
+        perpetual::storage_id(&id)
+    } else {
+        run.clone()
+    };
+    let mut input: EngineRequestBatchExecutionV3Input = serde_json::from_value(json!({
         "engine_requests":candidates,"market_data_bundle":manifest,"market_data_bundle_root":bundle,
-        "artifact_output_dir":managed,"artifact_run_id":run,"result_materialization":materialization,
+        "artifact_output_dir":managed,"artifact_run_id":storage_id,"result_materialization":materialization,
         "workload_plan":{"recommended_chunk_size":1},
     })).map_err(error)?;
     for request in &input.engine_requests {
@@ -221,8 +247,22 @@ pub(super) fn execute(
     progress(
         json!({"step":"backtester","message":"Running backtest candidates","candidate_total":candidates.len()}),
     );
-    let envelope = execute_engine_request_batch_v3_with_callbacks(input, run, canceled, progress)
-        .map_err(error)?;
+    let envelope = if native_perpetual && !matrix {
+        execute_engine_request_v3_with_callbacks(
+            EngineRequestExecutionV3Input {
+                engine_request: input.engine_requests.remove(0),
+                market_data_bundle: input.market_data_bundle,
+                market_data_bundle_root: input.market_data_bundle_root,
+                artifact_output_dir: input.artifact_output_dir,
+                artifact_run_id: input.artifact_run_id,
+            },
+            canceled,
+            progress,
+        )
+    } else {
+        execute_engine_request_batch_v3_with_callbacks(input, run, canceled, progress)
+    }
+    .map_err(error)?;
     checkpoint(canceled)?;
     progress(json!({"step":"app_export","message":"Publishing the verified result package"}));
     publish(
@@ -243,6 +283,7 @@ pub(super) fn execute(
     )
 }
 
+#[derive(Clone, Copy)]
 struct PublishInput<'a> {
     submission: &'a Submission,
     app: &'a Path,
@@ -256,28 +297,36 @@ struct PublishInput<'a> {
     materialization: &'a str,
 }
 
-fn publish(
-    transaction: &mut Transaction,
-    input: PublishInput<'_>,
+struct PublishedCandidates<'a> {
+    rows: Vec<Value>,
+    canonical_candidates: Vec<Value>,
+    index_rows: Vec<Value>,
+    reports: Vec<&'a Value>,
+    hashes: Vec<&'a str>,
+    paths: Value,
+    artifacts: Vec<String>,
+    metadata: Value,
+    candidate_tables: serde_json::Map<String, Value>,
+}
+
+fn collect_portfolio<'a>(
+    input: &PublishInput<'a>,
+    managed: &Path,
+    records: &mut Vec<Value>,
     canceled: &dyn Fn() -> bool,
-) -> Result<Value, String> {
+) -> Result<PublishedCandidates<'a>, String> {
     let PublishInput {
         submission,
         app,
-        snapshot,
         config,
         requests,
-        sealed,
-        manifest_path,
         envelope,
-        created_at,
         materialization,
-    } = input;
+        ..
+    } = *input;
     let run = &submission.run_id;
-    let now = chrono::Utc::now().to_rfc3339();
-    let request = &requests[0];
-    let workflow = charts::string(&request["workflow"]["workflow_id"])?;
     let count = requests.len();
+    let workflow = charts::string(&requests[0]["workflow"]["workflow_id"])?;
     let result = &envelope["result"];
     let results = result["results"]
         .as_array()
@@ -297,9 +346,7 @@ fn publish(
     let mut hashes = Vec::with_capacity(count);
     let bundle = &result["artifact_bundle"];
     let paths = &bundle["bundle_paths"];
-    let mut records = Vec::new();
     let mut tables = serde_json::Map::new();
-    let managed = snapshot.join("managed_artifacts");
     let mut artifacts = Vec::new();
     for (role, path) in paths
         .as_object()
@@ -310,7 +357,7 @@ fn publish(
         let mut refs = Vec::new();
         for part in parts {
             let path = Path::new(charts::string(part)?);
-            if !path.canonicalize().map_err(error)?.starts_with(&managed) {
+            if !path.canonicalize().map_err(error)?.starts_with(managed) {
                 return Err("Engine artifact escapes the managed run".into());
             }
             let kind = match role.as_str() {
@@ -330,7 +377,7 @@ fn publish(
         tables.insert(role.clone(), json!(refs));
     }
     let locator = Path::new(charts::string(&bundle["locator_path"])?);
-    if !locator.canonicalize().map_err(error)?.starts_with(&managed) {
+    if !locator.canonicalize().map_err(error)?.starts_with(managed) {
         return Err("Engine locator escapes the managed run".into());
     }
     let detail_index::DetailIndex {
@@ -346,6 +393,7 @@ fn publish(
         &tables,
         canceled,
     )?;
+    fs::remove_file(locator).map_err(error)?;
     artifacts.push(display(Path::new(charts::string(&metadata["index_path"])?)));
     records.push(record);
     let mut bundle = bundle.clone();
@@ -431,8 +479,66 @@ fn publish(
             }
         }
     }
+    Ok(PublishedCandidates {
+        rows,
+        canonical_candidates,
+        index_rows,
+        reports,
+        hashes,
+        paths: paths.clone(),
+        artifacts,
+        metadata,
+        candidate_tables,
+    })
+}
+
+fn publish(
+    transaction: &mut Transaction,
+    input: PublishInput<'_>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let PublishInput {
+        submission,
+        app,
+        snapshot,
+        config,
+        requests,
+        sealed,
+        manifest_path,
+        envelope,
+        created_at,
+        ..
+    } = input;
+    let run = &submission.run_id;
+    let now = chrono::Utc::now().to_rfc3339();
+    let request = &requests[0];
+    let workflow = charts::string(&request["workflow"]["workflow_id"])?;
+    let count = requests.len();
+    let native_perpetual = super::binance_perpetual(request);
+    let mut records = Vec::new();
+    let managed = snapshot.join("managed_artifacts");
+    let PublishedCandidates {
+        rows,
+        canonical_candidates,
+        index_rows,
+        reports,
+        hashes,
+        paths,
+        artifacts,
+        metadata,
+        candidate_tables,
+    } = if native_perpetual {
+        perpetual::collect(&input, &managed, &mut records, canceled)?
+    } else {
+        collect_portfolio(&input, &managed, &mut records, canceled)?
+    };
     let hashes = json!(hashes);
-    let mut canonical = json!({"run_id":run,"artifact_type":"multi_asset_portfolio_matrix_bundle",
+    let artifact_type = if native_perpetual {
+        "perpetual_backtest_bundle"
+    } else {
+        "multi_asset_portfolio_matrix_bundle"
+    };
+    let mut canonical = json!({"run_id":run,"artifact_type":artifact_type,
         "candidate_count":count,"result_hashes":hashes,"result_table_kernel":"rust_arrow_parquet_bundle.v1",
         "artifact_paths":artifacts,"bundle_paths":paths,"candidates":canonical_candidates});
     canonical["bundle_hash"] = json!(crate::strategy_compiler::hash(&canonical, false));
@@ -446,6 +552,9 @@ fn publish(
         .ok_or("Sealed bundle has no directory")?;
     let (health_path, lineage_path, lineage) = attach_ingress_evidence(bundle_dir, snapshot)?;
     let manifest = read_json(manifest_path)?;
+    if native_perpetual && input.materialization == "full" {
+        benchmark::publish(&input, &managed, &manifest, &mut records, canceled)?;
+    }
     let market_ref = json!({"schema_version":"market_data_bundle.v3","bundle_id":sealed["bundle_id"],
         "content_hash":sealed["content_hash"],"manifest_path":display(manifest_path)});
     let validation = json!({"schema_version":"result_validation_batch.v1","status":"valid",
@@ -454,7 +563,7 @@ fn publish(
         "run_id":run,"requested_engine_mode":"engine_request.v2","resolved_engine_mode":"unified_vector_hybrid",
         "strategy_mode":config["platform"]["strategy_mode_id"],"execution_plan_path":null,"field_symbol_table":[],
         "backtests":index_rows});
-    let compact = if workflow == "parameter_matrix" {
+    let compact = if native_perpetual || workflow == "parameter_matrix" {
         count
     } else {
         0
@@ -520,6 +629,20 @@ fn publish(
             .ok_or("No sealed sessions")?
             .values(),
     );
+    if native_perpetual {
+        inputs.extend(
+            manifest["tables"]["reference_rows"]
+                .as_object()
+                .ok_or("Invalid reference tables")?
+                .values(),
+        );
+        inputs.extend(
+            manifest["tables"]
+                .get("eligibility_mapping")
+                .filter(|table| table.is_object()),
+        );
+        inputs.push(&manifest["execution_stream"]["account_inputs"]);
+    }
     for table in inputs {
         let path = selected_replay::fenced(bundle_dir, Path::new(charts::string(&table["path"])?))?;
         records.push(selected_replay::artifact(
@@ -530,6 +653,19 @@ fn publish(
             canceled,
         )?);
     }
+    let replay = if native_perpetual {
+        perpetual::replay_evidence(
+            app,
+            snapshot,
+            manifest_path,
+            requests,
+            sealed,
+            &mut records,
+            canceled,
+        )?
+    } else {
+        Value::Null
+    };
     let label = config["platform"]["display_label"]
         .as_str()
         .unwrap_or(&submission.config_filename);
@@ -550,7 +686,7 @@ fn publish(
         "strategy_profile_id":request["strategy"]["strategy_profile_id"],"workflow_id":workflow,
         "workflow_label":if workflow == "parameter_matrix" { "Parameter matrix" } else { "Single backtest" },"parameter_domains":config["parameter_domains"]});
     let chart = transaction.directory(run_path(app, "chart_payloads", run)?)?;
-    charts::Charts {
+    let mut charts = charts::Charts {
         app,
         chart: &chart,
         snapshot,
@@ -558,23 +694,27 @@ fn publish(
         now: &now,
         canceled,
         records: &mut records,
+    };
+    if native_perpetual {
+        charts.publish_perpetual(requests, envelope, &matrix, &summary, &hashes)?;
+    } else {
+        charts.publish(
+            config,
+            requests,
+            &matrix,
+            &summary,
+            &candidate_tables,
+            &paths,
+            &hashes,
+        )?;
     }
-    .publish(
-        config,
-        requests,
-        &matrix,
-        &summary,
-        &candidate_tables,
-        paths,
-        &hashes,
-    )?;
     checkpoint(canceled)?;
     let semantic = format!("backtest_{run}");
     let stage_path = json_path(app, "stage_status", run)?;
     let artifact_path = json_path(app, "artifact_manifests", run)?;
     let registry_path = json_path(app, "run_registry", run)?;
     let stream = &manifest["execution_stream"];
-    let registry = json!({"schema_version":"1.0","contract_id":"lo2cin4bt-app-run-registry-v1",
+    let mut registry = json!({"schema_version":"1.0","contract_id":"lo2cin4bt-app-run-registry-v1",
         "run_id":run,"entrypoint":"app-run-center","owner_type":"app_server","server_session_id":submission.server_session_id,
         "module":"autorunner","status":"completed","created_at":created_at,"completed_at":now,
         "symbol":"X","execution_stream_id":stream["stream_id"],
@@ -590,6 +730,12 @@ fn publish(
         "owner_process_started_at":submission.owner_process_started_at,"market_data_bundle_id":sealed["bundle_id"],
         "market_data_bundle_hash":sealed["content_hash"],"market_data_bundle_manifest":display(manifest_path),
         "artifacts_ready":records.len(),"artifacts_total":records.len()});
+    if let Some(replay) = replay.as_object() {
+        registry.as_object_mut().unwrap().extend(replay.clone());
+        registry["execution_backend"] = json!("rust_perpetual_account");
+        registry["strategy_mode"] = json!("perpetual_account");
+        registry["symbol"] = stream["symbols"][0].clone();
+    }
     let stages: Vec<_> = [
         "config_validation",
         "dataloader",
@@ -604,7 +750,7 @@ fn publish(
         json!({"stage":stage,"status":if stage=="statanalyser" {"skipped"} else {"completed"},
         "optional":stage=="statanalyser","message":match stage {
             "config_validation" => "Config valid",
-            "dataloader" => "Sealed local OHLCV data verified",
+            "dataloader" => "Sealed market data verified",
             "backtester" => "Backtest candidates executed",
             "valid" => "Canonical Rust result verified",
             "metricstracker" => "Metrics written",

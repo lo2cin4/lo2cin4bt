@@ -192,6 +192,8 @@ def _publish(package, run_id, envelope):
         raise ResultPackageError('artifact_hash', str(path))
     package.append_artifacts(run_id=run_id, artifacts=[{'path': str(path), 'artifact_type': ARTIFACT_TYPE,
         'schema_version': SCHEMA, 'row_count': 1}], replace_artifact_types=[ARTIFACT_TYPE])
+    # The first response and verified cache hits must use the same wire key order.
+    return json.loads(payload)['payload']
 
 
 def _verified_existing(service, run_id, identity):
@@ -278,7 +280,7 @@ def default_projection(service, run_id):
                         return winner['payload']
                 envelope = {'schema_version': SCHEMA, 'run_id': run_id, 'identity': identity,
                             'dependencies': deps, 'direct_sources': after, 'payload': payload}
-                _publish(package, run_id, envelope)
+                published = _publish(package, run_id, envelope)
                 if not verify_dependencies(package, deps) or direct_sources(service, run_id) != after:
                     raise ResultPackageError('artifact_changed', 'matrix source changed during publication')
-                return payload
+                return published

@@ -90,7 +90,7 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
     }
 }
 
-fn measure(path: &Path, canceled: &dyn Fn() -> bool) -> Result<(u64, String), String> {
+pub(super) fn measure(path: &Path, canceled: &dyn Fn() -> bool) -> Result<(u64, String), String> {
     let mut file = File::open(path).map_err(err)?;
     let mut hash = Sha256::new();
     let mut size = 0;
@@ -107,7 +107,7 @@ fn measure(path: &Path, canceled: &dyn Fn() -> bool) -> Result<(u64, String), St
     Ok((size, format!("sha256:{:x}", hash.finalize())))
 }
 
-fn one<'a>(values: &'a [Value], matches: impl Fn(&Value) -> bool) -> Result<&'a Value, String> {
+pub(super) fn one<'a>(values: &'a [Value], matches: impl Fn(&Value) -> bool) -> Result<&'a Value, String> {
     let mut found = values.iter().filter(|v| matches(v));
     let first = found.next().ok_or("Required replay evidence is missing")?;
     if found.next().is_some() {
@@ -116,14 +116,14 @@ fn one<'a>(values: &'a [Value], matches: impl Fn(&Value) -> bool) -> Result<&'a 
     Ok(first)
 }
 
-fn rows(value: &Value) -> Result<&[Value], String> {
+pub(super) fn rows(value: &Value) -> Result<&[Value], String> {
     value
         .as_array()
         .map(Vec::as_slice)
         .ok_or_else(|| "Invalid replay evidence list".into())
 }
 
-fn record_path(
+pub(super) fn record_path(
     root: &Path,
     record: &Value,
     canceled: &dyn Fn() -> bool,
@@ -188,7 +188,7 @@ fn relative(root: &Path, path: &Path) -> Result<String, String> {
         .replace('\\', "/"))
 }
 
-fn load_package(path: &Path, run: &str) -> Result<Value, String> {
+pub(super) fn load_package(path: &Path, run: &str) -> Result<Value, String> {
     let package = read_json(path)?;
     if package["schema_version"] != "result_package_manifest.v1"
         || package["contract_id"] != "lo2cin4bt.result_package.v1"

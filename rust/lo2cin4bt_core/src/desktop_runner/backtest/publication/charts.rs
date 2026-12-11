@@ -42,6 +42,167 @@ pub(super) fn string(value: &Value) -> Result<&str, String> {
 }
 
 impl Charts<'_> {
+    pub(super) fn publish_perpetual(
+        &mut self,
+        requests: &[Value],
+        envelope: &Value,
+        matrix: &Value,
+        summary: &Value,
+        hashes: &Value,
+    ) -> Result<(), String> {
+        use super::perpetual::{children, nav};
+        let shared = self.chart.join("shared_series");
+        fs::create_dir(&shared).map_err(error)?;
+        let output = self.snapshot.join("managed_artifacts/metricstracker");
+        fs::create_dir(&output).map_err(error)?;
+        let canonical = display(&self.snapshot.join("canonical_result_bundle.json"));
+        let request = &requests[0];
+        let clock = &request["data_requirements"]["bar_time"];
+        let binding = &request["strategy"]["stream_binding"];
+        let stream = |role: &str| {
+            clock["streams"]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter().find(|row| {
+                        row["stream_id"] == binding[format!("{role}_stream_id")].clone()
+                    })
+                })
+                .ok_or("Missing bound metrics stream")
+        };
+        let execution = stream("execution")?;
+        let decision = stream("decision")?;
+        let time_context = json!({"execution":execution,"decision":decision,"session":clock["session_model"],"timestamp":clock["timestamp_model"]});
+        let mut strategy = summary.clone();
+        strategy["time_context"] = time_context.clone();
+        strategy["strategy_id"] = request["strategy"]["base_strategy_id"].clone();
+        strategy["strategy_mode_id"] = request["strategy"]["strategy_mode_id"].clone();
+        strategy["symbol"] = request["data_requirements"]["symbols"][0].clone();
+        strategy["calendar_id"] = clock["session_model"]["calendar_id"].clone();
+        strategy["timezone"] = clock["session_model"]["timezone"].clone();
+        for (role, source) in [("execution", execution), ("decision", decision)] {
+            strategy[format!("{role}_stream_id")] = source["stream_id"].clone();
+            strategy[format!("{role}_bar_spec")] = source["bar_spec"].clone();
+        }
+        let mut rows = matrix["rows"]
+            .as_array()
+            .ok_or("Missing perpetual matrix rows")?
+            .clone();
+        let mut metadata = Vec::with_capacity(rows.len());
+        let mut series = Vec::with_capacity(rows.len());
+        let mut full_paths = Vec::new();
+        let mut annualization = Value::Null;
+        for (row, child) in rows.iter_mut().zip(children(envelope)) {
+            checkpoint(self.canceled)?;
+            let native = &child["perpetual_backtest_result"];
+            let id = string(&native["candidate_id"])?;
+            let label = row["label"].clone();
+            let performance = &native["summary"]["performance"];
+            let trade = &native["summary"]["trade_summary"];
+            let current = json!({"schema_version":"perpetual_nav_annualization.v1","basis":"shared_account_source_availability",
+                "projection_policy":performance["valuation_projection"],"periods_per_year":performance["periods_per_year"],
+                "risk_free_rate_annual":performance["risk_free_rate_annual"]});
+            if !annualization.is_null() && current != annualization {
+                return Err("Perpetual metrics use inconsistent annualization".into());
+            }
+            annualization = current;
+            let result_path = Path::new(string(&native["locator_path"])?)
+                .with_file_name("perpetual_backtest_result.v1.json");
+            let benchmark = request["data_requirements"]["benchmark"].is_object();
+            let mut item = performance
+                .as_object()
+                .ok_or("Missing perpetual performance")?
+                .clone();
+            item.extend(json!({"Backtest_id":id,"result_type":"usdt_perpetual","Metrics_kernel":"rust_perpetual_nav_performance.v1",
+                "Native_result_hash":child["result_validation"]["result_hash"],"Native_result_path":display(&result_path),
+                "Perpetual_performance":performance,"Trade_count":null,"Benchmark_available":false,
+                "Benchmark_unavailable_reason":if benchmark {"independent_benchmark_projection_not_supported"} else {"not_requested"},
+                "Fill_count":native["summary"]["actual_fills"],"Closed_trade_statistics_available":native["summary"]["closed_trade_statistics_available"],
+                "Result_materialization":row["result_materialization"],"Closed_cycle_count":if trade["available"] == true {trade["completed_count"].clone()} else {Value::Null},
+                "Closed_cycle_win_rate":trade["completed_cycle_win_rate"],"Closed_cycle_win_rate_reason":trade["completed_cycle_win_rate_reason"],
+                "Profit_factor":trade["profit_factor"],"Profit_factor_reason":trade["profit_factor_reason"],
+                "Recovery_factor":performance["Observed_recovery_factor"],"Recovery_factor_reason":performance["Observed_recovery_factor_reason"],
+                "Ranking_scalar_definitions":{"Profit_factor":trade["profit_factor_definition"],"Recovery_factor":performance["Observed_recovery_factor_definition"]}
+            }).as_object().unwrap().clone());
+            row["annualization"] = annualization.clone();
+            row["label_source"] = json!("canonical_matrix_summary");
+            for (target, source) in [
+                ("closed_cycle_count", "Closed_cycle_count"),
+                ("closed_cycle_win_rate", "Closed_cycle_win_rate"),
+                (
+                    "closed_cycle_win_rate_reason",
+                    "Closed_cycle_win_rate_reason",
+                ),
+                ("profit_factor", "Profit_factor"),
+                ("recovery_factor", "Recovery_factor"),
+                ("annualized_std", "Annualized_std"),
+                ("std", "Std"),
+            ] {
+                row[target] = item.get(source).cloned().unwrap_or(Value::Null);
+            }
+            metadata.push(Value::Object(item));
+            let (x, y) = if let Some(path) =
+                native["artifacts"]["execution_equity_curve"]["path"].as_str()
+            {
+                full_paths.push(Path::new(path));
+                nav(Path::new(path), self.canceled)?
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            if !x.is_empty() {
+                row["date_range_start"] = x[0].clone();
+                row["date_range_end"] = x.last().unwrap().clone();
+            }
+            let reference = self.put("chart_xy", json!({"x":x,"y":y}))?;
+            series.push(json!({"backtest_id":id,"label":label,"data_ref":reference}));
+        }
+        let metadata_path = output.join("perpetual_metadata.json");
+        write_json(&metadata_path, &json!(metadata))?;
+        self.records.push(artifact(
+            self.app,
+            &metadata_path,
+            "metricstracker_metadata",
+            None,
+            self.canceled,
+        )?);
+        if !full_paths.is_empty() {
+            let path = output.join("perpetual_metrics.parquet");
+            write_perpetual_metrics(&full_paths, &path, self.canceled)?;
+            self.records.push(artifact(
+                self.app,
+                &path,
+                "metricstracker_parquet",
+                None,
+                self.canceled,
+            )?);
+        }
+        let (available, categories) = categories(&rows);
+        strategy["annualization"] = annualization.clone();
+        let benchmark = request["data_requirements"]["benchmark"].is_object();
+        let path = self.chart.join("metrics_overview_payload.json");
+        write_json(
+            &path,
+            &json!({"schema_version":"metrics_overview_index.v1","contract_id":"lo2cin4bt.metrics_overview_index.v1","run_id":self.run,
+            "payload":{"schema_version":"1.32","contract_id":"lo2cin4bt-app-metrics-overview-payload-v1","projection_source":"validated_json_contracts",
+            "run_id":self.run,"result_type":"usdt_perpetual","artifact_type":"perpetual_backtest_bundle","strategy_summary":strategy,
+            "time_context":time_context,"annualization":annualization,"default_category":"top_3_sharpe","available_categories":available,
+            "categories":categories,"generated_at":self.now,"source_hashes":hashes,"artifact_source_refs":[canonical],"rows":rows,
+            "benchmark_status":if benchmark {json!({"status":"unavailable","reason_code":"benchmark_series_unavailable","message":"Benchmark series unavailable."})}
+                else {json!({"status":"not_configured","reason_code":"benchmark_not_configured","message":"No benchmark is configured."})}},
+            "series":series,"benchmark_series":null}),
+        )?;
+        self.records.push(artifact(
+            self.app,
+            &path,
+            "metrics_overview_payload_json",
+            None,
+            self.canceled,
+        )?);
+        if request["workflow"]["workflow_id"] == "parameter_matrix" {
+            super::matrix::publish(self, matrix, &rows)?;
+        }
+        Ok(())
+    }
+
     fn put(&mut self, kind: &str, data: Value) -> Result<Value, String> {
         let mut content = String::new();
         crate::strategy_compiler::encode(&data, false, &mut content);
@@ -229,41 +390,7 @@ impl Charts<'_> {
         if !curves.is_empty() {
             return Err("Metrics contain unrequested candidates".into());
         }
-        let mut categories = Map::new();
-        let available: Vec<_> = [
-            ("sharpe", "Top 3 Sharpe", "sharpe"),
-            ("return", "Top 3 Return", "total_return"),
-            ("cagr", "Top 3 CAGR", "cagr"),
-            ("calmar", "Top 3 Calmar", "calmar"),
-            ("sortino", "Top 3 Sortino", "sortino"),
-            (
-                "recovery_factor",
-                "Top 3 Recovery Factor",
-                "recovery_factor",
-            ),
-            (
-                "information_ratio",
-                "Top 3 Information Ratio",
-                "information_ratio",
-            ),
-            ("profit_factor", "Top 3 Profit Factor", "profit_factor"),
-            ("lowest_mdd", "Top 3 Lowest MDD", "max_drawdown"),
-            ("excess_return", "Top 3 Excess Return", "excess_return"),
-        ]
-        .into_iter()
-        .map(|(key, label, metric)| {
-            let id = format!("top_3_{key}");
-            categories.insert(
-                id.clone(),
-                json!(ranked(&rows, metric)
-                    .into_iter()
-                    .take(3)
-                    .map(|row| &row["backtest_id"])
-                    .collect::<Vec<_>>()),
-            );
-            json!({"id":id,"label":label})
-        })
-        .collect();
+        let (available, categories) = categories(&rows);
         let index = json!({
             "schema_version":"metrics_overview_index.v1","contract_id":"lo2cin4bt.metrics_overview_index.v1","run_id":self.run,
             "payload":{
@@ -406,4 +533,83 @@ pub(super) fn ranked<'a>(rows: &'a [Value], metric: &str) -> Vec<&'a Value> {
             })
     });
     ranked
+}
+
+fn categories(rows: &[Value]) -> (Vec<Value>, Map<String, Value>) {
+    let mut categories = Map::new();
+    let available: Vec<_> = [
+        ("sharpe", "Top 3 Sharpe", "sharpe"),
+        ("return", "Top 3 Return", "total_return"),
+        ("cagr", "Top 3 CAGR", "cagr"),
+        ("calmar", "Top 3 Calmar", "calmar"),
+        ("sortino", "Top 3 Sortino", "sortino"),
+        (
+            "recovery_factor",
+            "Top 3 Recovery Factor",
+            "recovery_factor",
+        ),
+        (
+            "information_ratio",
+            "Top 3 Information Ratio",
+            "information_ratio",
+        ),
+        ("profit_factor", "Top 3 Profit Factor", "profit_factor"),
+        ("lowest_mdd", "Top 3 Lowest MDD", "max_drawdown"),
+        ("excess_return", "Top 3 Excess Return", "excess_return"),
+    ]
+    .into_iter()
+    .map(|(key, label, metric)| {
+        let id = format!("top_3_{key}");
+        categories.insert(
+            id.clone(),
+            json!(ranked(rows, metric)
+                .into_iter()
+                .take(3)
+                .map(|row| &row["backtest_id"])
+                .collect::<Vec<_>>()),
+        );
+        json!({"id":id,"label":label})
+    })
+    .collect();
+    (available, categories)
+}
+
+fn write_perpetual_metrics(
+    sources: &[&Path],
+    destination: &Path,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
+    use parquet::basic::{Compression, ZstdLevel};
+    use parquet::file::properties::WriterProperties;
+    checkpoint(canceled)?;
+    if let [source] = sources {
+        fs::copy(source, destination).map_err(error)?;
+        return checkpoint(canceled);
+    }
+    let reader = |path: &Path| {
+        ParquetRecordBatchReaderBuilder::try_new(File::open(path).map_err(error)?).map_err(error)
+    };
+    let schema = reader(sources[0])?.schema().clone();
+    let properties = WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .build();
+    let mut writer = ArrowWriter::try_new(
+        File::create_new(destination).map_err(error)?,
+        schema.clone(),
+        Some(properties),
+    )
+    .map_err(error)?;
+    for path in sources {
+        let input = reader(path)?;
+        if input.schema() != &schema {
+            return Err("Perpetual metrics schema differs across candidates".into());
+        }
+        for batch in input.with_batch_size(16_384).build().map_err(error)? {
+            checkpoint(canceled)?;
+            writer.write(&batch.map_err(error)?).map_err(error)?;
+        }
+    }
+    writer.close().map_err(error)?;
+    Ok(())
 }

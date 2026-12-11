@@ -290,13 +290,15 @@ pub(super) fn publish(
         .collect();
     let count = rows.len();
     let keys: BTreeSet<_> = axes.keys().collect();
+    let perpetual = rows.first().is_some_and(|row| row["result_type"] == "usdt_perpetual");
     let path = charts.chart.join("parameter_matrix_payload.json");
     let payload = json!({
         "schema_version":"3.8","contract_id":"lo2cin4bt-app-parameter-heatmap-payload-v2",
         "run_id":charts.run,"availability":if heatmap {"available"} else {"table_only_single_axis"},
         "reason":if heatmap {"Saved candidate metrics projected over observed parameter values."}
             else {"Fewer than two observed parameter axes vary; retained candidates are shown as a table."},
-        "result_type":"portfolio","artifact_type":"multi_asset_portfolio_matrix_bundle",
+        "result_type":if perpetual {"usdt_perpetual"} else {"portfolio"},
+        "artifact_type":if perpetual {"perpetual_backtest_bundle"} else {"multi_asset_portfolio_matrix_bundle"},
         "rows":ranked_rows,"source_row_count":count,"shortlist_rows":ranked_rows[..count.min(20)],
         "cluster_summary":[],"parameter_importance":[],
         "study_summary":{"sampler":"post_run_review","mode":if heatmap {"selected_native_summary"} else {"single_axis_parameter_review"},

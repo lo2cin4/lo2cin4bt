@@ -2447,6 +2447,338 @@ def test_desktop_backtest_returns_explicit_worker_fallback(feature: str, code: s
     assert result["reason"]
 
 
+def test_bundled_binance_candidate_order_matches_python_compiler() -> None:
+    from autorunner.ConfigLoader_autorunner import ConfigLoader
+    from backtester.EngineRequest_backtester import build_engine_request
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+
+    runner = UnifiedBacktestRunnerBacktester()
+    examples = REPO_ROOT / "backtester/contracts/strategy/examples"
+    prefix = "btcusdt_binance_1m_sma_wide_matrix_example:parameter_matrix:"
+    sma = json.loads((examples / "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json").read_bytes())
+    monthly = json.loads((examples / "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json").read_bytes())
+
+    def candidate_ids(config):
+        prepared = ConfigLoader().prepare_native_strategy(config, "bundled-order.json")
+        request = prepared.engine_request
+        variants = runner._portfolio_variants_for_workflow(
+            portfolio_config=runner._portfolio_config_from_normalized(config), raw_config=config,
+        )
+        return [item["strategy"]["strategy_id"] for item in runner._resolved_engine_requests_for_variants(
+            engine_request=request, variants=variants,
+        )]
+
+    assert candidate_ids(sma) == [f"{prefix}long_ma_200_short_ma_10"]
+    del sma["combo_limits"]["execution_selection"]
+    assert candidate_ids(sma) == [f"{prefix}long_ma_{long}_short_ma_{short}"
+                                  for short in range(10, 101, 10) for long in range(200, 301, 10)]
+    request = build_engine_request(monthly)
+    assert request["data_requirements"]["provider"] == "coinbase"
+    assert request["simulation"]["account"]["account_type"] == "cash"
+    assert candidate_ids(monthly) == ["btcusd_monthly_nth_weekday_same_session_coinbase_example:parameter_matrix:month_week_1_weekday_monday"]
+
+
+@contextmanager
+def _mock_binance_perpetual() -> Iterator[str]:
+    from datetime import date, timedelta
+    from io import BytesIO
+    from urllib.parse import parse_qs, urlsplit
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    start = 1_735_689_600_000
+    day, hour, minute = 86_400_000, 3_600_000, 60_000
+    archives: dict[str, bytes] = {}
+
+    def kline(time_ms, step, close):
+        return [time_ms, "50000", "52000", "48000", str(close), "10000", time_ms + step - 1, "0", 1, "0", "0", "0"]
+
+    def archive(directory, name, rows):
+        stream = BytesIO()
+        with ZipFile(stream, "w", ZIP_DEFLATED) as output:
+            output.writestr(f"{name}.csv", "".join(",".join(map(str, row)) + "\n" for row in rows))
+        path = f"/data/futures/um/{directory}/{name}.zip"
+        archives[path] = stream.getvalue()
+        archives[path + ".CHECKSUM"] = f"{hashlib.sha256(archives[path]).hexdigest()}  {name}.zip\n".encode()
+
+    spot = []
+    for offset in range(-1, 8):
+        label = date(2025, 1, 1) + timedelta(days=offset)
+        base = start + offset * day
+        archive("daily/markPriceKlines/BTCUSDT/1h", f"BTCUSDT-1h-{label}",
+                [kline(base + i * hour, hour, 50_000 + 100 * (offset % 5)) for i in range(24)])
+        if offset < 0:
+            continue
+        daily_close = (49_000, 49_400, 51_000, 50_800, 49_300, 49_200, 51_100, 50_600)[offset]
+        archive("daily/klines/BTCUSDT/1d", f"BTCUSDT-1d-{label}", [kline(base, day, daily_close)])
+        bars = [kline(base + i * minute, minute, 49_000 if i % 37 == 10 or i == 478 else 50_000 + offset * 50)
+                for i in range(1440)]
+        archive("daily/klines/BTCUSDT/1m", f"BTCUSDT-1m-{label}", bars)
+        spot.extend(bars)
+    archive("monthly/fundingRate/BTCUSDT", "BTCUSDT-fundingRate-2025-01",
+            [(start + offset * day + 8 * hour, 8, "0.0001") for offset in range(8)])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            target = urlsplit(self.path)
+            body = archives.get(target.path)
+            if target.path == "/api/v3/klines":
+                params = parse_qs(target.query)
+                lower, upper, limit = (int(params[field][0]) for field in ("startTime", "endTime", "limit"))
+                assert params["symbol"] == ["BTCUSDT"] and params["interval"] == ["1m"]
+                body = json.dumps([row for row in spot if lower <= row[0] < upper][:limit]).encode()
+            if body is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with http.server.ThreadingHTTPServer((HOST, 0), Handler) as mock:
+        port = mock.server_address[1]
+        assert port not in {2424, 2425}
+        worker = Thread(target=mock.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://{HOST}:{port}"
+        finally:
+            mock.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize("materialization", ["full", "summary_only"])
+def test_cold_native_binance_perpetual_matches_python_autorunner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, materialization: str,
+) -> None:
+    from contextlib import closing
+    import sqlite3
+
+    import pyarrow.parquet as pq
+    from websockets.sync.client import connect
+
+    from app.api.service import AppAPIService
+    from app.runtime.result_package import ResultPackageStore
+    from app.runtime.runtime import AppRuntimeService
+    from app.runtime.runtime_support import _autorunner_data_loader_cls
+    from backtester.EngineRequest_backtester import build_engine_request
+    from backtester.UnifiedBacktestRunner_backtester import UnifiedBacktestRunnerBacktester
+    from dataloader.market_data_bundle import MarketDataBundleV3
+    from runtime_contracts.windows_path_io import io_path
+    from runtime_transport.rust_core_bridge import _ENGINE_SERVICE_CLIENT
+
+    repo = tmp_path / "native"
+    folder = repo / "workspace/runs"
+    folder.mkdir(parents=True)
+    marker = repo / "python-started"
+    (repo / "main.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8")
+    if materialization == "full":
+        name = "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json"
+        config = json.loads((REPO_ROOT / "backtester/contracts/strategy/examples" / name).read_bytes())
+        config["data"].update(start_date="2025-01-01T00:00:00Z", end_date="2025-01-03T00:00:00Z")
+    else:
+        config = json.loads((REPO_ROOT / "tests/fixtures/perpetual/strategy-run-config-binding.json").read_bytes())
+        config["platform"]["workflow_id"] = "parameter_matrix"
+        config["data"].update(end_date="2025-01-09")
+        config["data"]["evaluation_window"]["score_end"] = "2025-01-08"
+        config["parameter_domains"] = {"period": {"type": "set", "values": [2, 3]}}
+        next(field for field in config["computed_fields"] if field["op"] == "indicator.sma")["period"] = {"param_ref": "period"}
+    path = folder / "binance.json"
+    raw = json.dumps(config).encode()
+    path.write_bytes(raw)
+    app_root = repo / "outputs/app"
+    core_target = REPO_ROOT.parent / ".cache/rust-target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(core_target))
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    ports = _ephemeral_ports()
+    runner = UnifiedBacktestRunnerBacktester()
+    request = build_engine_request(config)
+    variants = runner._portfolio_variants_for_workflow(
+        portfolio_config=runner._portfolio_config_from_normalized(config), raw_config=config,
+    )
+    candidates = [item["strategy"]["strategy_id"] for item in runner._resolved_engine_requests_for_variants(
+        engine_request=request, variants=variants,
+    )]
+    assert len(candidates) == 2
+
+    def finish(gateway, batch_id):
+        stream_url = f"ws://{HOST}:{gateway.port}/api/app/batches/{batch_id}/stream"
+        with connect(stream_url, origin=f"http://{HOST}:{gateway.port}") as stream:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                event = json.loads(stream.recv(timeout=30))
+                if event["type"] in {"job_finished", "job_failed", "job_canceled"}:
+                    assert event["type"] == "job_finished", event
+                    return event["run_id"]
+        raise AssertionError("Native batch did not finish")
+
+    def get(gateway, endpoint):
+        headers: dict[str, str] = {}
+        status, _, response = _request(gateway.port, endpoint, response_headers=headers)
+        assert status == 200 and headers.get(READ_SIDE_HEADER) == "native", (endpoint, headers, response)
+        return json.loads(response)
+
+    def artifact(app, package, kind, candidate=None):
+        row, = [row for row in package["artifacts"] if row["artifact_type"] == kind and row.get("candidate_id") == candidate]
+        return app / row["relative_path"]
+
+    with _mock_binance_perpetual() as url, monkeypatch.context() as provider_env:
+        provider_env.setenv("LO2CIN4BT_BINANCE_BASE_URL", url)
+        with socket.socket() as blocked:
+            blocked.bind((HOST, ports[1]))
+            blocked.listen()
+            with _start_gateway(ports, tmp_path / "cold", worker_blocked=True, repo_root=repo, no_script_runtimes=True) as gateway:
+                assert not (repo / ".venv").exists()
+                assert json.loads(gateway.health_body)["python_worker_ready"] is False
+                status, _, body = _request(gateway.port, "/api/app/batches", method="POST",
+                                           payload={"module": "autorunner", "config_paths": [str(path)]})
+                assert status == 200, body
+                run = finish(gateway, json.loads(body)["batch_id"])
+                assert run in {row["run_id"] for row in get(gateway, "/api/app/command-center")["successful_runs"]}
+                assert next(row for row in get(gateway, "/api/app/metrics/runs") if row["run_id"] == run)["candidate_count"] == len(candidates)
+                overview = get(gateway, f"/api/app/metrics/{run}/overview")
+                assert overview["result_type"] == "usdt_perpetual"
+                assert {row["backtest_id"] for row in overview["rows"]} == set(candidates)
+                series = get(gateway, f"/api/app/metrics/{run}/series?{urlencode({'candidate_ids': ','.join(candidates)})}")
+                assert {row["backtest_id"] for row in series["series"]} == set(candidates)
+                matrix = get(gateway, f"/api/app/metrics/{run}/parameter-matrix")
+                assert get(gateway, f"/api/app/ai-readable/{run}")["run_id"] == run
+                package = ResultPackageStore(app_root).load_committed(run)
+                assert [row["candidate_id"] for row in package["candidates"]] == candidates
+                registry = json.loads((app_root / "run_registry" / f"{run}.json").read_bytes())
+                sealed = Path(registry["market_data_bundle_manifest"])
+                sealed_manifest = json.loads(Path(io_path(sealed)).read_bytes())
+                assert sealed_manifest["execution_stream"]["account_inputs"]["event_count"] > 0
+                reports = {}
+                for candidate in candidates:
+                    prefix = f"/api/app/backtests/{run}/{quote(candidate, safe='')}"
+                    assert get(gateway, prefix)["backtest_id"] == candidate
+                    for name in ("trade", "equity", "benchmark"):
+                        reports[candidate, name] = get(gateway, f"{prefix}/perpetual-{name}-report")
+                if sys.platform == "win32":
+                    shutil.copytree(REPO_ROOT / "plotter/web/dist", repo / "plotter/web/dist")
+                    screenshot = _capture_native_screenshot(gateway, repo, run, candidates[0])
+                    expected_file = "perpetual_summary_replay.png" if materialization == "summary_only" else "perpetual_summary.png"
+                    assert expected_file in screenshot["files"]
+                    if materialization == "full":
+                        assert "perpetual_equity_curve.png" in screenshot["files"]
+                if materialization == "summary_only":
+                    status, _, response = _request(gateway.port, f"/api/app/runs/{run}/candidates/{quote(candidates[0], safe='')}/selected-replay", method="POST")
+                    assert status == 200, response
+                    finish(gateway, json.loads(response)["batch_id"])
+                    assert get(gateway, f"/api/app/backtests/{run}/{quote(candidates[0], safe='')}/perpetual-equity-report")["available"]
+                status, _, health = _request(gateway.port, HEALTH)
+                assert status == 200 and json.loads(health)["python_worker_ready"] is False
+                assert not _python_children(gateway.pid) and not marker.exists()
+
+        _ENGINE_SERVICE_CLIENT.close()
+        try:
+            independent = _autorunner_data_loader_cls()().load_market_data_bundle(
+                request, output_root=tmp_path / "python-ingress", config_file_path=str(path),
+            )
+        finally:
+            _ENGINE_SERVICE_CLIENT.close()
+        independent_manifest = independent.read_manifest()
+        assert independent_manifest["tables"] == sealed_manifest["tables"]
+
+        def account_inputs(manifest, bundle_root):
+            descriptor = manifest["execution_stream"]["account_inputs"]
+            data = json.loads(Path(io_path(bundle_root / descriptor["path"])).read_bytes())
+            data.pop("retrieved_at_ms")
+            return data
+
+        assert account_inputs(independent_manifest, independent.manifest_path.parent) == account_inputs(sealed_manifest, sealed.parent)
+        python_repo = tmp_path / "python"
+        service = AppRuntimeService(python_repo, product_root=REPO_ROOT)
+        python_path = service.workspace["runs"] / path.name
+        python_path.write_bytes(raw)
+
+        def replay_mock_bundle(_loader, request, *, output_root, **_options):
+            # Reuse the exact mock response capture, including its retrieval
+            # timestamp. That provenance participates in fill and journal IDs.
+            destination = output_root / sealed_manifest["bundle_id"]
+            shutil.copytree(io_path(sealed.parent), io_path(destination))
+            bundle = MarketDataBundleV3.open(io_path(destination / "manifest.json"))
+            bundle.validate_against_engine_request(request)
+            return bundle
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(_autorunner_data_loader_cls(), "load_market_data_bundle", replay_mock_bundle)
+            try:
+                baseline = service.run_autorunner_config(str(python_path), lambda *_: None)
+                assert baseline["status"] == "completed", baseline
+            finally:
+                _ENGINE_SERVICE_CLIENT.close()
+    baseline_run = baseline["run_id"]
+    python_app = python_repo / "outputs/app"
+    python_package = ResultPackageStore(python_app).load_committed(baseline_run)
+    assert [row["candidate_id"] for row in python_package["candidates"]] == candidates
+    api = AppAPIService(python_repo, product_root=REPO_ROOT)
+    native_api = AppAPIService(repo, product_root=REPO_ROOT)
+    expected_matrix = api.parameter_matrix(baseline_run)
+    fields = ("backtest_id", "params", "rank", "total_return", "cagr", "sharpe", "sortino", "calmar", "max_drawdown", "result_materialization")
+    assert [{field: row.get(field) for field in fields} for row in matrix["rows"]] == [
+        {field: row.get(field) for field in fields} for row in expected_matrix["rows"]
+    ]
+    if materialization == "full":
+        kind = "metricstracker_parquet"
+        left = pq.ParquetFile(io_path(artifact(app_root, package, kind))).read()
+        right = pq.ParquetFile(io_path(artifact(python_app, python_package, kind))).read()
+        assert left.equals(right, check_metadata=True)
+    for candidate in candidates:
+        kind = "perpetual_backtest_result.v1"
+        left = json.loads(Path(io_path(artifact(app_root, package, kind, candidate))).read_bytes())
+        right = json.loads(Path(io_path(artifact(python_app, python_package, kind, candidate))).read_bytes())
+        assert left["summary"] == right["summary"]
+        assert left["request_hash"] == right["request_hash"]
+        assert left["source_content_hash"] == right["source_content_hash"]
+        assert set(left["artifacts"]) == set(right["artifacts"])
+        for role in left["artifacts"]:
+            paths = [Path(result["artifacts"][role]["path"]) for result in (left, right)]
+            native_table, python_table = (pq.ParquetFile(io_path(path)).read() for path in paths)
+            assert native_table.equals(python_table, check_metadata=True), role
+            assert Path(io_path(paths[0])).read_bytes() == Path(io_path(paths[1])).read_bytes(), role
+        if materialization == "full":
+            assert int(left["summary"]["terminal"]["funding_net"]) != 0
+            kind = "perpetual_account_journal.v1"
+            journal_paths = [Path(io_path(artifact(root, manifest, kind, candidate)))
+                             for root, manifest in ((app_root, package), (python_app, python_package))]
+            assert journal_paths[0].read_bytes() == journal_paths[1].read_bytes()
+            with closing(sqlite3.connect(journal_paths[0])) as native_db, closing(
+                sqlite3.connect(journal_paths[1])
+            ) as python_db:
+                query = "SELECT cursor, record FROM execution_journal_rows ORDER BY cursor"
+                assert native_db.execute(query).fetchall() == python_db.execute(query).fetchall()
+        for name in ("trade", "equity", "benchmark"):
+            actual = reports[candidate, name]
+            expected = getattr(api, f"perpetual_{name}_report")(baseline_run, candidate)
+            if name == "benchmark" and materialization == "full":
+                assert actual["available"] and expected["available"]
+                relation = artifact(app_root, package, "tradable_benchmark_account_file.v1", candidate)
+                assert actual["relation_hash"] == f"sha256:{hashlib.sha256(Path(io_path(relation)).read_bytes()).hexdigest()}"
+                assert actual == native_api.perpetual_benchmark_report(run, candidate)
+                binding = json.loads(Path(io_path(relation)).read_bytes())
+                assert actual["primary_result_hash"] == binding["primary"]["result_hash"]
+                assert actual["benchmark_result_hash"] == binding["benchmark"]["result_hash"]
+                hold = json.loads(Path(io_path(binding["benchmark"]["native_result_path"])).read_bytes())
+                bench_run = f"benchmark_{binding['signature']}"
+                bench_package = ResultPackageStore(python_app).load_committed(bench_run)
+                oracle_path = artifact(python_app, bench_package, "perpetual_backtest_result.v1", hold["candidate_id"])
+                oracle_hold = json.loads(Path(io_path(oracle_path)).read_bytes())
+                assert hold["summary"] == oracle_hold["summary"]
+                assert hold["artifacts"].keys() == oracle_hold["artifacts"].keys()
+                for role in hold["artifacts"]:
+                    assert Path(io_path(hold["artifacts"][role]["path"])).read_bytes() == Path(
+                        io_path(oracle_hold["artifacts"][role]["path"])
+                    ).read_bytes()
+                assert Path(io_path(hold["journal_path"])).read_bytes() == Path(io_path(oracle_hold["journal_path"])).read_bytes()
+                # These signed identities cover absolute storage paths inside each App.
+                actual = {**actual, **{key: expected[key] for key in ("relation_hash", "primary_result_hash", "benchmark_result_hash")}}
+            assert {**actual, "run_id": baseline_run} == expected
+
+
 @pytest.mark.parametrize(
     ("workflow", "explicit_selection"),
     [("single_backtest", False), ("parameter_matrix", False), ("parameter_matrix", True)],

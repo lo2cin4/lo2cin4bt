@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::candidate_identity::canonical_parameter_suffix;
@@ -38,6 +39,8 @@ fn application_boundary(raw: &Value) -> Option<Value> {
         ));
     }
     let data = &raw["data"];
+    let perpetual = data["provider"] == "binance"
+        && raw["simulation"]["perpetual_execution_config"].is_object();
     let provider = data["provider"]
         .as_str()
         .or_else(|| data["source"].as_str());
@@ -68,8 +71,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     if raw["statanalyser"]["enabled"] == true
         || raw["statanalyser"]["enable_statistics_analysis"] == true
         || raw["combo_limits"].get("allocation_search").is_some()
-        || raw["data"]["benchmark"].is_object()
-        || raw["data"]["tradable_benchmark"].is_object()
+        || !perpetual && (data["benchmark"].is_object() || data["tradable_benchmark"].is_object())
         || raw["benchmark"].is_object()
         || raw["metricstracker"]["enable_metrics_analysis"] == false
     {
@@ -77,6 +79,29 @@ fn application_boundary(raw: &Value) -> Option<Value> {
             "workflow_extension",
             "The requested analysis or search requires worker orchestration",
         ));
+    }
+    if perpetual && !data["tradable_benchmark"].is_null() {
+        let benchmark = &data["tradable_benchmark"];
+        let weights = benchmark["weights"].as_object();
+        let symbols = raw["universe"]["symbols"].as_array();
+        let supported = symbols.is_some_and(|symbols| {
+            symbols.len() == 1
+                && symbols[0].as_str().is_some_and(|symbol| {
+                    weights.is_some_and(|weights| {
+                        weights.len() == 1
+                            && weights.get(symbol).and_then(Value::as_f64) == Some(1.0)
+                    })
+                })
+        });
+        if !supported
+            || benchmark["kind"] != "buy_and_hold"
+            || benchmark["execution_policy"] != "first_eligible_open.v1"
+        {
+            return Some(fallback(
+                "benchmark_contract",
+                "The configured tradable benchmark requires worker orchestration",
+            ));
+        }
     }
     None
 }
@@ -89,7 +114,9 @@ fn prepared_plan(request: &Value) -> Result<Value, crate::preflight::Diagnostic>
     )
 }
 
-fn sidecar_boundary(plan: &Value) -> Option<Value> {
+fn sidecar_boundary(plan: &Value, request: &Value) -> Option<Value> {
+    let perpetual = binance_perpetual(request);
+    let benchmark = ingress::binance_benchmark(request);
     plan["required_evidence"]
         .as_array()?
         .iter()
@@ -97,6 +124,14 @@ fn sidecar_boundary(plan: &Value) -> Option<Value> {
             let role = item.as_str()?;
             match role {
                 "execution_rows" | "session_windows" => None,
+                "execution_stream.account_inputs" if perpetual => None,
+                "eligibility_mapping" if benchmark.is_some() => None,
+                _ if benchmark.is_some_and(|feature| {
+                    role.strip_prefix("reference_rows.") == feature["feature_id"].as_str()
+                }) =>
+                {
+                    None
+                }
                 _ => Some(fallback(
                     "unsupported_sidecar",
                     format!("Desktop ingress cannot produce {role} for this request"),
@@ -105,8 +140,25 @@ fn sidecar_boundary(plan: &Value) -> Option<Value> {
         })
 }
 
-fn candidate_parameters(compiled: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
+pub(super) fn binance_perpetual(request: &Value) -> bool {
+    request["data_requirements"]["provider"] == "binance"
+        && request["data_requirements"]["provider_config"]["provider_options"]["market_type"]
+            == "usdt_perpetual"
+        && request["simulation"]["perpetual_execution_spec"].is_object()
+}
+
+fn candidate_parameters(
+    compiled: &Value,
+    content: &[u8],
+) -> Result<Vec<BTreeMap<String, Value>>, String> {
     let config = &compiled["normalized_config"];
+    let resolved: BTreeMap<_, _> = config["resolved_params"]
+        .as_object()
+        .map(|row| row.clone().into_iter().collect())
+        .unwrap_or_default();
+    if compiled["workflow_id"] != "parameter_matrix" || !resolved.is_empty() {
+        return Ok(vec![resolved]);
+    }
     if let Some(selection) = config["combo_limits"]["execution_selection"].as_array() {
         return selection
             .iter()
@@ -117,28 +169,88 @@ fn candidate_parameters(compiled: &Value) -> Result<Vec<BTreeMap<String, Value>>
     let domains = config["parameter_domains"]
         .as_object()
         .ok_or("Missing parameter domains")?;
-    if compiled["workflow_id"] == "parameter_matrix" {
-        match domains.len() {
-            0 => {}
-            1 => {
-                let (name, spec) = domains.iter().next().unwrap();
-                let (_, values) =
-                    strategy_compiler::axis(spec).map_err(|error| error.to_string())?;
-                return Ok(values
-                    .into_iter()
-                    .map(|value| BTreeMap::from([(name.clone(), value)]))
-                    .collect());
-            }
-            _ => return Err("Multi-axis matrices require explicit execution_selection".into()),
-        }
+    if !domains.is_empty() {
+        return parameter_grid(domains, content, 65_536);
     }
-    Ok(vec![config["resolved_params"]
-        .as_object()
-        .map(|row| row.clone().into_iter().collect())
-        .unwrap_or_default()])
+    Ok(vec![resolved])
 }
 
-pub(super) fn resolve_candidate(base: &Value, parameters: &BTreeMap<String, Value>) -> Result<Value, String> {
+#[derive(Deserialize)]
+struct DomainOrder {
+    #[serde(default, deserialize_with = "domain_names")]
+    parameter_domains: Vec<String>,
+}
+
+fn domain_order(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let order: DomainOrder =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .map_err(|error| error.to_string())?;
+    Ok(order.parameter_domains)
+}
+
+fn domain_names<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
+    struct Names;
+    impl<'de> Visitor<'de> for Names {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("ordered parameter domains")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut entries: M) -> Result<Self::Value, M::Error> {
+            let mut keys = Vec::new();
+            while let Some((key, _)) = entries.next_entry::<String, IgnoredAny>()? {
+                keys.push(key);
+            }
+            Ok(keys)
+        }
+    }
+    de.deserialize_map(Names)
+}
+
+pub(super) fn parameter_grid(
+    domains: &serde_json::Map<String, Value>,
+    content: &[u8],
+    limit: usize,
+) -> Result<Vec<BTreeMap<String, Value>>, String> {
+    let order = domain_order(content)?;
+    if order.len() != domains.len()
+        || order
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != domains.len()
+    {
+        return Err("Invalid declared parameter domain order".into());
+    }
+    let mut rows = vec![BTreeMap::new()];
+    for name in order {
+        let spec = domains
+            .get(&name)
+            .ok_or("Missing declared parameter axis")?;
+        let (_, values) = strategy_compiler::axis(spec).map_err(|error| error.to_string())?;
+        if values.is_empty() || rows.len().saturating_mul(values.len()) > limit {
+            return Err("Parameter grid is empty or exceeds the native candidate limit".into());
+        }
+        rows = rows
+            .into_iter()
+            .flat_map(|row| {
+                let name = &name;
+                values.iter().map(move |value| {
+                    let mut row = row.clone();
+                    row.insert(name.clone(), value.clone());
+                    row
+                })
+            })
+            .collect();
+    }
+    Ok(rows)
+}
+
+pub(super) fn resolve_candidate(
+    base: &Value,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
     let strategy = base["strategy"]["base_strategy_id"]
         .as_str()
         .ok_or("Missing base strategy identity")?;
@@ -228,10 +340,10 @@ pub(super) fn admit_strategy(mut raw: Value) -> Result<Value, Value> {
         Ok(plan) => plan,
         Err(diagnostic) => return Err(fallback(diagnostic.code, &diagnostic.message)),
     };
-    if let Some(outcome) = sidecar_boundary(&prepared) {
+    if let Some(outcome) = sidecar_boundary(&prepared, request) {
         return Err(outcome);
     }
-    if !request["simulation"]["perpetual_execution_spec"].is_null()
+    if request["simulation"]["perpetual_execution_spec"].is_object() && !binance_perpetual(request)
         || !request["simulation"]["cash_quantity_capability"].is_null()
     {
         return Err(fallback(
@@ -251,11 +363,12 @@ fn execute_admitted(
 ) -> Result<Value, String> {
     let request = &compiled["engine_request"];
     let config = &compiled["normalized_config"];
-    let parameters = match candidate_parameters(&compiled) {
-        Ok(rows) if !rows.is_empty() => rows,
-        Ok(_) => return Ok(fallback("candidate_contract", "Empty candidate set")),
-        Err(reason) => return Ok(fallback("candidate_contract", reason)),
-    };
+    let parameters =
+        match candidate_parameters(&compiled, payload["content"].as_str().unwrap().as_bytes()) {
+            Ok(rows) if !rows.is_empty() => rows,
+            Ok(_) => return Ok(fallback("candidate_contract", "Empty candidate set")),
+            Err(reason) => return Ok(fallback("candidate_contract", reason)),
+        };
     let mut candidates = Vec::with_capacity(parameters.len());
     let mut identities = std::collections::BTreeSet::new();
     for row in parameters {
@@ -274,7 +387,7 @@ fn execute_admitted(
         }
         match prepared_plan(&candidate) {
             Ok(plan) => {
-                if let Some(outcome) = sidecar_boundary(&plan) {
+                if let Some(outcome) = sidecar_boundary(&plan, &candidate) {
                     return Ok(outcome);
                 }
             }

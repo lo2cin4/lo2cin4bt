@@ -116,6 +116,39 @@ fn perpetual(source: &mut Source<'_>, candidate: &str) -> Option<Option<Value>> 
     .then_some(Some(result))
 }
 
+pub(super) async fn native_perpetual_read(uri: &Uri, repo: &Path) -> Option<GatewayResponse> {
+    let parts = uri.path().strip_prefix("/api/app/backtests/")?.split('/').collect::<Vec<_>>();
+    let (run, candidate, view) = match parts.as_slice() {
+        [run, candidate] => (run, candidate, ""),
+        [run, candidate, view @ ("perpetual-trade-report" | "perpetual-equity-report" | "perpetual-benchmark-report")] => (run, candidate, *view),
+        _ => return None,
+    };
+    if !valid_run_id(run) || uri.query().is_some_and(|query| !query.is_empty()) {
+        return None;
+    }
+    let run = (*run).to_owned();
+    let candidate = candidate_id(candidate)?;
+    let view = view.to_owned();
+    let repo = repo.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let repo = repo.canonicalize().ok()?;
+        let root = repo.join("outputs/app");
+        let mut source = Source::open_capture(&root, &run)?;
+        let registry = root.join("run_registry").join(format!("{run}.json"));
+        let entry = source.optional_json(&registry)??;
+        if entry["execution_backend"] != "rust_perpetual_account" || !source.has_candidate(&candidate) {
+            return None;
+        }
+        let result = perpetual(&mut source, &candidate)??;
+        let payload = match view.as_str() {
+            "" => perpetual_detail(&mut source, &candidate, &result)?,
+            _ => crate::strategy_compiler::mutating_operation(&repo, "desktop_perpetual_report",
+                json!({"app_root":root,"run_id":run,"candidate_id":candidate,"view":view}), || false, |_| {}).ok()?,
+        };
+        source.current().then(|| native_response(StatusCode::OK, serde_json::to_vec(&payload).expect("valid perpetual view").into()))
+    }).await.ok()?
+}
+
 fn cash_candidate(source: &mut Source<'_>, candidate: &str) -> Option<Option<Value>> {
     let ledger = if let Some(matrix) =
         source.optional_json(&source.snapshot("cash_matrix_validation.json"))?

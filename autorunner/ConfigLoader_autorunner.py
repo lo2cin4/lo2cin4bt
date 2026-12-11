@@ -281,10 +281,15 @@ class ConfigLoader:
         if not isinstance(result, dict) or result.get("valid") is not True:
             raise RuntimeError("Native compiler returned no strategy preparation")
         normalized = result["normalized_config"]
+        request = result["engine_request"]
+        declared_domains = config_dict.get("parameter_domains", {})
+        if isinstance(declared_domains, dict) and declared_domains.keys() == normalized["parameter_domains"].keys():
+            normalized["parameter_domains"] = {name: normalized["parameter_domains"][name] for name in declared_domains}
+            request["workflow"]["parameter_domains"] = {name: request["workflow"]["parameter_domains"][name] for name in declared_domains}
         benchmark = config_dict["data"].get("tradable_benchmark")
         if benchmark is not None:
             normalized["data"]["tradable_benchmark"] = benchmark
-        shell = self._strategy_runtime_shell(normalized, result["engine_request"])
+        shell = self._strategy_runtime_shell(normalized, request)
         return ConfigData(shell, config_file)
 
     def _strategy_runtime_shell(

@@ -102,6 +102,9 @@ pub(crate) fn run(
         Ok(compiled) => compiled,
         Err(outcome) => return Ok(outcome),
     };
+    if backtest::binance_perpetual(&compiled["engine_request"]) {
+        return Ok(fallback("account_publication_contract", "Perpetual WFA requires worker publication"));
+    }
     // The primary files are resolved relative to the referenced strategy.
     submission.config_path = strategy;
     let ingress = match backtest::ingress::plan(&submission, &compiled["engine_request"]) {

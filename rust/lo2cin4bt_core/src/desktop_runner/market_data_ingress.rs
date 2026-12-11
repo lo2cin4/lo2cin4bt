@@ -299,7 +299,10 @@ fn execute(
     {
         return Err("Compiled market data connector does not bind to the manifest".into());
     }
-    if !manifest.reference_streams.is_empty()
+    if (!manifest.reference_streams.is_empty()
+        && (provider != "binance"
+            || stream.market_type != Some(crate::binance_market_data_ingress::BinanceMarket::UsdtPerpetual)
+            || manifest.reference_streams.len() != 1))
         || manifest.tables.session_windows.len() != 1
         || manifest.tables.cash_open_quote_evidence.is_some()
         || manifest.tables.stock_basis_action_evidence.is_some()
@@ -394,6 +397,7 @@ fn execute(
                     "Exchange source identity differs from the compiled execution stream".into(),
                 );
             }
+            let interval = request["interval"].clone();
             let result = if provider == "binance" {
                 request["symbols"] = json!(stream.symbols);
                 if let Some(market) = stream.market_type {
@@ -413,7 +417,23 @@ fn execute(
             if let Some(hash) = result["archived_contract_spec_sha256"].as_str() {
                 manifest.execution_stream.archived_contract_spec_sha256 = Some(hash.into());
             }
-            json!({"row_count":result["rows_completed"],"source_hash":result["source_hash"]})
+            if let Some(reference) = manifest.reference_streams.first() {
+                let feature = serde_json::to_value(reference).map_err(err)?;
+                let id = &reference.feature_id;
+                let table = manifest.tables.reference_rows.get_mut(id).ok_or("Missing benchmark table")?;
+                let evidence = run_binance_market_data_ingress_service(json!({
+                    "schema_version":"binance_market_data_ingress_request.v1","provider_id":provider,"connector_id":connector,
+                    "stream_role":"reference","feature_id":id,"source_identity":id,"symbol":feature["source"]["symbol"],
+                    "start":feature["feature_identity"]["source"]["window"]["start"],
+                    "end":feature["feature_identity"]["source"]["window"]["end_exclusive"],"interval":interval,
+                    "batch_rows":plan.batch_rows,"max_live_bytes":64 * 1024 * 1024,"max_attempts":3,
+                    "cancellation":{"token_id":plan.run_id,"checkpoint":"between_batches"},
+                    "output_path":plan_path(&ingress, &table.path)?,"output_root":ingress
+                }), canceled, progress)?;
+                table.row_count = evidence["rows_completed"].as_u64().and_then(|count| usize::try_from(count).ok()).ok_or("Invalid benchmark row count")?;
+            }
+            json!({"row_count":result["rows_completed"],"source_hash":result["source_hash"],
+                "account_inputs":result["account_inputs"],"archived_contract_spec_sha256":result["archived_contract_spec_sha256"]})
         }
         Source::Yahoo {
             start,
