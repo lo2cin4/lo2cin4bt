@@ -55,11 +55,42 @@ pub(super) fn ingest(
         "ingress_path":output,"batch_rows":8192,"max_decoded_batch_bytes":67108864,
         "cancellation":{"token_id":reference.feature_id,"checkpoint":"between_batches"}
     })).map_err(err)?;
+    let columns = serde_json::to_value(
+        &input
+            .reference
+            .as_ref()
+            .ok_or("Missing reference spec")?
+            .columns,
+    )
+    .map_err(err)?;
     let result = run_csv_market_data_ingress_with_checkpoint(input, |_| canceled()).map_err(err)?;
+    check_cancel(canceled)?;
+    let proof = crate::market_data_kernel::ReferenceIngressValidationInput {
+        schema_version: "reference_ingress_validation_request.v1".into(),
+        connector_id: reference.connector_id.clone(),
+        expected_connector_id: "csv_rust_v1".into(),
+        expected_provider_id: "csv".into(),
+        expected_result_schema_version: "csv_market_data_ingress_result.v1".into(),
+        expected_stream_role: "reference".into(),
+        expected_feature_id: reference.feature_id.clone(),
+        expected_source_path: source
+            .to_str()
+            .ok_or("Invalid reference path encoding")?
+            .into(),
+        expected_source_calendar_id: reference.calendar_id.clone(),
+        expected_timezone: reference.timezone.clone(),
+        expected_columns: columns,
+        expected_availability_identity: serde_json::to_value(&reference.availability_identity)
+            .map_err(err)?,
+        result: serde_json::to_value(&result).map_err(err)?,
+        batch_rows: 8192,
+    };
+    let verified = crate::market_data_kernel::validate_reference_ingress_artifact(proof)?;
+    check_cancel(canceled)?;
     if result.row_count == 0 {
         return Err("Empty CSV reference window".into());
     }
-    Ok(result.row_count)
+    Ok(verified.row_count)
 }
 
 #[cfg(test)]
@@ -90,7 +121,34 @@ mod tests {
         )
         .unwrap();
         let root = PathBuf::from(std::env::var_os("LO2CIN4BT_DATASET_ROOT").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let submission:crate::desktop_runner::backtest::Submission=serde_json::from_value(json!({
+            "repo_root":root,"config_path":std::env::var_os("LO2CIN4BT_CONFIG").unwrap().to_str().unwrap(),
+            "config_filename":"strategy_run.json","run_id":"test_ref","server_session_id":"test",
+            "owner_pid":std::process::id(),"content":config.to_string()
+        })).unwrap();
         let compiled = crate::desktop_runner::backtest::admit_strategy(config, None).unwrap();
+        let plan = crate::desktop_runner::backtest::ingress::plan(
+            &submission,
+            &compiled["engine_request"],
+        )
+        .unwrap()
+        .materialize(temp.path())
+        .unwrap();
+        assert_eq!(
+            plan["draft_manifest"]["mapping_derivation_policy"],
+            json!(manifest.mapping_derivation_policy)
+        );
+        assert_eq!(
+            plan["draft_manifest"]["lineage"]["source_units"]["eligibility_mapping"][0]["unit_id"],
+            plan["draft_manifest"]["mapping_derivation_policy"]["policy_id"]
+        );
+        let planned: IngressPlan = serde_json::from_value(plan).unwrap();
+        assert_eq!(planned.dataset_root.as_ref(), Some(&root));
+        assert_eq!(
+            planned.draft_manifest.reference_streams.len(),
+            manifest.reference_streams.len()
+        );
         let (start, end_exclusive) =
             crate::desktop_runner::backtest::ingress::provider_window(&compiled["engine_request"])
                 .unwrap();
@@ -98,9 +156,8 @@ mod tests {
             start,
             end_exclusive,
         };
-        let temp = tempfile::tempdir().unwrap();
         let mut count = 0;
-        for reference in &manifest.reference_streams {
+        for reference in &planned.draft_manifest.reference_streams {
             if !matches!(reference.source, ReferenceSource::LocalFile { .. }) {
                 continue;
             }

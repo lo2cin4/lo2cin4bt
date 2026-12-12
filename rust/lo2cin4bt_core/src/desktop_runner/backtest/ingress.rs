@@ -278,6 +278,11 @@ pub(in crate::desktop_runner) fn plan(
     manifest["tables"]["reference_rows"] = json!({});
     manifest["tables"]["eligibility_mapping"] = Value::Null;
     manifest["mapping_derivation_policy"]["destination_calendar_id"] = json!(calendar);
+    if requirements["external_features"].as_array().is_some_and(|features|
+        features.iter().any(|f| f["alignment"]["policy_version"]=="asof_available.v1")) {
+        manifest["mapping_derivation_policy"]["policy_id"]=json!("cross_market_session_eligibility.v2");
+        manifest["mapping_derivation_policy"]["session_relation"]=json!("latest_available_at_destination_cutoff");
+    }
     let zero = "0".repeat(64);
     manifest["lineage"] = json!({"finalized":true,"execution":{"source_hash":zero,
         "connector_id":connector,"availability_model":"direct_provider_bar"},"references":{},
@@ -371,7 +376,7 @@ pub(in crate::desktop_runner) fn plan(
         manifest["lineage"]["references"][id] = json!({"source_hash":zero,"connector_id":reference_connector,"availability_model":availability_model});
         manifest["lineage"]["source_units"][&table_id] =
             json!([{"kind":"source_page","unit_id":table_id,"ordinal":1,"logical_rows_hash":zero}]);
-        manifest["lineage"]["source_units"]["eligibility_mapping"] = json!([{"kind":"derived_table","unit_id":"cross_market_session_eligibility.v1","ordinal":1,"logical_rows_hash":zero}]);
+        manifest["lineage"]["source_units"]["eligibility_mapping"] = json!([{"kind":"derived_table","unit_id":manifest["mapping_derivation_policy"]["policy_id"],"ordinal":1,"logical_rows_hash":zero}]);
     }
     manifest["reference_streams"] = json!(reference_streams);
     if cash.is_object() {
