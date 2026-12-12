@@ -49,6 +49,8 @@ mod runtime_table_access;
 use runtime_table_access::*;
 mod accounting_inputs;
 pub mod inverse_volatility;
+pub mod fixed_expiry;
+pub mod yield_proxy;
 mod cash_runtime_v230;
 pub(crate) use cash_runtime_v230::portfolio::cash_sources::event_window::validate_window_contract;
 
