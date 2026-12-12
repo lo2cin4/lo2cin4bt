@@ -2,7 +2,10 @@
 //! series. A later revision must supply a new source row ID. Callers authenticate
 //! publication evidence and checkpoint bytes against their source manifests.
 use super::reference_is_fresh;
-use chrono::DateTime;
+use crate::static_exchange_calendars::{
+    static_calendar_metadata, static_sessions_in_range, StaticCalendarId,
+};
+use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -162,18 +165,7 @@ impl Ledger {
         if periods == 0 || max_age_ns < 0 {
             return Err("invalid window or maximum age".into());
         }
-        let mut selected = Vec::new();
-        for revisions in self.periods.range(..=decision).rev().map(|(_, v)| v) {
-            if let Some((_, row)) = revisions
-                .range(..=(decision, Reverse(String::new())))
-                .next_back()
-            {
-                selected.push(row.clone());
-                if selected.len() == periods {
-                    break;
-                }
-            }
-        }
+        let mut selected: Vec<_> = self.visible_at(decision).take(periods).cloned().collect();
         if selected.len() < periods {
             return Ok(Window::Warmup {
                 available: selected.len(),
@@ -210,6 +202,206 @@ impl Ledger {
             book.insert(row)?;
         }
         Ok(book)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Open,
+    Close,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockSpec {
+    schema: String,
+    calendar: StaticCalendarId,
+    timezone: String,
+    start: String,
+    end: String,
+    phase: Phase,
+    research_delay_sessions: usize,
+    rules_version: String,
+    calendar_sha256: Option<String>,
+}
+
+/// Shared destination grid. Supply a range including all warmup and delay
+/// sessions. Rebuild from the engine's official calendar on restart.
+pub struct SessionClock {
+    spec: ClockSpec,
+    points: Vec<(String, i64)>,
+}
+
+impl SessionClock {
+    pub fn new(
+        calendar: StaticCalendarId,
+        timezone: &str,
+        start: &str,
+        end: &str,
+        phase: Phase,
+        research_delay_sessions: usize,
+    ) -> Result<Self, String> {
+        if timezone != calendar.timezone() {
+            return Err("timezone conflicts with destination calendar".into());
+        }
+        let date = |label: &str| {
+            let parsed = NaiveDate::parse_from_str(label, "%Y-%m-%d").map_err(|e| e.to_string())?;
+            if label != parsed.to_string()
+                || parsed
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|t| t.and_utc().timestamp_nanos_opt())
+                    .is_none()
+            {
+                return Err("expected canonical nanosecond-range session date".to_string());
+            }
+            Ok(parsed)
+        };
+        let sessions = static_sessions_in_range(calendar, date(start)?, date(end)?)
+            .map_err(|e| e.to_string())?;
+        if sessions.is_empty() {
+            return Err("no sessions in requested date range".into());
+        }
+        let mut points = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let instant = match phase {
+                Phase::Open => session.open_utc,
+                Phase::Close => session.close_utc,
+            };
+            points.push((
+                session.session_label,
+                instant
+                    .timestamp_nanos_opt()
+                    .ok_or("session clock overflow")?,
+            ));
+        }
+        let metadata = static_calendar_metadata(calendar);
+        let spec = ClockSpec {
+            schema: "vintage-session-clock.v1".into(),
+            calendar,
+            timezone: timezone.into(),
+            start: start.into(),
+            end: end.into(),
+            phase,
+            research_delay_sessions,
+            rules_version: metadata.source_rules_version.clone(),
+            calendar_sha256: metadata.sha256.clone(),
+        };
+        Ok(Self { spec, points })
+    }
+
+    pub fn checkpoint(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&self.spec).map_err(|e| e.to_string())
+    }
+
+    pub fn restore(bytes: &[u8]) -> Result<Self, String> {
+        let spec: ClockSpec = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let clock = Self::new(
+            spec.calendar,
+            &spec.timezone,
+            &spec.start,
+            &spec.end,
+            spec.phase,
+            spec.research_delay_sessions,
+        )?;
+        if spec.schema != clock.spec.schema
+            || spec.rules_version != clock.spec.rules_version
+            || spec.calendar_sha256 != clock.spec.calendar_sha256
+        {
+            return Err("session clock contract or calendar changed".into());
+        }
+        Ok(clock)
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct DailySelection {
+    pub series_id: String,
+    pub calendar: StaticCalendarId,
+    pub phase: Phase,
+    pub decision_session: String,
+    pub decision_ns: i64,
+    pub sample_session: String,
+    pub sample_ns: i64,
+    pub research_delay_sessions: usize,
+    pub selection: Selection,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DailyWindow {
+    Ready(Vec<DailySelection>),
+    Warmup {
+        available: usize,
+    },
+    Stale {
+        decision_ns: i64,
+        latest_available_ns: i64,
+    },
+}
+
+impl Ledger {
+    /// Sample each destination session independently, then shift that series
+    /// by N official sessions. A revision released after a historical sample
+    /// never changes it. Unlike window(), repeated observations count here.
+    pub fn session_window(
+        &self,
+        clock: &SessionClock,
+        decision_session: &str,
+        periods: usize,
+        max_age_ns: i64,
+    ) -> Result<DailyWindow, String> {
+        if periods == 0 || max_age_ns < 0 {
+            return Err("invalid daily window or maximum age".into());
+        }
+        let index = clock
+            .points
+            .binary_search_by(|(label, _)| label.as_str().cmp(decision_session))
+            .map_err(|_| "decision must be an official session within the clock range")?;
+        let delay = clock.spec.research_delay_sessions;
+        let mut days = Vec::new();
+        for i in (delay..=index).rev().take(periods) {
+            let (decision_label, decision_ns) = &clock.points[i];
+            let (sample_label, sample_ns) = &clock.points[i - delay];
+            let Some(hit) = self.visible_at(*sample_ns).next() else {
+                break;
+            };
+            if !reference_is_fresh(*decision_ns, hit.available_ns, max_age_ns)? {
+                return Ok(DailyWindow::Stale {
+                    decision_ns: *decision_ns,
+                    latest_available_ns: hit.available_ns,
+                });
+            }
+            days.push(DailySelection {
+                series_id: self.series_id.clone(),
+                calendar: clock.spec.calendar,
+                phase: clock.spec.phase,
+                decision_session: decision_label.clone(),
+                decision_ns: *decision_ns,
+                sample_session: sample_label.clone(),
+                sample_ns: *sample_ns,
+                research_delay_sessions: delay,
+                selection: hit.clone(),
+            });
+        }
+        if days.len() < periods {
+            return Ok(DailyWindow::Warmup {
+                available: days.len(),
+            });
+        }
+        days.reverse();
+        Ok(DailyWindow::Ready(days))
+    }
+
+    fn visible_at(&self, cutoff: i64) -> impl Iterator<Item = &Selection> {
+        self.periods
+            .range(..=cutoff)
+            .rev()
+            .filter_map(move |(_, revisions)| {
+                revisions
+                    .range(..=(cutoff, Reverse(String::new())))
+                    .next_back()
+                    .map(|(_, row)| row)
+            })
     }
 }
 #[cfg(test)]
@@ -407,5 +599,159 @@ mod tests {
             book.window(NOW, 1, 1).unwrap(),
             Window::Warmup { available: 0 }
         );
+    }
+
+    fn ny(delay: usize) -> SessionClock {
+        SessionClock::new(
+            StaticCalendarId::Xnys,
+            "America/New_York",
+            "2026-03-06",
+            "2026-03-11",
+            Phase::Open,
+            delay,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn daily_asof_across_dst_weekend_and_restart() {
+        let clock = ny(2);
+        let mut book = ledger(0);
+        let friday = "2026-03-06T09:30:00-05:00";
+        book.insert(row("fri", friday, 1.0)).unwrap();
+        assert_eq!(
+            book.session_window(&clock, "2026-03-09", 1, i64::MAX)
+                .unwrap(),
+            DailyWindow::Warmup { available: 0 }
+        );
+        let before = book
+            .session_window(&clock, "2026-03-10", 1, i64::MAX)
+            .unwrap();
+        book.insert(row("rev", "2026-03-06T14:30:00.000000001Z", 2.0))
+            .unwrap();
+        assert_eq!(
+            before,
+            book.session_window(&clock, "2026-03-10", 1, i64::MAX)
+                .unwrap()
+        );
+        let resumed = Ledger::restore(&book.checkpoint().unwrap()).unwrap();
+        let restored = SessionClock::restore(&clock.checkpoint().unwrap()).unwrap();
+        let result = resumed
+            .session_window(&restored, "2026-03-11", 2, i64::MAX)
+            .unwrap();
+        assert_eq!(
+            result,
+            book.session_window(&clock, "2026-03-11", 2, i64::MAX)
+                .unwrap()
+        );
+        let DailyWindow::Ready(days) = result else {
+            panic!()
+        };
+        assert_eq!(days[0].sample_ns, timestamp_ns(friday).unwrap());
+        assert_eq!(
+            days[0].decision_ns,
+            timestamp_ns("2026-03-10T09:30:00-04:00").unwrap()
+        );
+        assert_eq!(days[0].research_delay_sessions, 2);
+        assert_eq!(days[0].selection.value, 1.0);
+        assert_eq!(days[1].selection.value, 2.0);
+        assert_eq!(
+            days[1].sample_ns,
+            timestamp_ns("2026-03-09T13:30:00Z").unwrap()
+        );
+        assert!(matches!(
+            book.session_window(&clock, "2026-03-10", 1, 86_400_000_000_000)
+                .unwrap(),
+            DailyWindow::Stale { .. }
+        ));
+    }
+
+    #[test]
+    fn independent_sources_share_official_cutoffs_without_future_data() {
+        let clock = ny(0);
+        let mut book = ledger(0);
+        book.insert(row("early", "2026-03-06T22:30:00+08:00", 3.0))
+            .unwrap();
+        let mut other = Ledger::new("other", 0).unwrap();
+        let mut late = row("late", "2026-03-06T14:30:00.000000001Z", 4.0);
+        late.series_id = "other".into();
+        other.insert(late).unwrap();
+        assert_eq!(
+            other
+                .session_window(&clock, "2026-03-06", 1, i64::MAX)
+                .unwrap(),
+            DailyWindow::Warmup { available: 0 }
+        );
+        assert_eq!(
+            other
+                .session_window(&clock, "2026-03-09", 2, i64::MAX)
+                .unwrap(),
+            DailyWindow::Warmup { available: 1 }
+        );
+        let DailyWindow::Ready(days) = book
+            .session_window(&clock, "2026-03-09", 2, i64::MAX)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let DailyWindow::Ready(second) = other
+            .session_window(&clock, "2026-03-09", 1, i64::MAX)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(days[1].decision_ns, second[0].decision_ns);
+        assert_eq!(days[0].selection, days[1].selection);
+        assert_eq!(second[0].selection.value, 4.0);
+    }
+
+    #[test]
+    fn early_close_holiday_wrong_zone_and_tampered_clock() {
+        let clock = SessionClock::new(
+            StaticCalendarId::Xnys,
+            "America/New_York",
+            "2026-11-25",
+            "2026-11-30",
+            Phase::Close,
+            1,
+        )
+        .unwrap();
+        let mut book = ledger(0);
+        book.insert(row("release", "2026-11-27T18:00:00Z", 4.0))
+            .unwrap();
+        book.insert(row("after", "2026-11-27T18:00:00.000000001Z", 5.0))
+            .unwrap();
+        let DailyWindow::Ready(days) = book
+            .session_window(&clock, "2026-11-30", 1, i64::MAX)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(days[0].selection.value, 4.0);
+        for day in ["2026-11-26", "2026-11-28", "2026-11-31", "2026-12-01"] {
+            assert!(book.session_window(&clock, day, 1, 0).is_err());
+        }
+        assert!(SessionClock::new(
+            StaticCalendarId::Xnys,
+            "UTC",
+            "2026-01-02",
+            "2026-02-03",
+            Phase::Open,
+            1
+        )
+        .is_err());
+        assert!(SessionClock::new(
+            StaticCalendarId::Xnys,
+            "America/New_York",
+            "1989-12-29",
+            "1990-01-04",
+            Phase::Open,
+            1
+        )
+        .is_err());
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&clock.checkpoint().unwrap()).unwrap();
+        saved["rules_version"] = serde_json::json!("changed");
+        assert!(SessionClock::restore(&serde_json::to_vec(&saved).unwrap()).is_err());
     }
 }
