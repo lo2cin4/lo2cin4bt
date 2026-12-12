@@ -509,6 +509,7 @@ where
             serde_json::json!({"ready": true, "protocol_version": ENGINE_SERVICE_PROTOCOL_VERSION}),
         ),
         EngineServiceCommand::Capabilities => identity.success(serde_json::json!({
+            "strategy_blocks": crate::strategy_compiler::blocks::capabilities(),
             "engine_request_schema_version": crate::engine_request::ENGINE_REQUEST_SCHEMA_VERSION,
             "engine_request_contract_id": crate::engine_request::ENGINE_REQUEST_CONTRACT_ID,
             "market_data_bundle_schema_version": MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,

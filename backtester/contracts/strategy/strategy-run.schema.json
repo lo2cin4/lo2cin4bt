@@ -535,6 +535,31 @@
       "deprecated": true,
       "description": "Retired. Omit this field and express supported factor inputs with computed_fields[] so calculations run in the shared Rust engine. The empty object is reserved only for the canonical internal request shape."
     },
+    "strategy_blocks": {
+      "type": "object",
+      "description": "Version 1. Alternative to computed_fields and signals. Single aligned close stream and next-bar or later fills.",
+      "additionalProperties": false,
+      "required": ["version", "nodes", "entry", "exit"],
+      "properties": {
+        "version": {"const": 1},
+        "entry": {"type": "string"},
+        "exit": {"type": "string"},
+        "nodes": {
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "op", "version"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+              "version": {"const": 1},
+              "op": {"enum": ["bar.close", "indicator.sma", "indicator.volatility", "crosses_above", "crosses_below"]},
+              "inputs": {"type": "array", "items": {"type": "string"}},
+              "period": {"type": "integer", "minimum": 1}
+            }
+          }
+        }
+      }
+    },
     "computed_fields": {
       "type": "array",
       "description": "Public top-level computed indicator/derived-field definitions.",

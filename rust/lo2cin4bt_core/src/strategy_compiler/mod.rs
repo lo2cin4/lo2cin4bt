@@ -3,6 +3,7 @@ mod normalize;
 mod plan;
 mod schema;
 mod formula;
+pub(crate) mod blocks;
 
 pub(crate) use plan::axis;
 
@@ -57,9 +58,13 @@ pub(crate) fn compile_in(
     {
         return Err(CompileError::UnsupportedWorkflow);
     }
+    let block_plan = blocks::lower(&mut raw).map_err(invalid)?;
     formula::normalize(&mut raw, root)?;
     let mut c = normalize::normalize(raw, new_account_only)?;
-    let (plan_hash, profile, guard, axes) = plan::build(&c)?;
+    let (mut plan_hash, profile, guard, axes) = plan::build(&c)?;
+    if let Some(graph) = &block_plan {
+        plan_hash = hash(&json!({"execution_plan":plan_hash,"strategy_blocks":graph["plan_sha256"]}), true);
+    }
     if let Some(selection) = guard.get("execution_selection") {
         c["combo_limits"]["execution_selection"] = selection.clone();
     }
@@ -74,7 +79,7 @@ pub(crate) fn compile_in(
     )
     .map_err(CompileError::Preflight)?;
     let summary = &plan["capability_summary"];
-    Ok(json!({
+    let mut response = json!({
         "valid":true,
         "strategy_id":request["strategy"]["strategy_id"],
         "workflow_id":summary["workflow_id"],"profile_id":summary["profile_id"],
@@ -83,7 +88,11 @@ pub(crate) fn compile_in(
         "request_hash":request["request_hash"],"candidate_count":summary["candidate_count"],
         "parameter_grid_summary":axes,"capability_summary":summary,"engine_request":request,
         "normalized_config":c
-    }))
+    });
+    if let Some(graph) = block_plan {
+        response["block_plan"] = graph;
+    }
+    Ok(response)
 }
 
 fn request(
