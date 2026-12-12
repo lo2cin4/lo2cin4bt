@@ -93,18 +93,18 @@ try {
     @"
 lo2cin4bt v$version for Windows x64
 
-Extract the entire ZIP to a writable folder and double-click lo2cin4bt.exe.
+Extract the entire ZIP to a new folder and double-click lo2cin4bt.exe at the top level.
 Use Run Center to select a bundled backtest or walk-forward example.
 Windows uses Microsoft Edge WebView2 for the desktop window and Microsoft Edge for screenshots.
-The desktop gateway and engine are 100% Rust. No Python or Node.js is bundled or required.
+The desktop gateway and backtest engine are written in Rust.
 Rust connects directly to Futu OpenD and IBKR TWS/Gateway for read-only market data.
 These optional connections need a running gateway and market data permissions.
 For custom formula indicators, see workspace/indicators/custom/dual_threshold.json.
 
-請將 ZIP 完整解壓縮至可寫入的資料夾，再按兩下 lo2cin4bt.exe。
+請將 ZIP 完整解壓縮至新資料夾，直接雙擊第一層的 lo2cin4bt.exe。
 在執行中心選擇內建回測或向前分析範例。
 桌面視窗使用 Microsoft Edge WebView2，螢幕截圖使用 Microsoft Edge。
-桌面閘道與引擎完全由 Rust 實作，毋須安裝 Python 或 Node.js，壓縮檔亦不含兩者。
+桌面閘道與回測引擎以 Rust 開發。
 Rust 可直接連接 Futu OpenD 和 IBKR TWS/Gateway，僅供讀取市場資料。
 使用上述連線時，請先啟動相應閘道並確認市場資料權限。
 自訂公式指標範例請參閱 workspace/indicators/custom/dual_threshold.json。
@@ -121,7 +121,8 @@ Rust 可直接連接 Futu OpenD 和 IBKR TWS/Gateway，僅供讀取市場資料�
     $zipName = "$name.zip"
     $stagedZip = Join-Path $scratch $zipName
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $stagedZip, [IO.Compression.CompressionLevel]::Optimal, $true)
+    # Windows Extract All already creates a destination folder.
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $stagedZip, [IO.Compression.CompressionLevel]::Optimal, $false)
     $hash = (Get-FileHash -LiteralPath $stagedZip -Algorithm SHA256).Hash.ToLowerInvariant()
     $zipSize = (Get-Item -LiteralPath $stagedZip).Length
     $uncompressed = ($files | Measure-Object -Property Length -Sum).Sum

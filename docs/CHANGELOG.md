@@ -12,8 +12,8 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ### 繁體中文
 
-- **Windows x64 免安裝版**。`lo2cin4bt-v2.4.0-windows-x64.zip` 為 26.10 MiB，解壓縮後為 65.16 MiB，共 153 個檔案。完整解壓縮後雙擊 `lo2cin4bt.exe`，保留同目錄的 `engine_service_cli.exe`。壓縮檔不含 Python 或 Node.js。
-- **純 Rust 核心與桌面閘道**。介面使用 TypeScript 與 React。程式庫已移除全部 Python 原始檔、執行環境及背景程序。Rust 原生處理 71／71 條公開 HTTP API 路由，執行並發布 11／11 份內建策略及 11／11 份前向分析（WFA）設定，亦處理策略資金組合、所選候選重播、基準目錄及認證匯入。
+- **Windows x64 免安裝版**。`lo2cin4bt-v2.4.0-windows-x64.zip` 為 26.84 MiB，解壓縮後為 65.16 MiB，共 153 個檔案。完整解壓縮後雙擊 `lo2cin4bt.exe`，保留同目錄的 `engine_service_cli.exe`。
+- **純 Rust 核心與桌面閘道**。介面使用 TypeScript 與 React。Rust 原生處理 71／71 條公開 HTTP API 路由，執行並發布 11／11 份內建策略及 11／11 份前向分析（WFA）設定，亦處理策略資金組合、所選候選重播、基準目錄及認證匯入。
 - **原生券商行情**。Rust 透過 TCP 直接連接 Futu OpenD 與 IBKR TWS／IB Gateway，僅讀取歷史行情。使用者仍須啟動閘道並具備相應資料權限。
 - **公式指標**。以可組合的 Rust 公式語言取代舊式指標外掛。可在計算欄位直接寫入公式，或引用 `workspace/indicators/custom/` 下的 JSON 定義。
 - **功能異動**。舊版 `StatAnalyser`、Optuna 與穩健分群 WFA 已退役。原生 WFA 支援網格搜尋及固定規則滾動驗證。Rust 統計分析工具規劃於後續版本推出。
@@ -22,8 +22,8 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ### English
 
-- **Portable Windows x64 release**. The 26.10 MiB `lo2cin4bt-v2.4.0-windows-x64.zip` expands to 153 files totaling 65.16 MiB. Extract everything and double-click `lo2cin4bt.exe`. Keep `engine_service_cli.exe` beside it. The ZIP contains neither Python nor Node.js.
-- **100% Rust core and desktop gateway**. The UI uses TypeScript and React. All Python source files, the runtime and the worker have been removed. Rust handles 71/71 public HTTP API routes, executes and publishes 11/11 bundled strategies and 11/11 WFA wrappers, and supports Compositions, selected-candidate replay, Benchmark Catalog and certified import.
+- **Portable Windows x64 release**. The 26.84 MiB `lo2cin4bt-v2.4.0-windows-x64.zip` expands to 153 files totaling 65.16 MiB. Extract everything and double-click `lo2cin4bt.exe`. Keep `engine_service_cli.exe` beside it.
+- **100% Rust core and desktop gateway**. The UI uses TypeScript and React. Rust handles 71/71 public HTTP API routes, executes and publishes 11/11 bundled strategies and 11/11 WFA wrappers, and supports Compositions, selected-candidate replay, Benchmark Catalog and certified import.
 - **Native broker history**. Rust connects directly to Futu OpenD and IBKR TWS or IB Gateway over TCP for read-only historical market data. A running gateway and data permissions are still required.
 - **Formula indicators**. The composable Rust Formula Indicator DSL replaces plugin-based indicators. Write inline expressions or reference JSON definitions under `workspace/indicators/custom/`.
 - **Retirements**. Legacy `StatAnalyser`, Optuna and robust-clustering WFA have been retired. Native WFA supports grid search and fixed-rule rolling validation. A Rust statistical analyser is planned for a future release.

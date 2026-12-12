@@ -6,13 +6,13 @@
 
 ![lo2cin4bt neon platform preview](assets/readme/lo2cin4btneon.jpg)
 
-**v2.4.0 zero-install Windows x64 desktop app.** Download `lo2cin4bt-v2.4.0-windows-x64.zip`, extract it, and double-click `lo2cin4bt.exe`. [Three-step quick start](#-three-step-quick-start)
+**[Download for Windows x64 (v2.4.0, portable)](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip)** Extract the ZIP and double-click **`lo2cin4bt.exe`** at the top level of the extracted folder. [Three-step quick start](#-three-step-quick-start)
 
 ## 🧭 What Is lo2cin4bt
 
 lo2cin4bt is a quantitative strategy backtesting framework built by lo2cin4 using AI. Describe a strategy to AI, then create a local backtest and inspect the results.
 
-The v2.4.0 engine and desktop gateway are 100% Rust. The interface uses TypeScript and React. The repository contains no Python source files. You can build and run the app without Python. Use Run Center to try the built-in examples or run your own configs and data. See the [changelog](docs/CHANGELOG.md#240).
+The v2.4.0 engine and desktop gateway are 100% Rust. The interface uses TypeScript and React. Use Run Center to try the built-in examples or run your own configs and data. See the [changelog](docs/CHANGELOG.md#240).
 
 lo2cin4bt does not provide investment advice.
 
@@ -37,11 +37,11 @@ Strategy composition uses saved strategy NAVs to study allocations. The page sel
 
 ## ⚡ Three-Step Quick Start
 
-1. Download `lo2cin4bt-v2.4.0-windows-x64.zip` from [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases). The 26.10 MiB ZIP extracts to 153 files totaling 65.16 MiB.
-2. Extract the entire ZIP to a writable folder. Keep `engine_service_cli.exe` beside the launcher and **double-click `lo2cin4bt.exe`**.
+1. Download [`lo2cin4bt-v2.4.0-windows-x64.zip`](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip). The **Code → Download ZIP** option on GitHub contains source code only.
+2. Right-click the ZIP and choose **Extract All** to a new folder. Open that folder and double-click **`lo2cin4bt.exe`**. Keep `engine_service_cli.exe` and all other files in place.
 3. Open Run Center, select the QQQ Daily SMA Cross example from **Built-in**, and click **Run Backtest Batch**.
 
-The ZIP contains no Python or Node.js runtime. You need no developer tools to run it. The desktop window uses the Windows WebView2 Runtime. One-click report screenshots use Rust to drive Microsoft Edge through the Chrome DevTools Protocol (CDP), with Chrome available when Edge is missing. Set `LO2CIN4BT_BROWSER_EXE` to [choose a browser](Troubleshooting.md#one-click-screenshots).
+The desktop window uses the Windows WebView2 Runtime. One-click report screenshots use Rust to drive Microsoft Edge through the Chrome DevTools Protocol (CDP), with Chrome available when Edge is missing. Set `LO2CIN4BT_BROWSER_EXE` to [choose a browser](Troubleshooting.md#one-click-screenshots).
 
 ## ✅ What Beginners Should Be Able To Do
 

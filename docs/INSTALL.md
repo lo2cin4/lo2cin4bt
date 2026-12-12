@@ -1,30 +1,30 @@
 # Install and first run · 安裝與首次執行
 
 Choose Path A to run lo2cin4bt v2.4.0 on Windows x64. Path B builds the same
-portable app from source. Both paths are Python-free.
+portable app from source.
 
-一般用戶請選 A。開發者可依照 B 從原始碼建置相同的免安裝版。兩種方式均毋須 Python。
+一般用戶請選 A。開發者可依照 B 從原始碼建置相同的免安裝版。
 
 ## Windows Portable ZIP (Path A)
 
 1. Download `lo2cin4bt-v2.4.0-windows-x64.zip` and its `.zip.sha256` file from
    [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases). The release
-   archive is 26.10 MiB and expands to 153 files totaling 65.16 MiB.
+   archive is 26.84 MiB and expands to 153 files totaling 65.16 MiB.
 2. [Check the checksum](../Troubleshooting.md#portable-zip-and-smartscreen).
-   Extract the entire ZIP to a writable folder. Keep `engine_service_cli.exe`,
+   Choose **Extract All** to unpack the ZIP into a new folder. Keep `engine_service_cli.exe`,
    `plotter/`, the contracts and the workspace beside `lo2cin4bt.exe`.
-3. Double-click **`lo2cin4bt.exe`**. In **Run Center → Built-in**, select
+3. Double-click **`lo2cin4bt.exe`** at the top level of the extracted folder. In **Run Center → Built-in**, select
    **QQQ Daily SMA Cross** and click **Run Backtest Batch**. The example
    needs network access to Yahoo Finance. No broker account or Copilot key is required.
 4. After completion, open **Metrics Overview** and select a candidate to inspect
    its costs, trades and data coverage. The app saves results under `outputs/app/`.
 
 The ZIP includes the compiled React interface and both Rust executables.
-It ships without Python or Node.js. Windows uses WebView2 for the window.
+Windows uses WebView2 for the window.
 One-click screenshots use a separate Microsoft Edge or Chrome executable.
 See [Troubleshooting](../Troubleshooting.md) for startup or capture failures.
 
-**A　Windows x64 免安裝版**　下載上述發行版 ZIP 及校驗檔，核對 SHA-256，完整解壓縮至可寫入的資料夾。保留同目錄的引擎、介面與設定檔，雙擊 `lo2cin4bt.exe`。在「執行中心 → 內置」選取 QQQ 日線均線穿越範例，按「執行回測批次」。範例會連線至 Yahoo Finance，完成後請到「績效總覽」檢視結果。視窗使用 WebView2，一鍵截圖另用 Edge 或 Chrome。
+**A　Windows x64 免安裝版**　下載上述發行版 ZIP 及校驗檔，核對 SHA-256，完整解壓縮至新資料夾。保留同目錄的引擎、介面與設定檔，雙擊資料夾第一層的 `lo2cin4bt.exe`。在「執行中心 → 內置」選取 QQQ 日線均線穿越範例，按「執行回測批次」。範例會連線至 Yahoo Finance，完成後請到「績效總覽」檢視結果。視窗使用 WebView2，一鍵截圖另用 Edge 或 Chrome。
 
 ## Building from Source (Path B)
 

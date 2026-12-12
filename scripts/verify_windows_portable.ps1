@@ -19,7 +19,10 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 Write-Host "Clean extraction: $scratch"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $scratch)
-$root = Join-Path $scratch $name
+$root = $scratch
+if (!(Test-Path -LiteralPath (Join-Path $root 'lo2cin4bt.exe') -PathType Leaf)) {
+    throw 'lo2cin4bt.exe must be at the ZIP root, without a wrapper directory.'
+}
 $files = @(Get-ChildItem -LiteralPath $scratch -Recurse -Force -File)
 foreach ($file in $files) {
     if (!$file.FullName.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) -or

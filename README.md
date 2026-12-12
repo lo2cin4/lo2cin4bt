@@ -6,13 +6,13 @@
 
 ![lo2cin4bt 霓虹平台預覽](assets/readme/lo2cin4btneon.jpg)
 
-**v2.4.0 Windows x64 免安裝桌面版**。下載 `lo2cin4bt-v2.4.0-windows-x64.zip`，完整解壓縮後雙擊 `lo2cin4bt.exe`。[三步快速開始](#-三步快速開始)
+**[下載 Windows x64 免安裝版（v2.4.0）](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip)**　完整解壓縮後，在資料夾第一層雙擊 **`lo2cin4bt.exe`**。[三步快速開始](#-三步快速開始)
 
 ## 🧭 甚麼是 lo2cin4bt
 
 lo2cin4bt 是由 lo2cin4 使用 AI 建立的量化策略回測框架。你可以向 AI 描述策略，在本機建立回測並檢視結果。
 
-v2.4.0 的回測核心及桌面閘道均以純 Rust 實作，介面使用 TypeScript 與 React。程式庫沒有 Python 原始檔，建置及執行皆毋須 Python。可直接在執行中心試跑範例，亦可使用自己的設定與資料。詳見[更新紀錄](docs/CHANGELOG.md#240)。
+v2.4.0 的回測核心及桌面閘道均以純 Rust 實作，介面使用 TypeScript 與 React。可直接在執行中心試跑範例，亦可使用自己的設定與資料。詳見[更新紀錄](docs/CHANGELOG.md#240)。
 
 lo2cin4bt 不涉及任何投資建議。
 
@@ -37,11 +37,11 @@ https://github.com/user-attachments/assets/1e16559e-0ee9-4964-b7a8-c1941e7bb109
 
 ## ⚡ 三步快速開始
 
-1. 從 [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases) 下載 `lo2cin4bt-v2.4.0-windows-x64.zip`。壓縮檔為 26.10 MiB，解壓縮後為 65.16 MiB，共 153 個檔案。
-2. 將整個 ZIP 解壓縮至可寫入的資料夾，連同同目錄的 `engine_service_cli.exe` 保留，然後**雙擊 `lo2cin4bt.exe`**。
+1. 下載 [`lo2cin4bt-v2.4.0-windows-x64.zip`](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip)。GitHub 的「Code → Download ZIP」只包含原始碼。
+2. 在 ZIP 上按右鍵，選擇「全部解壓縮」至新資料夾。開啟該資料夾，直接雙擊 **`lo2cin4bt.exe`**。請保留同一層的 `engine_service_cli.exe` 和其他檔案。
 3. 開啟「執行中心」，在「內置」清單勾選 QQQ 日線簡單移動平均線（SMA）穿越範例，按「執行回測批次」。
 
-免安裝版不含 Python 或 Node.js，亦毋須安裝開發工具。桌面視窗使用 Windows 的 WebView2 執行階段。一鍵報告截圖由 Rust 透過 Chrome DevTools Protocol（CDP）驅動系統上的 Microsoft Edge，找不到 Edge 時可使用 Chrome。亦可用 `LO2CIN4BT_BROWSER_EXE` [指定瀏覽器](Troubleshooting.md#one-click-screenshots)。
+桌面視窗使用 Windows 的 WebView2 執行階段。一鍵報告截圖由 Rust 透過 Chrome DevTools Protocol（CDP）驅動系統上的 Microsoft Edge，找不到 Edge 時可使用 Chrome。亦可用 `LO2CIN4BT_BROWSER_EXE` [指定瀏覽器](Troubleshooting.md#one-click-screenshots)。
 
 ## ✅ 新手做得到的事
 
