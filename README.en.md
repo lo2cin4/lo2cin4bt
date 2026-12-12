@@ -1,76 +1,93 @@
-# lo2cin4bt
-
-[繁體中文](README.md) · [Download for Windows x64 (v2.4.0, portable)](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip) · [Changelog](docs/CHANGELOG.md)
-
-![lo2cin4bt backtesting platform](assets/readme/lo2cin4btneon.jpg)
-
-## What is lo2cin4bt?
-
-**Would buying QQQ when a short moving average crosses above a longer one have beaten simply holding QQQ?**
-
-lo2cin4bt is a desktop backtesting platform by lo2cin4. Its Rust engine runs on your computer. Use historical prices to simulate trades, check returns after costs, and see how far your portfolio fell from its peak. Then compare the results with buying and holding the same asset.
-
-You can try the built-in strategies without writing code. To test your own idea, describe your trading rules in plain language and ask AI to help prepare the backtest.
+<p align="center">
+  <img src="assets/readme/lo2cin4btneon.jpg" alt="lo2cin4bt" width="360">
+</p>
 
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-## Run your first backtest with QQQ
+[Download Windows x64 · v2.4.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
 
-The example needs internet access to fetch daily prices from Yahoo Finance. You can run it without a brokerage account or an AI key. The portable app supports **Windows 10 and 11 on x64**. A macOS version is not yet available.
+# lo2cin4bt
 
-1. **Open the app.** [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip), right-click it and choose **Extract All**. Open the extracted folder and double-click **`lo2cin4bt.exe`** at the top level. Keep the other files in place.
-2. **Run the example.** In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**.
-3. **View the results.** When the run finishes, click **Open Metrics**, select your QQQ run and open **Parameter Matrix** to compare 20 moving average pairs.
+**AI-assisted quantitative research and backtesting**
+
+lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy to AI, compare parameters on your desktop, test the strategy on later data and combine strategies into a portfolio.
+
+## Research strategies with AI
+
+### Use your existing IDE subscription
+
+If your IDE's AI assistant can read and edit project files, you can use your existing subscription to develop strategies without setting up an API key in lo2cin4bt.
+
+In your IDE, choose **Clone Repository** and paste `https://github.com/lo2cin4/lo2cin4bt.git`. Open the project and ask your assistant to read [AGENTS.md](AGENTS.md) and [SKILL.md](skills/lo2cin4bt/SKILL.md) first.
+
+`AGENTS.md` tells the assistant where to save strategies and find results. The project includes dedicated skills for [strategy design](skills/lo2cin4bt-strategy-builder/SKILL.md), [running backtests](skills/lo2cin4bt-backtesting/SKILL.md) and [performance analysis](skills/lo2cin4bt-performance-analysis/SKILL.md).
+
+**Example prompt · QQQ moving average crossover**
+
+> Create a new configuration based on the built-in QQQ daily moving average crossover example. Use 20, 30, 40 and 50 days for the short average and 120, 150, 180, 210 and 240 days for the long average. Test all 20 pairs using the original fees and slippage. Compare returns and maximum drawdown against buying and holding QQQ.
+
+If your assistant can run local commands, follow the [build guide](docs/INSTALL.md#building-from-source-path-b) to run backtests directly from the IDE. If you use the portable app, save the new strategy file in `workspace/runs/` under the folder containing `lo2cin4bt.exe`, then select it in **Run Center**.
+
+### Use AI Copilot in the desktop app
+
+Press **`Ctrl+L`**, choose a provider and model, and enter an API key if required. Ask Copilot to help interpret your results. Your provider's API usage terms apply separately from your IDE subscription. Keep passwords and keys out of chat.
+
+## Features
+
+### Backtesting and performance analysis
+
+Simulate trades with fees and slippage. Compare the strategy's equity curve with a buy-and-hold benchmark, inspect annualized returns, Sharpe ratio and maximum drawdown, and review individual trades.
+
+![Backtest results and buy-and-hold benchmark](assets/readme/en/04-backtest-detail.png)
+
+### Parameter Matrix
+
+Test many parameter combinations in one run. Use the heatmap to see how much returns and drawdowns change when you adjust one setting, such as the short moving average from 20 to 30 days.
+
+### Walk-forward analysis (WFA)
+
+Select parameters on one period of historical data and test them on the next, unseen period. Repeat across successive windows to see how the strategy performs under different market conditions.
+
+### Strategy Allocation
+
+Combine saved strategies, assign portfolio weights and choose when to rebalance. Compare the portfolio's risk and return with each strategy on its own.
 
 <details>
-<summary>Where do I select the example? See Run Center</summary>
+<summary>View Strategy Allocation</summary>
 
-![Built-in examples and the run button in Run Center](assets/readme/en/02-run-center-first-run.png)
+![Strategy weights and portfolio performance](assets/readme/en/06-compositions.png)
 
 </details>
 
-> **Can't find the app?** GitHub's **Code → Download ZIP** contains only source code. Get `lo2cin4bt-v2.4.0-windows-x64.zip` from the [release page](https://github.com/lo2cin4/lo2cin4bt/releases/tag/v2.4.0).
+## Market data
 
-## Read the results
-
-Start with the **20-day and 120-day** pair. The strategy buys QQQ when the average closing price over the last 20 trading days crosses above the 120-day average. It sells when the shorter average crosses back below.
-
-Now compare that with **30 days and 120 days**. How did changing just the shorter average affect trade frequency and returns?
-
-| Question | What to check |
+| Source | Coverage |
 | --- | --- |
-| Did the strategy beat holding QQQ? | Compare the strategy and buy-and-hold curves in the backtest details. Look for periods when the two diverged. |
-| How far did the portfolio fall from its peak? | Check maximum drawdown. For example, a drop from $100,000 to $80,000 is a 20% drawdown. |
-| Did a shorter average lead to more trading? | Compare trade counts and total costs, then inspect individual trades. |
-| Did only one pair perform well? | Check nearby pairs in the parameter matrix. Then try walk-forward analysis (WFA) to select parameters on earlier data and test them on a later period. |
+| <img src="assets/readme/logos/yfinance.svg" height="20" alt="Yahoo Finance"> Yahoo Finance | Stocks and ETFs |
+| <img src="assets/readme/logos/binance.svg" height="20" alt="Binance"> Binance | Crypto spot and perpetual futures |
+| <img src="assets/readme/logos/coinbase.svg" height="20" alt="Coinbase"> Coinbase | Crypto spot |
+| <img src="assets/readme/logos/futu-display.svg" height="20" alt="Futu"> Futu | Hong Kong and US market data via Futu OpenD |
+| <img src="assets/readme/logos/ibkr-icon.png" height="20" alt="Interactive Brokers"> Interactive Brokers | Historical data via TWS or IB Gateway |
+| <img src="assets/readme/logos/files.svg" height="20" alt="Local files"> Local files | CSV and Parquet |
 
-![Backtest details comparing the strategy with a buy-and-hold benchmark](assets/readme/en/04-backtest-detail.png)
+Futu and Interactive Brokers connections are read-only and require the appropriate market data permissions.
 
-## Try your own idea with AI
+## Quick start
 
-Press **`Ctrl+L`** to open AI Copilot. Under **API Key**, choose a provider and enter a key if required. Select a model and test the connection. Try this prompt:
+**Windows 10 or 11 on x64** · No installation required · No macOS build yet
 
-> Help me backtest a moving average strategy on daily BTCUSDT prices. Buy when the 20-day average crosses above the 120-day average and sell when it crosses below. Before preparing the settings, ask me about the date range, starting capital, fees and slippage.
+1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip), right-click it and choose **Extract All**.
+2. Open the extracted folder and double-click **`lo2cin4bt.exe`** at the top level. Keep the other files in place.
+3. In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**. When it finishes, click **Open Metrics**.
 
-Backtests run locally. AI requests go to the service you select. Keep passwords, API keys and private data out of your messages.
-
-## What else can you try?
-
-- **Explore other strategies.** The app includes 11 backtest examples and 11 walk-forward examples covering crypto, stocks and ETFs. Try rotating between sector ETFs each month or rebalancing a portfolio once a year.
-- **Combine strategies.** In **Strategy Allocation**, select two saved strategies and assign half your capital to each. Compare the combined return and maximum drawdown with each strategy on its own.
-- **Use your own data.** Put CSV or Parquet files in `workspace/datasets/`. You can also use Yahoo Finance, Binance or Coinbase. For Futu or Interactive Brokers data, start Futu OpenD, TWS or IB Gateway and check your market data permissions.
-
-<details>
-<summary>See Strategy Allocation</summary>
-
-![Strategy weights and historical portfolio performance](assets/readme/en/06-compositions.png)
-
-</details>
+The app includes 11 backtest examples and 11 walk-forward examples. The QQQ example needs internet access to Yahoo Finance. You can run it without a brokerage account or an AI key.
 
 ## Guides and community
 
-[Installation and first run](docs/INSTALL.md) · [Custom backtests](docs/backtest-config-and-contracts.md) · [Troubleshooting](Troubleshooting.md) · [All documentation](docs/README.md)
+[Installation](docs/INSTALL.md) · [Custom strategies](docs/backtest-config-and-contracts.md) · [Troubleshooting](Troubleshooting.md) · [Documentation](docs/README.md) · [Changelog](docs/CHANGELOG.md)
 
-Ask questions or share your research on [Telegram](https://t.me/lo2cin4group) or [Discord](https://discord.gg/sSnZuq3DNu).
+[Telegram](https://t.me/lo2cin4group) · [Discord](https://discord.gg/sSnZuq3DNu)
 
-lo2cin4bt is for research only and does not place orders. Historical results do not predict future performance or constitute investment advice. The [CC BY-NC 4.0 license](LICENSE) permits noncommercial use only.
+## License and disclaimer
+
+lo2cin4bt is licensed for noncommercial use under [CC BY-NC 4.0](LICENSE). The platform is for research only and does not place live orders. Historical results do not predict future performance or constitute investment advice.
