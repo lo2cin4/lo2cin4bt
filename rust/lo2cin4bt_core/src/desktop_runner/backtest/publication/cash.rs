@@ -80,16 +80,10 @@ pub(in crate::desktop_runner) fn bind_stock_source(
         }
         // Receipts live alongside the sealed bundle and are committed with the run.
         let root = bundle.parent().ok_or("Missing source receipt root")?;
-        let source = binding["source_cache_units"]
-            .as_array()
-            .ok_or("Missing stock source receipts")?;
-        let tail = binding["basis_tail"]["receipts"]
-            .as_array()
-            .ok_or("Missing stock basis tail receipts")?;
-        for receipt in source.iter().chain(tail) {
-            let path = Path::new(string(&receipt["path"])?);
-            let relative = path.strip_prefix(root).map_err(error)?;
-            let (_, hash) = measure(&fenced(root, relative)?, canceled)?;
+        use crate::market_data_kernel::stock_receipts::{location, receipts};
+        for receipt in receipts(binding)? {
+            let relative = location(receipt, root)?;
+            let (_, hash) = measure(&fenced(root, &relative)?, canceled)?;
             if hash.trim_start_matches("sha256:") != string(&receipt["sha256"])? {
                 return Err("Stock source receipt hash differs".into());
             }

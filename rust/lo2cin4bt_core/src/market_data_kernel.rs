@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 mod stock_basis_actions;
+pub(crate) mod stock_receipts;
+pub mod vintage;
 pub(crate) mod stock_share_units;
 pub(crate) use stock_basis_actions::{StockBasisRow, read_stock_basis_rows, read_stock_basis_rows_with_cancellation, for_each_cancellable_batch, append_stock_basis_batch, first_dividend_settlement_session, require_stock_action_coverage};
 mod contracts;
