@@ -18,15 +18,15 @@ lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy
 
 If your IDE's AI assistant can read and edit project files, you can use your existing subscription to develop strategies without setting up an API key in lo2cin4bt.
 
-In your IDE, choose **Clone Repository** and paste `https://github.com/lo2cin4/lo2cin4bt.git`. Open the project and ask your assistant to read [AGENTS.md](AGENTS.md) and [SKILL.md](skills/lo2cin4bt/SKILL.md) first.
+Extract the Windows portable ZIP. In your IDE, choose **Open Folder** and select the folder containing both `lo2cin4bt.exe` and `AGENTS.md`.
 
-`AGENTS.md` tells the assistant where to save strategies and find results. The project includes dedicated skills for [strategy design](skills/lo2cin4bt-strategy-builder/SKILL.md), [running backtests](skills/lo2cin4bt-backtesting/SKILL.md) and [performance analysis](skills/lo2cin4bt-performance-analysis/SKILL.md).
+Ask your assistant to read `AGENTS.md` and the AI manual at `docs/ai/AI_MANUAL_SKILL.md`. Four bundled skills guide it through the research workflow, strategy design, backtesting and performance analysis.
 
 **Example prompt · QQQ moving average crossover**
 
-> Create a new configuration based on the built-in QQQ daily moving average crossover example. Use 20, 30, 40 and 50 days for the short average and 120, 150, 180, 210 and 240 days for the long average. Test all 20 pairs using the original fees and slippage. Compare returns and maximum drawdown against buying and holding QQQ.
+> Read AGENTS.md first. Create a new configuration based on the built-in QQQ daily moving average crossover example. Use 20, 30, 40 and 50 days for the short average and 120, 150, 180, 210 and 240 days for the long average. Test all 20 pairs using the original fees and slippage. Compare returns and maximum drawdown against buying and holding QQQ.
 
-If your assistant can run local commands, follow the [build guide](docs/INSTALL.md#building-from-source-path-b) to run backtests directly from the IDE. If you use the portable app, save the new strategy file in `workspace/runs/` under the folder containing `lo2cin4bt.exe`, then select it in **Run Center**.
+Double-click `lo2cin4bt.exe`. If your assistant can run local commands, ask it to run the backtest. You can also have it save the strategy in `workspace/runs/` and select it in **Run Center**.
 
 ### Use AI Copilot in the desktop app
 

@@ -1,6 +1,6 @@
 # Strategy Config Fields
 
-Preferred user-editable backtest configs use `strategy_run`. Validation workflow configs use `wfa_run` and reference a reusable strategy run instead of duplicating it. For custom workspace runs, put the executable strategy config in `workspace/runs/` and set `strategy_run_path` to an explicit repo-relative path such as `workspace/runs/my-strategy.json`; do not use a bare filename.
+Preferred user-editable backtest configs use `strategy_run`. Validation workflow configs use `wfa_run` and reference a reusable strategy run instead of duplicating it. For custom workspace runs, put the executable strategy config in `workspace/runs/` and set `strategy_run_path` to an explicit project-root-relative path such as `workspace/runs/my-strategy.json`; do not use a bare filename.
 
 ## Required Thinking Before Writing Config
 
@@ -20,7 +20,7 @@ Collect:
 - Risk gates.
 - Parameter domains, if any.
 
-If any item is ambiguous, ask before writing. If the repo has no implementation evidence for the requested behavior, mark it unsupported.
+If any item is ambiguous, ask before writing. If the available contracts and examples provide no evidence for the requested behavior, mark it unsupported.
 
 For naming and frontend summary behavior, also apply
 `strategy-identity-and-summary.md`. `platform.display_label` is the concise

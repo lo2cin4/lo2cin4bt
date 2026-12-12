@@ -90,11 +90,14 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $stage $required))) { throw "Missing $required" }
     }
     Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $stage
+    . "$PSScriptRoot/check_portable_ai.ps1"
+    Copy-PortableAi $stage
     @"
 lo2cin4bt v$version for Windows x64
 
 Extract the entire ZIP to a new folder and double-click lo2cin4bt.exe at the top level.
 Use Run Center to select a bundled backtest or walk-forward example.
+For IDE AI, open this folder and ask your assistant to read AGENTS.md and docs/ai/AI_MANUAL_SKILL.md.
 Windows uses Microsoft Edge WebView2 for the desktop window and Microsoft Edge for screenshots.
 The desktop gateway and backtest engine are written in Rust.
 Rust connects directly to Futu OpenD and IBKR TWS/Gateway for read-only market data.
@@ -103,6 +106,7 @@ For custom formula indicators, see workspace/indicators/custom/dual_threshold.js
 
 請將 ZIP 完整解壓縮至新資料夾，直接雙擊第一層的 lo2cin4bt.exe。
 在執行中心選擇內建回測或向前分析範例。
+使用 IDE 的 AI 助手時，請開啟此資料夾，讓助手先讀 AGENTS.md 及 docs/ai/AI_MANUAL_SKILL.md。
 桌面視窗使用 Microsoft Edge WebView2，螢幕截圖使用 Microsoft Edge。
 桌面閘道與回測引擎以 Rust 開發。
 Rust 可直接連接 Futu OpenD 和 IBKR TWS/Gateway，僅供讀取市場資料。

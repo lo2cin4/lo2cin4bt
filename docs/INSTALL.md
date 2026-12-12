@@ -9,7 +9,7 @@ portable app from source.
 
 1. Download `lo2cin4bt-v2.4.0-windows-x64.zip` and its `.zip.sha256` file from
    [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases). The release
-   archive is 26.84 MiB and expands to 153 files totaling 65.16 MiB.
+   archive is 26.85 MiB and expands to 162 files totaling 65.19 MiB.
 2. [Check the checksum](../Troubleshooting.md#portable-zip-and-smartscreen).
    Choose **Extract All** to unpack the ZIP into a new folder. Keep `engine_service_cli.exe`,
    `plotter/`, the contracts and the workspace beside `lo2cin4bt.exe`.
@@ -73,6 +73,14 @@ a running, authorized local gateway only when you choose those data sources.
 執行中心直接讀取 11 份內建策略與 11 份前向分析（WFA）設定。自訂策略及 WFA 請分別存入上述資料夾，並以相對於專案根目錄的路徑指定策略。自訂指標可直接寫入公式或引用 [JSON 範例](../workspace/indicators/custom/dual_threshold.json)。使用券商歷史行情時，請先確認[本機閘道與資料權限](../Troubleshooting.md#broker-connections)。
 
 ## AI Assistant Setup
+
+**IDE assistant** — Open the extracted folder containing `lo2cin4bt.exe` in your IDE.
+Ask your assistant to read `AGENTS.md` and `docs/ai/AI_MANUAL_SKILL.md`.
+The ZIP includes the four research skills. Start the app before requesting a backtest.
+
+**IDE 助手**　以 IDE 開啟解壓後包含 `lo2cin4bt.exe` 的資料夾，請 AI 先讀取 `AGENTS.md` 和 `docs/ai/AI_MANUAL_SKILL.md`。免安裝版已包含四份研究 Skills。請先開啟程式，再請 AI 執行回測。
+
+**AI Copilot**
 
 Open AI Copilot with `Ctrl+L`, choose a provider under **API Key**, supply your
 own key if required, select a discovered model and use **Test Connection**.

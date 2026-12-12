@@ -18,15 +18,15 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 只要 IDE 內的 AI 助手支援讀寫專案檔案，就可以沿用現有訂閱來編寫策略，毋須在 lo2cin4bt 另設 API 金鑰。
 
-在 IDE 選擇 **Clone Repository**，貼上 `https://github.com/lo2cin4/lo2cin4bt.git`，開啟專案後請 AI 先讀取 [AGENTS.md](AGENTS.md) 和 [SKILL.md](skills/lo2cin4bt/SKILL.md)。
+完整解壓縮 Windows 免安裝版，在 IDE 選擇 **開啟資料夾**，開啟有 `lo2cin4bt.exe` 和 `AGENTS.md` 的那一層。
 
-`AGENTS.md` 告訴 AI 在哪裏建立策略和查找結果。專案的 Skills 則提供[策略編寫](skills/lo2cin4bt-strategy-builder/SKILL.md)、[執行回測](skills/lo2cin4bt-backtesting/SKILL.md)及[績效分析](skills/lo2cin4bt-performance-analysis/SKILL.md)的操作指引。
+請 AI 先讀取 `AGENTS.md` 和 AI 操作手冊 `docs/ai/AI_MANUAL_SKILL.md`。隨附的四份 Skills 會引導 AI 編寫策略、執行回測及分析結果。
 
 **策略示例 · QQQ 雙均線回測**
 
-> 參考內置的 QQQ 日線均線交叉策略，建立一份新設定。短均線用 20、30、40、50 天，長均線用 120、150、180、210、240 天。測試全部 20 組配搭，保留原有手續費和滑點，並比較每組策略與一直持有 QQQ 的回報和最大回撤。
+> 先讀 AGENTS.md，參考內置的 QQQ 日線均線交叉策略，建立一份新設定。短均線用 20、30、40、50 天，長均線用 120、150、180、210、240 天。測試全部 20 組配搭，保留原有手續費和滑點，並比較每組策略與一直持有 QQQ 的回報和最大回撤。
 
-若 AI 助手可執行本機指令，並已按[建置指南](docs/INSTALL.md#building-from-source-path-b)準備好環境，就能直接在 IDE 內執行回測。若使用免安裝版，將設定檔放到 `lo2cin4bt.exe` 所在資料夾的 `workspace/runs/`，再到「執行中心」選取。
+雙擊 `lo2cin4bt.exe` 後，若 AI 助手有權執行本機指令，便可請它直接回測。你也可以讓 AI 把策略存到 `workspace/runs/`，再到「執行中心」選取並執行。
 
 ### 用桌面版 AI Copilot
 

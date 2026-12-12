@@ -21,6 +21,8 @@ $root = Join-Path $scratch 'extracted'
 Write-Host "Clean extraction: $root"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $root)
+. "$PSScriptRoot/check_portable_ai.ps1"
+Test-PortableAi $root
 if (!(Test-Path -LiteralPath (Join-Path $root 'lo2cin4bt.exe') -PathType Leaf)) {
     throw 'lo2cin4bt.exe must be at the ZIP root, without a wrapper directory.'
 }

@@ -1,0 +1,60 @@
+# 免安裝版 AI 操作手冊
+
+## 第一次使用
+
+1. 完整解壓縮 Windows ZIP。用 IDE 的「開啟資料夾」選擇同時有 `lo2cin4bt.exe` 和 [AGENTS.md](../../AGENTS.md) 的那一層。
+2. 用已訂閱的 IDE 助手開啟對話，讓它讀寫這個資料夾。用 IDE 編寫策略毋須另設 lo2cin4bt API 金鑰。應用程式內的 Copilot 另行設定。
+3. 可直接貼上以下要求。想先看設定，就保留最後一句。
+
+> 先讀 AGENTS.md 和相關 Skills。參考內置 QQQ 日線雙均線矩陣，短線用 20、30、40、50 天，長線用 120、150、180、210、240 天。保留原本的交易成本，把 20 組設定另存為 workspace/runs/qqq-study.json。先解釋買賣時點，暫時不要執行。
+
+範例在 [examples](../../backtester/contracts/strategy/examples/)，策略檔為 `strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`，向前分析範例為 `wfa-run-qqq-yfinance-daily-sma-cross-example.json`。
+
+## 執行及比較
+
+雙擊 `lo2cin4bt.exe`，在「執行中心」選擇工作區內的新設定並執行。若助手有本機指令權限，也可在程式開啟後請它代為操作。
+
+> 執行剛才的設定，列出成功及失敗的組合。比較各組與一直持有 QQQ 的回報和最大回撤，指出結果對哪些參數最敏感。請附上 run_id。
+
+> 沿用內置 WFA 範例的視窗和選參方式，引用 workspace/runs/qqq-study.json，另存為 workspace/wfa/qqq-study.json。執行後逐窗比較樣本外表現。
+
+## 給 IDE 助手的本機操作步驟
+
+在解壓根目錄使用 PowerShell。先核對程式和設定屬於目前資料夾。下例只提交一份設定。WFA 請把 `$module` 改為 `'wfa'`，`$path` 改為 `'workspace/wfa/qqq-study.json'`。如果無法連線或找不到檔案，檢查程式是否已開啟、設定是否已儲存，再到執行中心核對。不要把要求轉送至其他主機。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$api = 'http://127.0.0.1:2424/api/app'
+$module = 'autorunner'
+$path = 'workspace/runs/qqq-study.json'
+$full = (Resolve-Path -LiteralPath $path).Path
+if ((Invoke-RestMethod "$api/health" -TimeoutSec 5).status -ne 'ok') { throw 'App unavailable' }
+$catalog = Invoke-RestMethod "$api/run-center/configs" -TimeoutSec 15
+$entry = @($catalog.$module | Where-Object { $_.value -eq $full })
+if ($entry.Count -ne 1) { throw 'Check the open folder and configuration' }
+$entry[0].raw_config | ConvertTo-Json -Depth 100
+```
+
+確認設定符合使用者要求且獲准執行後，才在同一工作階段提交。保留批次編號，逾時後查詢原批次。
+
+```powershell
+$headers = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString('N') }
+$json = @{ module = $module; config_paths = @($path) } | ConvertTo-Json
+$batch = Invoke-RestMethod "$api/batches" -Method Post -Headers $headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30
+$id = $batch.batch_id
+if (!$id) { throw 'Missing batch ID' }
+Write-Output "Batch $id"
+$until = (Get-Date).AddMinutes(5)
+do {
+    Start-Sleep -Seconds 2
+    $state = Invoke-RestMethod "$api/batches/$id" -TimeoutSec 20
+} until ($state.completed_at -or (Get-Date) -ge $until)
+$job = $state.jobs[0]
+if ($state.status -ne 'completed' -or $job.status -ne 'completed') { $state; throw "Check batch $id" }
+$run = $job.run_id
+$result = Get-Content -LiteralPath "outputs/app/result_packages/$run.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+if (!$run -or $result.run_id -ne $run -or $result.status -ne 'committed') { throw 'Unverified result' }
+Write-Output "Verified run $run"
+```
+
+從 `outputs/app/run_snapshots/<run_id>/` 核對實際設定。一般回測可讀取 `GET /api/app/metrics/<run_id>/overview?projection=header` 核對候選組合。WFA 使用對應的樣本外結果。依[績效分析](../../skills/lo2cin4bt-performance-analysis/SKILL.md)解讀，缺少資料時列明限制。

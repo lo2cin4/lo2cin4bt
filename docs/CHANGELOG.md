@@ -12,7 +12,7 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ### 繁體中文
 
-- **Windows x64 免安裝版**。`lo2cin4bt-v2.4.0-windows-x64.zip` 為 26.84 MiB，解壓縮後為 65.16 MiB，共 153 個檔案。完整解壓縮後雙擊 `lo2cin4bt.exe`，保留同目錄的 `engine_service_cli.exe`。
+- **Windows x64 免安裝版**。`lo2cin4bt-v2.4.0-windows-x64.zip` 為 26.85 MiB，解壓縮後為 65.19 MiB，共 162 個檔案。內附 IDE 助手指引、四份研究 Skills 和 AI 操作手冊。完整解壓縮後雙擊 `lo2cin4bt.exe`，保留同目錄的 `engine_service_cli.exe`。
 - **純 Rust 核心與桌面閘道**。介面使用 TypeScript 與 React。Rust 原生處理 71／71 條公開 HTTP API 路由，執行並發布 11／11 份內建策略及 11／11 份前向分析（WFA）設定，亦處理策略資金組合、所選候選重播、基準目錄及認證匯入。
 - **原生券商行情**。Rust 透過 TCP 直接連接 Futu OpenD 與 IBKR TWS／IB Gateway，僅讀取歷史行情。使用者仍須啟動閘道並具備相應資料權限。
 - **公式指標**。以可組合的 Rust 公式語言取代舊式指標外掛。可在計算欄位直接寫入公式，或引用 `workspace/indicators/custom/` 下的 JSON 定義。
@@ -22,7 +22,7 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ### English
 
-- **Portable Windows x64 release**. The 26.84 MiB `lo2cin4bt-v2.4.0-windows-x64.zip` expands to 153 files totaling 65.16 MiB. Extract everything and double-click `lo2cin4bt.exe`. Keep `engine_service_cli.exe` beside it.
+- **Portable Windows x64 release**. The 26.85 MiB `lo2cin4bt-v2.4.0-windows-x64.zip` expands to 162 files totaling 65.19 MiB. Includes IDE assistant instructions, four research skills and an AI manual. Extract everything and double-click `lo2cin4bt.exe`. Keep `engine_service_cli.exe` beside it.
 - **100% Rust core and desktop gateway**. The UI uses TypeScript and React. Rust handles 71/71 public HTTP API routes, executes and publishes 11/11 bundled strategies and 11/11 WFA wrappers, and supports Compositions, selected-candidate replay, Benchmark Catalog and certified import.
 - **Native broker history**. Rust connects directly to Futu OpenD and IBKR TWS or IB Gateway over TCP for read-only historical market data. A running gateway and data permissions are still required.
 - **Formula indicators**. The composable Rust Formula Indicator DSL replaces plugin-based indicators. Write inline expressions or reference JSON definitions under `workspace/indicators/custom/`.
