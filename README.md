@@ -16,7 +16,7 @@ v2.4.0 的回測核心及桌面閘道均以純 Rust 實作，介面使用 TypeSc
 
 lo2cin4bt 不涉及任何投資建議。
 
-https://github.com/user-attachments/assets/1e16559e-0ee9-4964-b7a8-c1941e7bb109
+https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 ## ✨ 為何使用 lo2cin4bt
 
