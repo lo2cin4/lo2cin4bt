@@ -628,12 +628,7 @@ mod tests {
     use super::*;
 
     fn gateway(root: std::path::PathBuf) -> Gateway {
-        let worker = crate::worker::WorkerSupervisor::new(
-            root.clone(),
-            "127.0.0.1:9".parse().unwrap(),
-            String::new(),
-        );
-        Gateway::new(root, worker)
+        Gateway::new(root.clone(), root)
     }
 
     const KEY: &str = "sk-example-private-1234";
@@ -795,7 +790,7 @@ mod tests {
                 use base64::{engine::general_purpose::STANDARD, Engine};
 
                 // The restricted Windows test account can lack a DPAPI profile.
-                // Seed the Python-compatible file representation to exercise
+                // Seed the persisted file representation to exercise
                 // loading, masking, and deletion without relaxing native storage.
                 let existing = json!({"custom": {
                     "scheme": "file_0600_b64_v1", "ciphertext": STANDARD.encode(KEY),
@@ -909,6 +904,31 @@ mod tests {
             .presets
             .iter()
             .all(|preset| preset.default_model.is_empty() && preset.suggested_models.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn local_tools_use_native_reads_and_reject_retired_indicators() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["outputs/app/run_registry", "outputs/app/result_packages", "workspace/runs"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let gateway = gateway(root.path().to_owned());
+        let call = |tool: &str, args: Value| tools::execute(
+            &gateway, "127.0.0.1:2424", tool.to_owned(), args.as_object().unwrap().clone()
+        );
+        for kind in ["backtest", "wfa"] {
+            let result = call("lo2cin4bt_list_runs", json!({"kind":kind})).await.unwrap();
+            assert_eq!(result["runs"], json!([]));
+        }
+        let config = json!({"schema_version":"strategy_run","computed_fields":[{"op":"extension.signal"}]});
+        let validation = call("lo2cin4bt_validate_config", json!({"config_json":config})).await.unwrap();
+        assert_eq!(validation["valid"], false);
+        assert_eq!(validation["error_code"], "unsupported_extension");
+        let path = "workspace/runs/legacy.json";
+        std::fs::write(root.path().join(path), config.to_string()).unwrap();
+        let error = call("lo2cin4bt_run_backtest", json!({"config_paths":[path]})).await.unwrap_err();
+        assert!(error.contains("422") && error.contains("Pure Rust Formula"));
+        assert_eq!(gateway.scheduler().live_status(false)["active_batches"], json!([]));
     }
 
     #[tokio::test]

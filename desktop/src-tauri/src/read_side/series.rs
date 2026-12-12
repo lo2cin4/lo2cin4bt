@@ -5,7 +5,7 @@ use bytes::Bytes;
 use hyper::StatusCode;
 use serde_json::{json, Value};
 
-use super::catalog::python_json;
+use super::catalog::canonical_json;
 use super::filesystem::{file_generation, read, safe_directory, Generation};
 use super::metrics::verified_json;
 use super::{digest, manifest, Package};
@@ -300,7 +300,7 @@ impl CurveSource<'_> {
         }
         let data = &envelope["value"];
         let mut canonical = String::new();
-        python_json(data, &mut canonical)?;
+        canonical_json(data, &mut canonical)?;
         if digest(canonical.as_bytes()) != id {
             canonical.push_str("\0chart_xy");
             if digest(canonical.as_bytes()) != id {
@@ -347,7 +347,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn samples_like_python_including_even_midpoints_and_terminal_point() {
+    fn sampling_rounds_midpoints_to_even_and_keeps_terminal_point() {
         assert_eq!(sample_indices(6, 3), [0, 2, 5]);
         assert_eq!(sample_indices(8, 3), [0, 4, 7]);
     }

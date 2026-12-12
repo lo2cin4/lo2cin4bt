@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::{json, value::RawValue, Value};
 
 use super::{fits_ascii_json, registry};
-use crate::read_side::catalog::python_json;
+use crate::read_side::catalog::canonical_json;
 use crate::read_side::filesystem::read;
 use crate::read_side::ordered_json::{compact, fields, object};
 use crate::read_side::series::{track, unchanged, Evidence};
@@ -227,7 +227,7 @@ fn set_params(candidate: &mut Candidate, raw: &str) -> Option<()> {
     let value = decode(ordered.as_bytes())?;
     value.as_object()?;
     let mut canonical = String::new();
-    python_json(&value, &mut canonical)?;
+    canonical_json(&value, &mut canonical)?;
     if let Some((_, old)) = &candidate.parameters {
         if old != &canonical {
             return None;
@@ -248,7 +248,7 @@ fn query_matches(id: &str, label: &str, params: &str, query: &str) -> Option<boo
         return Some(true);
     }
     let parsed = decode(params.as_bytes())?;
-    // Composite Python repr and Unicode NFKC/casefold belong to the worker.
+    // Search supports scalar parameters and ASCII labels.
     if !id.is_ascii()
         || !label.is_ascii()
         || !params.is_ascii()
@@ -273,7 +273,7 @@ fn query_matches(id: &str, label: &str, params: &str, query: &str) -> Option<boo
             }
             _ => {
                 let mut output = String::new();
-                python_json(value, &mut output)?;
+                canonical_json(value, &mut output)?;
                 output
             }
         });

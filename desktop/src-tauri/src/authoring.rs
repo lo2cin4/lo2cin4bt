@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 use bytes::Bytes;
 use chrono::{Local, SecondsFormat, Timelike, Utc};
 use http_body_util::{BodyExt, Full};
-use hyper::{header, Method, Request, StatusCode, Uri};
+use hyper::{header, Method, Request, StatusCode};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -184,18 +184,9 @@ impl Authoring {
                 Ok(opened) => opened,
                 Err(failure) => return finish(Err(failure)),
             };
-            let validated = preflight(gateway, &root, &opened.path, &payload, &parts.headers).await;
-            if validated.status() != StatusCode::OK {
-                return validated;
-            }
-            let Some(proof) = validated
-                .into_body()
-                .collect()
-                .await
-                .ok()
-                .and_then(|body| serde_json::from_slice(&body.to_bytes()).ok())
-            else {
-                return error(StatusCode::BAD_GATEWAY, "Invalid strategy preflight response");
+            let proof = match preflight(&root, &opened.path, &payload).await {
+                Ok(proof) => proof,
+                Err(response) => return response,
             };
             return blocking(move || {
                 opened.save(&root, string(&payload["content"]).as_bytes(), proof)
@@ -210,7 +201,10 @@ impl Authoring {
                 Ok(path) => path,
                 Err(failure) => return finish(Err(failure)),
             };
-            return preflight(gateway, &root, &path, &payload, &parts.headers).await;
+            return match preflight(&root, &path, &payload).await {
+                Ok(proof) => json_response(&proof),
+                Err(response) => response,
+            };
         }
         blocking(move || match action {
             Action::OpenWorkspace | Action::OpenFolder => open_folder(
@@ -225,44 +219,18 @@ impl Authoring {
     }
 }
 
-async fn preflight(
-    gateway: &Gateway,
-    root: &Path,
-    path: &Path,
-    payload: &Value,
-    headers: &header::HeaderMap,
-) -> GatewayResponse {
+async fn preflight(root: &Path, path: &Path, payload: &Value) -> std::result::Result<Value, GatewayResponse> {
     let selected = path.to_owned();
     let root = root.to_owned();
     let content = string(&payload["content"]).to_owned();
     let result = tokio::task::spawn_blocking(move || preflight_content(&root, &selected, &content)).await;
     match result {
-        Ok(Ok(proof)) => finish(proof),
-        Err(_) => finish(Err(internal())),
-        Ok(Err(CompilerFailure::Invalid(error))) => finish(Err(bad(string(&error["message"])))),
-        Ok(Err(CompilerFailure::Unavailable(message))) => error(StatusCode::BAD_GATEWAY, &message),
-        Ok(Err(CompilerFailure::UnsupportedExtension)) => {
-            let mut validation_request = Request::new(
-                Full::new(Bytes::from(
-                    json!({"config_path": path, "content": payload["content"]}).to_string(),
-                ))
-                .map_err(|never| match never {})
-                .boxed_unsync(),
-            );
-            *validation_request.method_mut() = Method::POST;
-            *validation_request.uri_mut() =
-                Uri::from_static("/api/app/run-center/strategy-config/preflight");
-            let outgoing = validation_request.headers_mut();
-            for key in [header::HOST, header::ORIGIN] {
-                if let Some(value) = headers.get(&key) {
-                    outgoing.insert(key, value.clone());
-                }
-            }
-            outgoing.insert(
-                header::CONTENT_TYPE,
-                header::HeaderValue::from_static("application/json"),
-            );
-            gateway.proxy(validation_request).await
+        Ok(Ok(proof)) => proof.map_err(|failure| finish(Err(failure))),
+        Err(_) => Err(finish(Err(internal()))),
+        Ok(Err(CompilerFailure::Invalid(error))) => Err(finish(Err(bad(string(&error["message"]))))),
+        Ok(Err(CompilerFailure::Unavailable(message))) => Err(error(StatusCode::BAD_GATEWAY, &message)),
+        Ok(Err(CompilerFailure::Unsupported(code, message))) => {
+            Err(typed_error(StatusCode::UNPROCESSABLE_ENTITY, code, message))
         }
     }
 }
@@ -660,10 +628,10 @@ fn stage_file(path: &Path, suffix: &str, bytes: &[u8]) -> io::Result<tempfile::N
 }
 
 fn stored_name(item: &Value) -> String {
-    py_string(item.get("name"), "")
+    template_string(item.get("name"), "")
 }
 
-fn py_string(value: Option<&Value>, missing: &str) -> String {
+fn template_string(value: Option<&Value>, missing: &str) -> String {
     match value {
         None => missing.into(),
         Some(Value::Null) => "None".into(),
@@ -680,7 +648,7 @@ fn default_name(store: &Map<String, Value>) -> String {
         Some(Value::Number(number)) if number.as_f64() == Some(0.0) => String::new(),
         Some(Value::Array(items)) if items.is_empty() => String::new(),
         Some(Value::Object(items)) if items.is_empty() => String::new(),
-        value => trim(&py_string(value, "")).to_owned(),
+        value => trim(&template_string(value, "")).to_owned(),
     }
 }
 
@@ -823,7 +791,6 @@ fn open_folder(
         "configs" => Some("workspace"),
         "autorunner" | "backtest" | "backtests" => Some("workspace/runs"),
         "wfa" | "walk-forward" => Some("workspace/wfa"),
-        "statanalyser" | "factor" => Some("workspace/statanalyser"),
         "datasets" => Some("workspace/datasets"),
         "features" => Some("workspace/features"),
         "strategies" => Some("workspace/strategies"),
@@ -1002,7 +969,7 @@ fn folder_artifacts<'a>(package: &'a Value, run: &str) -> Result<&'a [Value]> {
         if !row.is_object() {
             return Err(bad("candidate_identity: candidate row is invalid"));
         }
-        let id = py_string(row.get("candidate_id").filter(|value| !value.is_null()), "");
+        let id = template_string(row.get("candidate_id").filter(|value| !value.is_null()), "");
         let id = trim(&id);
         if !PACKAGE_ID.is_match(id) {
             return Err(bad(
@@ -1073,7 +1040,7 @@ fn folder_artifacts<'a>(package: &'a Value, run: &str) -> Result<&'a [Value]> {
         if !id.is_null() && !id.as_str().is_some_and(|id| ids.contains(id)) {
             return Err(bad(format!(
                 "candidate_identity: {}",
-                py_string(Some(id), "")
+                template_string(Some(id), "")
             )));
         }
     }

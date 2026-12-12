@@ -3,11 +3,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{header, Method, Request};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use tokio::time::{timeout, Instant};
 
-use crate::gateway::{Gateway, GatewayBody, GatewayResponse, WORKER_TOOL_HEADER, WORKER_VALIDATE};
+use crate::gateway::{Gateway, GatewayBody, GatewayResponse};
 use crate::strategy_compiler::{self, Failure as CompilerFailure};
 
 type ToolResult = Result<Value, String>;
@@ -36,7 +35,7 @@ async fn decode(response: GatewayResponse, method: &Method, path: &str) -> ToolR
     serde_json::from_slice(&bytes).map_err(|_| "Local app returned invalid JSON.".into())
 }
 
-async fn worker(
+async fn local_api(
     gateway: &Gateway,
     host: &str,
     method: Method,
@@ -48,9 +47,6 @@ async fn worker(
         .uri(path)
         .header(header::HOST, host)
         .header(header::ACCEPT, "application/json");
-    if path == WORKER_VALIDATE {
-        request = request.header(WORKER_TOOL_HEADER, "validate-config");
-    }
     let body = match payload {
         Some(payload) => {
             let payload = payload.to_string();
@@ -69,7 +65,7 @@ async fn worker(
         .body(body)
         .map_err(|_| "Invalid local app request.")?;
     timeout(Duration::from_secs(30), async {
-        decode(gateway.proxy(request).await, &method, path).await
+        decode(gateway.api(request).await, &method, path).await
     })
     .await
     .map_err(|_| format!("Timed out calling {method} {path}."))?
@@ -146,15 +142,10 @@ pub(super) async fn execute(
             focus(gateway, payload).await
         }
         "lo2cin4bt_validate_config" => {
-            let input = args.clone();
             let root = gateway.root().to_owned();
-            match tokio::task::spawn_blocking(move || validate_config(&root, &input))
-                .await.map_err(|e| e.to_string())??
-            {
-                Some(result) => Ok(result),
-                None => worker(gateway, host, Method::POST, WORKER_VALIDATE,
-                    Some(fields(&args, &["config_path", "config_json"]))).await,
-            }
+            let product = gateway.product_root().to_owned();
+            tokio::task::spawn_blocking(move || validate_config(&root, &product, &args))
+                .await.map_err(|e| e.to_string())?
         }
         "lo2cin4bt_list_runs" => list_runs(gateway, host, &args).await,
         "lo2cin4bt_get_run_summary" => run_summary(gateway, host, &args).await,
@@ -163,7 +154,7 @@ pub(super) async fn execute(
     }
 }
 
-fn validate_config(root: &std::path::Path, args: &Value) -> Result<Option<Value>, String> {
+fn validate_config(root: &std::path::Path, product: &std::path::Path, args: &Value) -> ToolResult {
     let path = args["config_path"].as_str().filter(|s| !s.is_empty());
     let inline = args.get("config_json").filter(|v| !v.is_null());
     let (source, content) = match (path, inline) {
@@ -171,7 +162,11 @@ fn validate_config(root: &std::path::Path, args: &Value) -> Result<Option<Value>
         (None, None) => return Err("Either config_path or config_json is required.".into()),
         (None, Some(config)) => (None, config.to_string()),
         (Some(path), None) => {
-            let path = root.join(path);
+            let path = if std::path::Path::new(path).starts_with("backtester/contracts/strategy/examples") {
+                product.join(path)
+            } else {
+                root.join(path)
+            };
             let source = crate::catalog::display_path(&path)
                 .map_err(|_| format!("Strategy config file not found: {}", path.display()))?;
             let content = std::fs::read_to_string(&source).map_err(|e| e.to_string())?;
@@ -183,9 +178,12 @@ fn validate_config(root: &std::path::Path, args: &Value) -> Result<Option<Value>
             let mut result = fields(&compiled, &["valid","strategy_id","workflow_id","profile_id",
                 "result_materialization","request_hash","symbols","provider"]);
             result["source"] = json!(source);
-            Ok(Some(result))
+            Ok(result)
         }
-        Err(CompilerFailure::UnsupportedExtension) => Ok(None),
+        Err(CompilerFailure::Unsupported(code, message)) => Ok(json!({
+            "valid":false, "stage":"strategy_run_config", "error_code":code,
+            "message":message, "source":source
+        })),
         Err(CompilerFailure::Unavailable(message)) => Err(message),
         Err(CompilerFailure::Invalid(error)) => {
             let code = &error["code"];
@@ -203,7 +201,7 @@ fn validate_config(root: &std::path::Path, args: &Value) -> Result<Option<Value>
                 result["stage"] = json!("execution_capability_preflight");
                 result["details"] = json!(details);
             }
-            Ok(Some(result))
+            Ok(result)
         }
     }
 }
@@ -229,7 +227,7 @@ async fn list_runs(gateway: &Gateway, host: &str, args: &Value) -> ToolResult {
                 "/api/app/compositions/catalog?kind=compositions&page=1&page_size={}",
                 limit.clamp(10, 50)
             );
-            let response = worker(gateway, host, Method::GET, &path, None).await?;
+            let response = local_api(gateway, host, Method::GET, &path, None).await?;
             let items = response["items"]
                 .as_array()
                 .map(Vec::as_slice)
@@ -241,7 +239,7 @@ async fn list_runs(gateway: &Gateway, host: &str, args: &Value) -> ToolResult {
         }
         _ => return Err(format!("Unsupported run kind: {kind:?}")),
     };
-    let rows = worker(gateway, host, Method::GET, path, None).await?;
+    let rows = local_api(gateway, host, Method::GET, path, None).await?;
     let rows = rows
         .as_array()
         .ok_or("Local app returned an invalid run list.")?;
@@ -259,24 +257,26 @@ async fn run_summary(gateway: &Gateway, host: &str, args: &Value) -> ToolResult 
         return Err("run_id is required".into());
     }
     let top_n = args["top_n"].as_i64().unwrap_or(5).clamp(1, 25) as usize;
-    let encoded = utf8_percent_encode(run_id, NON_ALPHANUMERIC);
-    let overview = worker(
+    if !crate::read_side::valid_run_id(run_id) {
+        return Err("Invalid run_id".into());
+    }
+    let overview = local_api(
         gateway,
         host,
         Method::GET,
-        &format!("/api/app/metrics/{encoded}/overview"),
+        &format!("/api/app/metrics/{run_id}/overview"),
         None,
     )
     .await?;
-    let candidates = overview["candidates"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let candidates = overview["rows"].as_array().ok_or("Invalid metrics overview rows.")?;
     let top: Vec<_> = candidates
         .iter()
         .take(top_n)
         .filter(|item| item.is_object())
-        .map(|item| fields(item, &["backtest_id", "parameters", "metrics"]))
+        .map(|item| json!({
+            "backtest_id":item["backtest_id"], "parameters":item["semantic_combo"],
+            "metrics":fields(item, &["total_return", "cagr", "sharpe", "max_drawdown", "trade_count"])
+        }))
         .collect();
     Ok(json!({
         "run_id": run_id, "strategy_summary": overview["strategy_summary"],
@@ -293,7 +293,7 @@ async fn run_backtest(gateway: &Gateway, host: &str, args: &Value) -> ToolResult
         .as_array()
         .filter(|paths| (1..=20).contains(&paths.len()) && paths.iter().all(Value::is_string))
         .ok_or("config_paths must be a non-empty list of up to 20 paths")?;
-    let mut batch = worker(
+    let mut batch = local_api(
         gateway,
         host,
         Method::POST,
@@ -316,12 +316,9 @@ async fn run_backtest(gateway: &Gateway, host: &str, args: &Value) -> ToolResult
         .unwrap_or(120.0)
         .clamp(1.0, 600.0);
     let deadline = Instant::now() + Duration::from_secs_f64(seconds);
-    let path = format!(
-        "/api/app/batches/{}",
-        utf8_percent_encode(&batch_id, NON_ALPHANUMERIC)
-    );
+    let path = format!("/api/app/batches/{batch_id}");
     while let Ok(polled) =
-        tokio::time::timeout_at(deadline, worker(gateway, host, Method::GET, &path, None)).await
+        tokio::time::timeout_at(deadline, local_api(gateway, host, Method::GET, &path, None)).await
     {
         batch = polled?;
         let status = batch["status"]

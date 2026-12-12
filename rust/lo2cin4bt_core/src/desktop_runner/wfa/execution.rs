@@ -86,7 +86,7 @@ impl Options {
     ) -> Result<Self, String> {
         let policy = &strategy["data"]["evaluation_policy"];
         if !policy.is_null() && policy["start_mode"] != "cold_start" {
-            return Err("Explicit WFA scoring policy requires the worker".into());
+            return Err("Desktop WFA requires cold_start scoring.".into());
         }
         let domains = strategy["parameter_domains"]
             .as_object()

@@ -1,11 +1,11 @@
-//! Desktop WFA admission. A worker fallback must precede every App write.
+//! Reject unsupported WFA settings before acquiring data or publishing artifacts.
 
 use serde_json::{json, Value};
 
 mod execution;
 mod publication;
 
-use super::backtest::{self, fallback, Submission};
+use super::backtest::{self, rejected, Submission};
 use crate::wfa_planner;
 
 fn mode(value: &Value) -> String {
@@ -18,16 +18,16 @@ fn mode(value: &Value) -> String {
 
 fn wrapper_boundary(config: &Value) -> Result<&str, Value> {
     if config["schema_version"] != "wfa_run" {
-        return Err(fallback(
+        return Err(rejected(
             "legacy_wfa_config",
             "The wrapper must use wfa_run",
         ));
     }
     let optimizer = &config["optimizer"];
     if mode(&optimizer["type"]) == "optuna" || !optimizer["optuna"].is_null() {
-        return Err(fallback(
+        return Err(rejected(
             "optuna_search",
-            "Optuna requires the Python worker",
+            "Optuna is unavailable. Use rolling or anchored grid WFA.",
         ));
     }
     if [config, optimizer].into_iter().any(|section| {
@@ -43,12 +43,12 @@ fn wrapper_boundary(config: &Value) -> Result<&str, Value> {
                     )
                 })
     }) {
-        return Err(fallback(
+        return Err(rejected(
             "robust_selection",
-            "Robust clustering requires the Python worker",
+            "Robust clustering is unavailable. Use rolling or anchored grid WFA.",
         ));
     }
-    wfa_planner::validate(config).map_err(|reason| fallback("wfa_config_contract", reason))
+    wfa_planner::validate(config).map_err(|reason| rejected("wfa_config_contract", reason))
 }
 
 pub(crate) fn run(
@@ -138,12 +138,11 @@ fn admit(
 ) -> Result<Result<Admitted, Value>, String> {
     let compiled = match backtest::admit_strategy(raw.clone(), Some(&submission.repo_root)) {
         Ok(compiled) => compiled,
-        Err(outcome) if outcome["status"] == "fallback_required" => return Ok(Err(outcome)),
-        Err(outcome) => return Ok(Err(fallback("wfa_strategy_contract", outcome["reason"].as_str().unwrap_or_default()))),
+        Err(outcome) => return Ok(Err(outcome)),
     };
     let ingress = match backtest::ingress::plan(submission, &compiled["engine_request"]) {
         Ok(plan) => plan,
-        Err(reason) => return Ok(Err(fallback("ingress_contract", reason))),
+        Err(reason) => return Ok(Err(rejected("ingress_contract", reason))),
     };
     let workflow = mode(&config["platform"]["workflow_id"]);
     let mut native_config = compiled["normalized_config"].clone();
@@ -155,18 +154,18 @@ fn admit(
     request["workflow"]["run_scope"] = json!("single");
     let mut options = match execution::Options::new(config, &native_config, raw, bytes) {
         Ok(options) => options,
-        Err(reason) => return Ok(Err(fallback("wfa_execution_contract", reason))),
+        Err(reason) => return Ok(Err(rejected("wfa_execution_contract", reason))),
     };
     if options.retain_windows && !backtest::binance_perpetual(&request)
         && !request["simulation"]["cash_quantity_capability"].is_object()
     {
-        return Ok(Err(fallback("wfa_execution_contract", "Linked normalized-equity windows require the worker")));
+        return Ok(Err(rejected("wfa_execution_contract", "Linked windows require a native cash or perpetual account.")));
     }
     request["outputs"]["metricstracker"]["time_unit"] = json!(options.time_unit);
     request["outputs"]["metricstracker"]["risk_free_rate"] = json!(options.risk_free_rate);
     let profiles = match allocation_profiles(&mut native_config, &config["allocation_search"]) {
         Ok(profiles) => profiles,
-        Err(reason) => return Ok(Err(fallback("allocation_search", reason))),
+        Err(reason) => return Ok(Err(rejected("allocation_search", reason))),
     };
     if !profiles.is_empty() {
         options.parameters = profiles.iter().map(|profile|
@@ -192,10 +191,10 @@ fn admit(
         }
         let candidate = match backtest::resolve_candidate(&materialized, params) {
             Ok(candidate) => candidate,
-            Err(reason) => return Ok(Err(fallback("wfa_candidate_contract", reason))),
+            Err(reason) => return Ok(Err(rejected("wfa_candidate_contract", reason))),
         };
         if !identities.insert(candidate["request_id"].as_str().unwrap().to_owned()) {
-            return Ok(Err(fallback(
+            return Ok(Err(rejected(
                 "wfa_candidate_contract",
                 "Duplicate candidate identity",
             )));

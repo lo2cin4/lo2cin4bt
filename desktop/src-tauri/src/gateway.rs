@@ -9,10 +9,10 @@ use bytes::Bytes;
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited, StreamBody};
-use hyper::body::{Body, Frame, Incoming};
+use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::Authority;
-use hyper::{client, Method, Request, Response, StatusCode, Uri};
+use hyper::{client, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,6 @@ use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
 use crate::{authoring, catalog, copilot, http_server, read_side, screenshots};
-use crate::worker::{WorkerError, WorkerSupervisor};
 
 const HEALTH: &str = "/api/app/health";
 const FOCUS: &str = "/api/app/ui/focus";
@@ -32,8 +31,6 @@ const COPILOT_CONFIG: &str = "/api/app/copilot/config";
 const COPILOT_TEST: &str = "/api/app/copilot/test";
 const COPILOT_MODELS: &str = "/api/app/copilot/models";
 const COPILOT_CHAT: &str = "/api/app/copilot/chat";
-pub(crate) const WORKER_VALIDATE: &str = "/api/app/internal/copilot/validate-config";
-pub(crate) const WORKER_TOOL_HEADER: &str = "x-lo2cin4bt-worker-tool";
 const READ_PROJECTION_HEADER: &str = "x-lo2cin4bt-read-projection";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const REVIEW_PREVIEW_BODY_LIMIT: usize = 64 * 1024;
@@ -55,7 +52,6 @@ pub(crate) type GatewayResponse = Response<GatewayBody>;
 
 pub(crate) struct Gateway {
     root: PathBuf,
-    worker: WorkerSupervisor,
     public_addr: Option<SocketAddr>,
     screenshot_token: String,
     session_id: String,
@@ -76,8 +72,7 @@ enum Route {
     Configs,
     Copilot(copilot::Action),
     Screenshots,
-    WorkerOnly,
-    Proxy,
+    Api,
     Static,
     Disallowed(&'static str),
 }
@@ -106,11 +101,9 @@ fn route_for<B>(request: &Request<B>) -> Route {
         (&Method::POST, COPILOT_CHAT) => Route::Copilot(copilot::Action::Chat),
         (_, COPILOT_CONFIG) => Route::Disallowed("GET, PUT"),
         (_, COPILOT_TEST | COPILOT_MODELS | COPILOT_CHAT) => Route::Disallowed("POST"),
-        (_, WORKER_VALIDATE) => Route::WorkerOnly,
-        (_, path) if path.starts_with("/api/app/internal/scheduler/") => Route::WorkerOnly,
         (_, FOCUS) => Route::Disallowed("GET, POST"),
         (_, HEALTH | EVENTS | CONFIGS) => Route::Disallowed("GET"),
-        (_, path) if path.starts_with("/api/") || path == "/api" => Route::Proxy,
+        (_, path) if path.starts_with("/api/") || path == "/api" => Route::Api,
         (&Method::GET | &Method::HEAD, _) => Route::Static,
         _ => Route::Disallowed("GET, HEAD"),
     }
@@ -153,16 +146,15 @@ impl Gateway {
     }
 
     pub(crate) fn product_root(&self) -> &Path {
-        self.worker.product_root()
+        self.scheduler.product_root()
     }
 
-    pub(crate) fn new(root: PathBuf, worker: WorkerSupervisor) -> Self {
+    pub(crate) fn new(root: PathBuf, product: PathBuf) -> Self {
         let session_id = format!("app-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let started_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-        let scheduler = crate::scheduler::Scheduler::new(worker.clone(), &session_id, &started_at);
+        let scheduler = crate::scheduler::Scheduler::new(product, &session_id, &started_at);
         Self {
             root,
-            worker,
             public_addr: None,
             screenshot_token: uuid::Uuid::new_v4().simple().to_string(),
             session_id,
@@ -197,7 +189,7 @@ impl Gateway {
 
     pub(crate) async fn handle(&self, request: Request<GatewayBody>) -> GatewayResponse {
         let path = request.uri().path();
-        let no_store = path.starts_with("/api/") || path.starts_with("/assets/");
+        let no_store = path == "/api" || path.starts_with("/api/") || path.starts_with("/assets/");
         let mut response = if let Err(response) = validate_headers(&request) {
             if authoring::Action::parse(request.method(), path).is_some() {
                 authoring::security_error(response.status())
@@ -216,7 +208,7 @@ impl Gateway {
         response
     }
 
-    async fn route(&self, mut request: Request<GatewayBody>) -> GatewayResponse {
+    async fn route(&self, request: Request<GatewayBody>) -> GatewayResponse {
         match route_for(&request) {
             Route::Health => json_response(&self.health()),
             Route::FocusSnapshot => json_response(&*self.focus.lock().unwrap()),
@@ -234,7 +226,6 @@ impl Gateway {
                 self.copilot.handle(action, body, self, host).await
             }
             Route::Screenshots => screenshots::handle(request, &self.root, self.public_addr, &self.screenshot_token).await,
-            Route::WorkerOnly => error(StatusCode::NOT_FOUND, "Not Found"),
             Route::Disallowed(allowed) => {
                 let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
                 response
@@ -242,104 +233,7 @@ impl Gateway {
                     .insert(header::ALLOW, HeaderValue::from_static(allowed));
                 response
             }
-            Route::Proxy => {
-                if request.method() == Method::POST
-                    && matches!(request.uri().path(), "/api/app/compositions" | "/api/app/compositions/analysis")
-                {
-                    request = match self.scheduler.composition_route(request, &self.root).await {
-                        Ok(response) => return response,
-                        Err(legacy) => legacy,
-                    };
-                }
-                if request.method() == Method::POST
-                    && request.uri().path() == crate::benchmark_catalog::IMPORT_PATH
-                {
-                    return crate::benchmark_catalog::import(&self.root, request.into_body()).await;
-                }
-                if request.method() == Method::GET && request.uri().path() == "/api/app/live-status" {
-                    let include_services = request.headers().get(READ_PROJECTION_HEADER)
-                        .is_some_and(|value| value == "live");
-                    let live = self.scheduler.live_status(include_services);
-                    return read_side::native_response(StatusCode::OK, Bytes::from(serde_json::to_vec(&live).unwrap()));
-                }
-                if request.uri().path() == "/api/app/batches" || request.uri().path().starts_with("/api/app/batches/")
-                    || (request.method() == Method::POST
-                        && read_side::selected_replay::route(request.uri().path()).is_some())
-                {
-                    return self.scheduler.route(request, &self.root).await;
-                }
-                if let Some(action) = authoring::Action::parse(request.method(), request.uri().path()) {
-                    return self.authoring.handle(action, request, self, &self.root).await;
-                }
-                if request.method() == Method::GET && request.uri().path() == "/api/app/command-center" {
-                    if let Some(response) = self.native_command_center().await {
-                        return response;
-                    }
-                }
-                if let Some(response) = self.read_side.get(request.method(), request.uri(), request.headers(), &self.root).await {
-                    return response;
-                }
-                if request.headers().get(screenshots::NATIVE_ONLY).is_some_and(|value| value == self.screenshot_token.as_str()) {
-                    if let Some(response) = read_side::screenshot_read(request.method(), request.uri(), &self.root).await {
-                        return response;
-                    }
-                    return screenshots::unavailable_read();
-                }
-                if request.method() == Method::POST && read_side::accepts_review_preview(request.uri())
-                    && request.headers().get(header::CONTENT_TYPE).is_some_and(|value| value == "application/json")
-                    && !request.headers().contains_key(header::CONTENT_ENCODING)
-                    && request.headers().get(header::CONTENT_LENGTH)
-                        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok())
-                        .is_some_and(|length| length <= REVIEW_PREVIEW_BODY_LIMIT)
-                {
-                    let (parts, body) = request.into_parts();
-                    let Ok(body) = Limited::new(body, REVIEW_PREVIEW_BODY_LIMIT).collect().await else {
-                        return error(StatusCode::BAD_REQUEST, "Invalid request body.");
-                    };
-                    let body = body.to_bytes();
-                    let projected = self.read_side.review_preview(&parts.uri, &parts.headers, &self.root, &body).await;
-                    if let Some(response) = projected {
-                        return response;
-                    }
-                    request = Request::from_parts(parts, Full::new(body)
-                        .map_err(|never| match never {}).boxed_unsync());
-                }
-                request.headers_mut().remove(WORKER_TOOL_HEADER);
-                request.headers_mut().remove(READ_PROJECTION_HEADER);
-                if read_side::publish_on_fallback(request.method(), request.uri()) {
-                    request.headers_mut().insert(READ_PROJECTION_HEADER, HeaderValue::from_static("publish"));
-                }
-                let observe_legacy = request.method() == Method::POST
-                    && matches!(request.uri().path(), "/api/app/compositions" | "/api/app/compositions/analysis");
-                let merge_command = request.method() == Method::GET
-                    && request.uri().path() == "/api/app/command-center";
-                if observe_legacy || merge_command {
-                    request.headers_mut().remove(header::ACCEPT_ENCODING);
-                }
-                let mut response = self.proxy(request).await;
-                if response.status().is_success() && (observe_legacy || merge_command) {
-                    let (mut parts, body) = response.into_parts();
-                    let Ok(bytes) = Limited::new(body, 32 * 1024 * 1024).collect().await else {
-                        return error(StatusCode::BAD_GATEWAY, "Invalid worker response body.");
-                    };
-                    let mut bytes = bytes.to_bytes();
-                    if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) {
-                        if observe_legacy {
-                            self.scheduler.observe_legacy(value);
-                        } else {
-                            let live = self.scheduler.live_status(true);
-                            value["active_batches"] = live["active_batches"].clone();
-                            value["resource_snapshot"]["active_batch_count"] =
-                                live["resource_snapshot"]["active_batch_count"].clone();
-                            parts.headers.remove(header::CONTENT_LENGTH);
-                            bytes = Bytes::from(serde_json::to_vec(&value).unwrap());
-                        }
-                    }
-                    response = Response::from_parts(parts, Full::new(bytes)
-                        .map_err(|never| match never {}).boxed_unsync());
-                }
-                response
-            }
+            Route::Api => self.api(request).await,
             Route::Static => {
                 serve_static(
                     self.product_root().join("plotter/web/dist"),
@@ -349,6 +243,63 @@ impl Gateway {
                 .await
             }
         }
+    }
+
+    // Copilot uses this same in-process dispatcher for run queries and submissions.
+    pub(crate) async fn api(&self, request: Request<GatewayBody>) -> GatewayResponse {
+        let method = request.method();
+        let path = request.uri().path();
+        match (method, path) {
+            (&Method::POST, "/api/app/compositions" | "/api/app/compositions/analysis") => {
+                return self.scheduler.composition_route(request, &self.root).await;
+            }
+            (&Method::POST, crate::benchmark_catalog::IMPORT_PATH) => {
+                return crate::benchmark_catalog::import(&self.root, request.into_body()).await;
+            }
+            (&Method::GET, "/api/app/live-status") => {
+                let include_services = request.headers().get(READ_PROJECTION_HEADER)
+                    .is_some_and(|value| value == "live");
+                let live = self.scheduler.live_status(include_services);
+                return read_side::native_response(StatusCode::OK, Bytes::from(serde_json::to_vec(&live).unwrap()));
+            }
+            (&Method::GET, "/api/app/command-center") => {
+                return self.native_command_center().await.unwrap_or_else(|| {
+                    error(StatusCode::CONFLICT, "Unable to verify the saved run registry.")
+                });
+            }
+            _ => {}
+        }
+        if path == "/api/app/batches" || path.starts_with("/api/app/batches/")
+            || (*method == Method::POST && read_side::selected_replay::route(path).is_some())
+        {
+            return self.scheduler.route(request, &self.root).await;
+        }
+        if let Some(action) = authoring::Action::parse(method, path) {
+            return self.authoring.handle(action, request, self, &self.root).await;
+        }
+        if *method == Method::POST && read_side::accepts_review_preview(request.uri()) {
+            let (parts, body) = request.into_parts();
+            if parts.headers.contains_key(header::CONTENT_ENCODING)
+                || !parts.headers.get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+            {
+                return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected uncompressed JSON.");
+            }
+            let Ok(body) = Limited::new(body, REVIEW_PREVIEW_BODY_LIMIT).collect().await else {
+                return error(StatusCode::PAYLOAD_TOO_LARGE, "Invalid or oversized review preview.");
+            };
+            return self.read_side.review_preview(&parts.uri, &parts.headers, &self.root, &body.to_bytes()).await
+                .unwrap_or_else(|| error(StatusCode::UNPROCESSABLE_ENTITY, "Invalid or unavailable review preview."));
+        }
+        if let Some(response) = self.read_side.get(method, request.uri(), request.headers(), &self.root).await {
+            return response;
+        }
+        if request.headers().get(screenshots::NATIVE_ONLY).is_some_and(|value| value == self.screenshot_token.as_str()) {
+            return read_side::screenshot_read(method, request.uri(), &self.root).await
+                .unwrap_or_else(screenshots::unavailable_read);
+        }
+        error(StatusCode::NOT_FOUND, "Not Found")
     }
 
     async fn native_command_center(&self) -> Option<GatewayResponse> {
@@ -364,7 +315,7 @@ impl Gateway {
             "gateway": "rust_in_process_v1",
             "server_session_id": self.session_id,
             "server_started_at": self.started_at,
-            "python_worker_ready": self.worker.is_ready(),
+            "runtime": "rust",
         })
     }
 
@@ -392,7 +343,7 @@ impl Gateway {
                 return error(StatusCode::BAD_REQUEST, "Specify only one run ID.");
             }
         }
-        let path = python_trim(&request.path);
+        let path = trim_input(&request.path);
         if !ALLOWED_UI_ROUTES.contains(&path) {
             return error(
                 StatusCode::BAD_REQUEST,
@@ -406,7 +357,7 @@ impl Gateway {
                     format!("Unsupported search parameter {key:?}"),
                 );
             }
-            let trimmed = python_trim(value);
+            let trimmed = trim_input(value);
             if trimmed.chars().count() > 512 || trimmed.contains(['\r', '\n', '\0']) {
                 return error(
                     StatusCode::BAD_REQUEST,
@@ -424,7 +375,7 @@ impl Gateway {
             kind: "focus",
             path: path.to_owned(),
             search: request.search,
-            reason: python_trim(&request.reason).chars().take(240).collect(),
+            reason: trim_input(&request.reason).chars().take(240).collect(),
             updated_at: Utc::now().to_rfc3339(),
         });
         snapshot.latest = Some(event.clone());
@@ -464,81 +415,9 @@ impl Gateway {
             .insert("x-accel-buffering", HeaderValue::from_static("no"));
         response
     }
-
-    pub(crate) async fn proxy(&self, request: Request<GatewayBody>) -> GatewayResponse {
-        proxy_worker(&self.worker, &self.scheduler, request).await
-    }
 }
 
-pub(crate) async fn proxy_worker(
-    worker: &WorkerSupervisor,
-    scheduler: &crate::scheduler::Scheduler,
-    request: Request<GatewayBody>,
-) -> GatewayResponse {
-    if let Err(failure) = worker.ensure_started(scheduler).await {
-        return error(StatusCode::SERVICE_UNAVAILABLE, failure.message());
-    }
-    proxy_ready_worker(worker, request).await
-}
-
-pub(crate) async fn proxy_ready_worker(
-    worker: &WorkerSupervisor, mut request: Request<GatewayBody>,
-) -> GatewayResponse {
-        if !worker.is_ready() {
-            return error(StatusCode::SERVICE_UNAVAILABLE, WorkerError::Unavailable.message());
-        }
-        let Ok(Ok(stream)) = timeout(POLL_INTERVAL, TcpStream::connect(worker.address())).await else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, WorkerError::Unavailable.message());
-        };
-
-        // Send origin-form to the fixed loopback upstream. Preserve Host and
-        // Origin so FastAPI's own security checks see the public authority.
-        let target = request
-            .uri()
-            .path_and_query()
-            .expect("origin-form route")
-            .clone();
-        *request.uri_mut() = Uri::from(target);
-        let is_upgrade = requests_upgrade(request.headers());
-        let chunked = request.headers().contains_key(header::TRANSFER_ENCODING);
-        strip_hop_headers(request.headers_mut(), is_upgrade);
-        if chunked {
-            request.headers_mut().insert(
-                header::TRANSFER_ENCODING,
-                HeaderValue::from_static("chunked"),
-            );
-        }
-
-        let Ok((mut sender, connection)) =
-            client::conn::http1::handshake(TokioIo::new(stream)).await
-        else {
-            return error(
-                StatusCode::BAD_GATEWAY,
-                "Unable to connect to Python worker.",
-            );
-        };
-        tokio::spawn(connection.with_upgrades());
-        let mut upstream = match sender.send_request(request).await {
-            Ok(response) => response,
-            Err(_) => {
-                return error(
-                    StatusCode::BAD_GATEWAY,
-                    "Python worker did not return a response.",
-                )
-            }
-        };
-        let switched = upstream.status() == StatusCode::SWITCHING_PROTOCOLS;
-        if switched && (!is_upgrade || !requests_upgrade(upstream.headers())) {
-            return error(
-                StatusCode::BAD_GATEWAY,
-                "Unexpected upstream protocol upgrade.",
-            );
-        }
-        strip_hop_headers(upstream.headers_mut(), switched);
-        upstream.map(|body: Incoming| body.map_err(io::Error::other).boxed_unsync())
-}
-
-pub(crate) fn python_trim(text: &str) -> &str {
+pub(crate) fn trim_input(text: &str) -> &str {
     text.trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
 }
 
@@ -622,32 +501,6 @@ fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
 pub(crate) fn requests_upgrade(headers: &HeaderMap) -> bool {
     headers.contains_key(header::UPGRADE)
         && connection_tokens(headers).any(|token| token.eq_ignore_ascii_case("upgrade"))
-}
-
-fn strip_hop_headers(headers: &mut HeaderMap, upgrade: bool) {
-    let named: Vec<_> = connection_tokens(headers)
-        .filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok())
-        .filter(|name| !upgrade || *name != header::UPGRADE)
-        .collect();
-    for name in named {
-        headers.remove(name);
-    }
-    for name in [
-        "connection",
-        "keep-alive",
-        "proxy-connection",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "transfer-encoding",
-    ] {
-        headers.remove(name);
-    }
-    if upgrade {
-        headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
-    } else {
-        headers.remove(header::UPGRADE);
-    }
 }
 
 async fn serve_static(root: PathBuf, request_path: String, head: bool) -> GatewayResponse {
@@ -831,6 +684,9 @@ pub(crate) async fn probe_health(address: SocketAddr) -> io::Result<bool> {
                 .map_err(io::Error::other)?;
             serde_json::from_slice::<serde_json::Value>(&body.to_bytes()).is_ok_and(|body| {
                 body["status"] == "ok"
+                    && body["runtime"] == "rust"
+                    && body["version"] == env!("CARGO_PKG_VERSION")
+                    && body["gateway"] == "rust_in_process_v1"
                     && body["server_session_id"].is_string()
                     && body["server_started_at"].is_string()
             })
@@ -847,17 +703,16 @@ mod tests {
     use serde_json::Value;
 
     fn gateway(root: &Path) -> Gateway {
-        let worker = WorkerSupervisor::new(root.to_owned(), "127.0.0.1:9".parse().unwrap(), String::new());
-        Gateway::new(root.to_owned(), worker)
+        Gateway::new(root.to_owned(), root.to_owned())
     }
 
-    fn request(method: Method, path: &str, body: &'static str) -> Request<GatewayBody> {
+    fn request(method: Method, path: &str, body: &str) -> Request<GatewayBody> {
         Request::builder()
             .method(method)
             .uri(path)
             .header(header::HOST, "127.0.0.1:2424")
             .body(
-                Full::new(Bytes::from_static(body.as_bytes()))
+                Full::new(Bytes::copy_from_slice(body.as_bytes()))
                     .map_err(|never| match never {})
                     .boxed_unsync(),
             )
@@ -869,8 +724,160 @@ mod tests {
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }
 
+    async fn reject(gateway: &Gateway, path: &str, input: Value, status: StatusCode, code: &str) -> String {
+        let response = gateway.handle(request(Method::POST, path, &input.to_string())).await;
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], code);
+        assert_eq!(body["error"]["message"], body["detail"]);
+        body["detail"].as_str().unwrap().to_owned()
+    }
+
     #[tokio::test]
-    async fn screenshot_route_never_falls_through_to_the_worker() {
+    async fn native_mixed_batch_serves_fresh_indexed_results_when_engine_is_installed() {
+        let product = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if crate::strategy_compiler::executable(&product).is_none() {
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let root = crate::catalog::display_path(workspace.path()).unwrap();
+        let gateway = Gateway::new(root.clone(), product.clone());
+        for dir in ["workspace/runs", "workspace/wfa", "outputs/app/run_registry"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let mut strategy: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/weight_baseline/qqq_sma_cross.json"
+        )).unwrap();
+        strategy["universe"]["symbols"] = json!(["AAA"]);
+        strategy["parameter_domains"] = json!({
+            "short_ma":{"type":"set","values":[1,2]},"long_ma":{"type":"set","values":[3]}
+        });
+        strategy["combo_limits"] = json!({});
+        strategy["simulation"]["account"]["balance_mode"] = json!("normalized_equity");
+        let data = &mut strategy["data"];
+        data.as_object_mut().unwrap().remove("benchmark");
+        data["provider"] = json!("csv");
+        data["start_date"] = json!("2024-03-08");
+        data["end_date"] = json!("2024-07-06");
+        data["bar_time"]["streams"][0]["source"] = json!({"kind":"external","provider_id":"csv"});
+        data["session_window_authority"] = json!({
+            "calendar_id":"XNYS","rules_version":"fixture-2024-v1",
+            "logical_rows_hash":"5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
+            "table_path":product.join("tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet").canonicalize().unwrap()
+        });
+        for (name, value) in [("open",100),("high",102),("low",98),("close",101),("volume",1000)] {
+            let path = root.join(format!("{name}.csv"));
+            let rows = ["2024-03-08","2024-03-11","2024-07-03","2024-07-05"]
+                .map(|date| format!("{date},{value}\n")).join("");
+            std::fs::write(&path, format!("Time,AAA\n{rows}")).unwrap();
+            data[name] = json!({"path":path});
+        }
+        let config = "workspace/runs/test.json";
+        let wrapper = "workspace/wfa/test.json";
+        let wfa = json!({"schema_version":"wfa_run","strategy_run_path":config,
+            "platform":{"workflow_id":"walk_forward_analysis"},
+            "windowing":{"mode":"rolling","size_mode":"fixed","train_size":2,"test_size":1},
+            "optimizer":{"type":"grid","objectives":["total_return"]}});
+        std::fs::write(root.join(config), strategy.to_string()).unwrap();
+        std::fs::write(root.join(wrapper), wfa.to_string()).unwrap();
+        let body = json!({"module":"mixed","config_paths":[config,wrapper]});
+        let batch = payload(gateway.handle(request(Method::POST, "/api/app/batches", &body.to_string())).await).await;
+        let path = format!("/api/app/batches/{}", batch["batch_id"].as_str().unwrap());
+        let get = |path: &str| gateway.handle(request(Method::GET, path, ""));
+        let batch = timeout(Duration::from_secs(120), async {
+            loop {
+                let batch = payload(get(&path).await).await;
+                if !batch["completed_at"].is_null() { break batch; }
+                sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(batch["status"], "completed", "{}", batch["jobs"]);
+        let run = batch["jobs"][0]["run_id"].as_str().unwrap();
+        let wfa = batch["jobs"][1]["run_id"].as_str().unwrap();
+        payload(get(&format!("/api/app/wfa/{wfa}/dashboard")).await).await;
+        let metrics = format!("/api/app/metrics/{run}");
+        let header = payload(get(&format!("{metrics}/overview?projection=header")).await).await;
+        assert_eq!(header["candidates"].as_array().unwrap().len(), 2);
+        let candidate = header["candidates"][0]["backtest_id"].as_str().unwrap();
+        let id = candidate.replace(':', "%3A");
+        let portfolio = payload(get(&format!("{metrics}/portfolio-runs/{id}")).await).await;
+        assert_eq!(portfolio["portfolio_run"]["summary"]["backtest_id"], candidate);
+        let base = format!("/api/app/backtests/{run}/{id}");
+        let detail = payload(get(&format!("{base}?projection=summary")).await).await;
+        assert_eq!(detail["backtest_id"], candidate);
+        let csv = get(&format!("{base}/export.csv")).await;
+        assert_eq!(csv.status(), StatusCode::OK);
+        let bytes = csv.into_body().collect().await.unwrap().to_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(text.lines().count(), 5);
+        assert!(text.lines().skip(1).all(|line| line.ends_with(candidate)));
+        let download = format!("{base}/export.raw");
+        let raw = get(&download).await;
+        assert_eq!(raw.headers()[header::CONTENT_TYPE], "application/zip");
+        let bytes = raw.into_body().collect().await.unwrap().to_bytes();
+        assert!(bytes.starts_with(b"PK\x03\x04"));
+        assert_eq!(&bytes[bytes.len()-22..bytes.len()-18], b"PK\x05\x06");
+        let file = root.join(format!("outputs/app/chart_payloads/{run}/backtest_detail_{}.json",
+            crate::authoring::digest(candidate.as_bytes())));
+        assert!(file.is_file());
+        std::fs::write(file, b"corrupt").unwrap();
+        for url in [base, download, format!("{metrics}/portfolio-runs/{id}")] {
+            assert_eq!(get(&url).await.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_configs_are_rejected_before_enqueue_or_save() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let gateway = gateway(root);
+        let batches = "/api/app/batches";
+        for dir in ["workspace/runs", "workspace/wfa"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let path = "workspace/runs/test.json";
+        for field in [json!({"op":"extension.signal"}), json!({"type":"formula","definition":"old.py"})] {
+            let config = json!({"schema_version":"strategy_run","computed_fields":[field]});
+            std::fs::write(root.join(path), config.to_string()).unwrap();
+            let detail = reject(&gateway, batches, json!({"module":"autorunner","config_paths":[path]}),
+                StatusCode::UNPROCESSABLE_ENTITY, "unsupported_extension").await;
+            assert!(detail.contains("workspace/indicators/custom/*.json") && detail.contains("inline formula"));
+            let preflight = reject(&gateway, "/api/app/run-center/strategy-config/preflight",
+                json!({"content":config.to_string(),"config_path":path}),
+                StatusCode::UNPROCESSABLE_ENTITY, "unsupported_extension").await;
+            assert_eq!(detail, preflight);
+            let save = reject(&gateway, "/api/app/run-center/strategy-config/save",
+                json!({"content":config.to_string(),"config_path":path,
+                    "expected_current_sha256":authoring::digest(config.to_string().as_bytes())}),
+                StatusCode::UNPROCESSABLE_ENTITY, "unsupported_extension").await;
+            assert_eq!(save, detail);
+            assert_eq!(std::fs::read_dir(root.join("workspace/runs")).unwrap().count(), 1);
+        }
+
+        for optimizer in [
+            json!({"type":"OPTUNA"}), json!({"type":"grid","optuna":{}}),
+            json!({"selection_method":"dense_kmeans"}), json!({"robust_selector":{}}),
+            json!({"clustering":true}),
+        ] {
+            let wrapper = "workspace/wfa/test.json";
+            let config = json!({"schema_version":"wfa_run","optimizer":optimizer, "strategy_run_path":path});
+            std::fs::write(root.join(wrapper), config.to_string()).unwrap();
+            let detail = reject(&gateway, batches, json!({"module":"mixed","config_paths":[wrapper]}),
+                StatusCode::UNPROCESSABLE_ENTITY, "unsupported_wfa").await;
+            assert!(detail.contains("rolling or anchored grid WFA"));
+        }
+        reject(&gateway, batches, json!({"module":"retired","config_paths":[path]}),
+            StatusCode::UNPROCESSABLE_ENTITY, "request_validation_failed").await;
+        reject(&gateway, batches, json!({"module":"autorunner","config_paths":[]}),
+            StatusCode::BAD_REQUEST, "invalid_request").await;
+        assert_eq!(gateway.scheduler.live_status(false)["active_batches"], json!([]));
+        assert!(!root.join("outputs").exists());
+    }
+
+    #[tokio::test]
+    async fn screenshot_route_returns_native_validation_errors() {
         let root = tempfile::tempdir().unwrap();
         let mut gateway = gateway(root.path());
         gateway.public_addr = Some("127.0.0.1:2424".parse().unwrap());
@@ -882,7 +889,6 @@ mod tests {
             let reply = gateway.handle(request(Method::POST, path, body)).await;
             assert_eq!(reply.status(), status);
             assert_eq!(reply.headers()["x-lo2cin4bt-read-side"], "native");
-            assert_eq!(gateway.health()["python_worker_ready"], false);
         }
     }
 
@@ -956,7 +962,8 @@ mod tests {
         let cold = payload(response).await;
         assert_eq!(cold["status"], "ok");
         assert_eq!(cold["gateway"], "rust_in_process_v1");
-        assert_eq!(cold["python_worker_ready"], false);
+        assert_eq!(cold["runtime"], "rust");
+        assert_eq!(cold["version"], "2.4.0");
         assert!(
             chrono::DateTime::parse_from_rfc3339(cold["server_started_at"].as_str().unwrap())
                 .is_ok()
@@ -1090,66 +1097,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_center_configs_matches_python_exactly() {
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let gateway = gateway(&repository);
-        #[cfg(windows)]
-        let python = repository.join(".venv/Scripts/python.exe");
-        #[cfg(not(windows))]
-        let python = repository.join(".venv/bin/python");
-        let reference = std::process::Command::new(python)
-            .current_dir(&repository)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .args([
-                "-c",
-                r#"
-import json
-from pathlib import Path
-from app.api.service import AppAPIService
-from app.runtime.registry_state import _RegistryStateMixin
-
-root = Path.cwd().resolve()
-runtime = _RegistryStateMixin()
-runtime.product_root = root
-runtime.workspace = {kind: root / 'workspace' / kind for kind in ('runs', 'wfa')}
-service = AppAPIService.__new__(AppAPIService)
-service.runtime = runtime
-print(json.dumps(service.run_center_configs(), allow_nan=False))
-"#,
-            ])
-            .output()
-            .expect("run Python catalogue reference from the project environment");
-        assert!(
-            reference.status.success(),
-            "{}",
-            String::from_utf8_lossy(&reference.stderr)
-        );
-        let expected: Value = serde_json::from_slice(&reference.stdout).unwrap();
-        let actual = payload(gateway.handle(request(Method::GET, CONFIGS, "")).await).await;
-        for module in ["autorunner", "wfa", "statanalyser"] {
-            let expected_rows = expected[module].as_array().unwrap();
-            let actual_rows = actual[module].as_array().unwrap();
-            assert_eq!(actual_rows.len(), expected_rows.len(), "{module}");
-            for (actual, expected) in actual_rows.iter().zip(expected_rows) {
-                for (key, expected) in expected.as_object().unwrap() {
-                    assert_eq!(
-                        &actual[key], expected,
-                        "{module} {} field {key}",
-                        actual["label"]
-                    );
-                }
-                assert_eq!(
-                    actual.as_object().unwrap().len(),
-                    expected.as_object().unwrap().len()
-                );
+    async fn run_center_lists_only_native_modules_from_separate_product_root() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gateway = Gateway::new(workspace.path().to_owned(), repository);
+        let configs = payload(gateway.handle(request(Method::GET, CONFIGS, "")).await).await;
+        assert_eq!(configs.as_object().unwrap().len(), 2);
+        for (module, schema) in [("autorunner", "strategy_run"), ("wfa", "wfa_run")] {
+            let rows = configs[module].as_array().unwrap();
+            assert_eq!(rows.len(), 11);
+            for row in rows {
+                assert_eq!(row["catalog_kind"], "builtin");
+                assert_eq!(row["module"], module);
+                assert_eq!(row["raw_config"]["schema_version"], schema);
+                assert!(Path::new(row["value"].as_str().unwrap()).is_file());
             }
         }
-        assert_eq!(
-            actual.as_object().unwrap().len(),
-            expected.as_object().unwrap().len()
-        );
+    }
+
+    #[tokio::test]
+    async fn unknown_api_and_missing_batches_return_json_even_with_a_frontend() {
+        let workspace = tempfile::tempdir().unwrap();
+        let dist = workspace.path().join("plotter/web/dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "SPA").unwrap();
+        let gateway = gateway(workspace.path());
+        for (method, path) in [
+            (Method::GET, "/api"),
+            (Method::GET, "/api/app/retired/runs"),
+            (Method::POST, "/api/app/internal/scheduler/test"),
+            (Method::POST, "/api/app/internal/copilot/validate-config"),
+            (Method::GET, "/api/app/batches/20261212_120000_123456"),
+            (Method::POST, "/api/app/batches/20261212_120000_123456/cancel"),
+            (Method::DELETE, "/api/unknown"),
+        ] {
+            let response = gateway.handle(request(method, path, "")).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(serde_json::from_slice::<Value>(&body).unwrap()["detail"].is_string());
+        }
     }
 }

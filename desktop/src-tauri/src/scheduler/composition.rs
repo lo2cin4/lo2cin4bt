@@ -8,7 +8,7 @@ impl Scheduler {
         &self,
         request: Request<gateway::GatewayBody>,
         root: &Path,
-    ) -> Result<gateway::GatewayResponse, Request<gateway::GatewayBody>> {
+    ) -> gateway::GatewayResponse {
         let (parts, body) = request.into_parts();
         let analysis = parts.uri.path() == ANALYSIS;
         let name = if analysis {
@@ -17,17 +17,17 @@ impl Scheduler {
             "Composition"
         };
         let Ok(bytes) = Limited::new(body, BODY_LIMIT).collect().await else {
-            return Ok(respond(
+            return respond(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &json!({"detail":format!("{name} request exceeds metadata budget")}),
-            ));
+            );
         };
         let bytes = bytes.to_bytes();
         let Some(job) = gateway::decode_json_bytes(&bytes) else {
-            return Ok(respond(
+            return respond(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 &json!({"detail":format!("Invalid {} request JSON",name.to_ascii_lowercase())}),
-            ));
+            );
         };
         let key = parts
             .headers
@@ -41,26 +41,20 @@ impl Scheduler {
         })
         .await;
         match outcome {
-            Ok(Ok(Some(response))) => Ok(response),
-            Ok(Ok(None)) => Err(Request::from_parts(
-                parts,
-                Full::new(bytes)
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
-            )),
+            Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 eprintln!("Native composition admission: {error}");
-                Ok(typed_error(
+                typed_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "composition_submission_storage",
                     "提交記錄暫時無法讀寫，請稍後再試。",
-                ))
+                )
             }
-            Err(_) => Ok(typed_error(
+            Err(_) => typed_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
                 "Composition admission failed.",
-            )),
+            ),
         }
     }
 
@@ -70,7 +64,7 @@ impl Scheduler {
         job: Value,
         key: Option<String>,
         analysis: bool,
-    ) -> Result<Option<gateway::GatewayResponse>, String> {
+    ) -> Result<gateway::GatewayResponse, String> {
         let _admission = self.composition_admission.lock().unwrap();
         let id = Self::batch_id(&self.state.lock().unwrap());
         let nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -83,33 +77,19 @@ impl Scheduler {
             || false,
             |_| {},
         )?;
-        if result["fallback"] == true {
-            if !self.worker.is_ready() {
-                // Keep the worker proxy's availability response for compatibility jobs.
-                eprintln!(
-                    "Composition submission requires compatibility admission: {}",
-                    result["reason"]
-                );
-            }
-            return Ok(None);
-        }
         if let Some(status) = result["status"]
             .as_u64()
             .and_then(|v| u16::try_from(v).ok())
             .and_then(|v| StatusCode::from_u16(v).ok())
         {
-            // A compatibility submission can have a valid receipt owned by
-            // the running FastAPI session. The shared claim prevents enqueue
-            // even if that worker has already pruned its batch.
-            if self.worker.is_ready()
-                && matches!(
-                    result["body"]["error"]["code"].as_str(),
-                    Some("composition_submission_unavailable" | "composition_analysis_submission_unavailable")
-                )
-            {
-                return Ok(None);
-            }
-            return Ok(Some(respond(status, &result["body"])));
+            return Ok(respond(status, &result["body"]));
+        }
+        if result["replay"].is_null() && result["config_path"].is_null() {
+            return Ok(typed_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_composition",
+                result["reason"].as_str().unwrap_or("Use the composition analysis endpoint for saved compositions."),
+            ));
         }
         if let Some(existing) = result["replay"].as_str() {
             let state = self.state.lock().unwrap();
@@ -121,7 +101,7 @@ impl Scheduler {
                 };
                 typed_error(StatusCode::CONFLICT,code,message)
             },|batch|respond(StatusCode::OK,&batch.public()));
-            return Ok(Some(response));
+            return Ok(response);
         }
         let config = result["config_path"]
             .as_str()
@@ -155,7 +135,7 @@ impl Scheduler {
         if confirmed["confirmed"] != true {
             return Err("Composition submission receipt was not confirmed".into());
         }
-        Ok(Some(respond(StatusCode::OK, &batch)))
+        Ok(respond(StatusCode::OK, &batch))
     }
 
     pub(super) async fn execute_composition(
@@ -259,16 +239,16 @@ impl Scheduler {
         } else {
             "正在計算策略組合"
         });
-        self.native_progress(id, stage, message, &event);
+        self.native_progress(id, 0, stage, message, &event);
     }
 
-    pub(super) fn native_progress(&self, id: &str, stage: &str, message: &str, event: &Value) {
+    pub(super) fn native_progress(&self, id: &str, index: usize, stage: &str, message: &str, event: &Value) {
         let mut state = self.state.lock().unwrap();
         let batch = state.batches.get_mut(id).unwrap();
         if batch.cancel {
             return;
         }
-        let job = &mut batch.snapshot["jobs"][0];
+        let job = &mut batch.snapshot["jobs"][index];
         let now = timestamp();
         if job["stage"] != stage {
             if let Some(start) = job["stage_started_at"]
@@ -377,9 +357,7 @@ mod tests {
                     .unwrap();
                 let response = scheduler
                     .composition_route(request, root.path())
-                    .await
-                    .ok()
-                    .unwrap();
+                    .await;
                 assert_eq!(response.status(), status);
                 assert_eq!(response.headers()["x-lo2cin4bt-read-side"], "native");
                 let bytes = response.into_body().collect().await.unwrap().to_bytes();

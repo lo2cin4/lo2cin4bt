@@ -9,7 +9,7 @@ use serde_json::{json, value::RawValue, Value};
 
 use super::{fits_ascii_json, registry, Saved};
 use crate::gateway::GatewayResponse;
-use crate::read_side::catalog::python_json;
+use crate::read_side::catalog::canonical_json;
 use crate::read_side::filesystem::read;
 use crate::read_side::ordered_json::{compact, object};
 use crate::read_side::series::{track, unchanged, Evidence};
@@ -180,7 +180,7 @@ fn analysis_selection(root: &Path, run: &str) -> Option<String> {
         hash_fields[key] = manifest[key].clone();
     }
     let mut canonical = String::new();
-    python_json(&hash_fields, &mut canonical)?;
+    canonical_json(&hash_fields, &mut canonical)?;
     let output_hash = format!("sha256:{}", digest(canonical.as_bytes()));
     let identity = object([
         ("run_id", serde_json::to_string(run).ok()?),

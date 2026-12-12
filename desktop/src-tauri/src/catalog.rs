@@ -1,5 +1,4 @@
-//! Run Center catalogue projection. Keep this in sync with
-//! app/runtime/registry_state.py and app/api/labels.py.
+//! Run Center catalogue for bundled and workspace configurations.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -152,7 +151,6 @@ pub(crate) fn run_center_configs(root: &Path, product: &Path) -> io::Result<Valu
     Ok(json!({
         "autorunner": list("runs", "autorunner")?,
         "wfa": list("wfa", "wfa")?,
-        "statanalyser": [],
     }))
 }
 

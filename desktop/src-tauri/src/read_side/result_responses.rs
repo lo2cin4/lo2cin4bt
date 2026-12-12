@@ -122,7 +122,7 @@ impl RequestKey {
     }
 
     pub(super) fn admits(&self, headers: &HeaderMap) -> bool {
-        // Let Starlette retain its range and conditional range semantics.
+        // A cached whole-file response cannot satisfy a range request.
         if self.download && headers.contains_key(hyper::header::RANGE) {
             return false;
         }

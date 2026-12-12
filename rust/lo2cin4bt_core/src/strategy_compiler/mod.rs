@@ -27,7 +27,9 @@ static CALENDARS: LazyLock<Value> = LazyLock::new(|| {
 pub enum CompileError {
     #[error("{0}")]
     InvalidConfig(String),
-    #[error("unsupported Python extension: {0}")]
+    #[error("This workflow was retired. Use single_backtest, parameter_matrix or a wfa_run wrapper.")]
+    UnsupportedWorkflow,
+    #[error("Indicator extension {0} was retired. Use a Pure Rust Formula indicator.")]
     UnsupportedExtension(String),
     #[error("{}: {}: {}", .0.code, .0.field_path, .0.message)]
     Preflight(crate::preflight::Diagnostic),
@@ -49,6 +51,12 @@ pub(crate) fn compile_in(
 ) -> Result<Value, CompileError> {
     let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
     let mut raw: Value = serde_json::from_slice(content).map_err(|e| invalid(e.to_string()))?;
+    if raw["statanalyser"]["enabled"] == true
+        || raw["statanalyser"]["enable_statistics_analysis"] == true
+        || raw["platform"]["workflow_id"] == "statanalyser"
+    {
+        return Err(CompileError::UnsupportedWorkflow);
+    }
     formula::normalize(&mut raw, root)?;
     let mut c = normalize::normalize(raw, new_account_only)?;
     let (plan_hash, profile, guard, axes) = plan::build(&c)?;
@@ -91,14 +99,8 @@ fn request(
         "parameter_matrix" => "matrix_batch",
         "walk_forward_analysis" => "validation_train_window",
         "rolling_validation" => "validation_test_window",
-        "statanalyser" => "statistics",
         _ => return Err(invalid("Unknown workflow_id")),
     };
-    if workflow == "statanalyser" && c["statanalyser"]["enabled"] != true {
-        return Err(invalid(
-            "workflow_id=statanalyser requires statanalyser.enabled=true",
-        ));
-    }
     let id =
         crate::candidate_identity::validate_base_strategy_id(text(&c["metadata"]["strategy_id"]))
             .map_err(invalid)?;

@@ -199,7 +199,7 @@ pub(in crate::desktop_runner) fn plan(
         return Err("Execution stream provider differs from the primary provider".into());
     }
     if !requirements["request_coverage"].is_null() {
-        return Err("Explicit request coverage requires the worker".into());
+        return Err("Explicit request coverage is unsupported by desktop ingress.".into());
     }
     let connector = if provider == "yfinance" {
         crate::yahoo_market_data_ingress::YAHOO_CONNECTOR_ID.to_owned()

@@ -979,9 +979,8 @@ pub(crate) fn admit(payload: Value) -> Result<Value, String> {
         return Ok(json!({"replay":old_batch}));
     }
     // V1 submissions admit only their explicitly selected strategy sources.
-    // The v1 adapter's historical acceptance of v2 jobs uses its original admission.
     if !analysis && job["execution_mode"] == "analyze_saved" {
-        return Ok(json!({"fallback":true}));
+        return Ok(contract("Use the composition analysis endpoint for saved compositions."));
     }
     let admitted = if analysis {
         let mut db = dependency_connection(&root)?;
@@ -993,7 +992,7 @@ pub(crate) fn admit(payload: Value) -> Result<Value, String> {
         selected_sources(&root, job, &|| false).map(|_| ())
     };
     if let Err(reason) = admitted {
-        return Ok(json!({"fallback":true,"reason":reason}));
+        return Ok(contract(&reason));
     }
     if analysis && data.len() as u64 > METADATA {
         return Ok(contract(

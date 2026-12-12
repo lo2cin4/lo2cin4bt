@@ -327,10 +327,6 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
     });
 }
 
-fn submit(config: &Value) -> Value {
-    run(json!({"content":config.to_string()}), &|| false, &|_| {}).unwrap()
-}
-
 #[test]
 fn broker_admission_preserves_workflow_and_account_checks() {
     let mut config: Value = serde_json::from_str(PERPETUAL).unwrap();
@@ -342,7 +338,15 @@ fn broker_admission_preserves_workflow_and_account_checks() {
     config["platform"]["workflow_id"] = json!("rolling_validation");
     let outcome = run(json!({"content":config.to_string()}), &|| false, &|_| {});
     assert!(outcome.unwrap_err().starts_with("workflow_contract:"));
-    assert_eq!(submit(&json!({"dataloader":{}}))["code"], "legacy_config");
+    let legacy = run(json!({"content":"{}"}), &|| false, &|_| {}).unwrap_err();
+    assert!(legacy.starts_with("legacy_config:"));
+    for flag in ["enabled", "enable_statistics_analysis"] {
+        let config = json!({"schema_version":"strategy_run","statanalyser":{flag:true}});
+        assert!(matches!(
+            strategy_compiler::compile(config.to_string().as_bytes(), false),
+            Err(CompileError::UnsupportedWorkflow)
+        ));
+    }
 }
 
 #[test]

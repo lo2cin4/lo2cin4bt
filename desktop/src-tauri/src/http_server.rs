@@ -1,6 +1,4 @@
-//! HTTP/1.1 loopback listener. Hyper handles the upstream connection. Its
-//! server feature requires httpdate, which is absent from the offline cache.
-//! Serve one request per socket, except when transferring it to an upgrade.
+//! Loopback HTTP/1.1 with one request per connection or a native batch WebSocket.
 
 use std::io;
 use std::time::Duration;
@@ -9,8 +7,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{upgrade, Method, Request, StatusCode, Version};
-use hyper_util::rt::TokioIo;
+use hyper::{Method, Request, StatusCode, Version};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
@@ -86,18 +83,8 @@ pub(crate) async fn serve_connection(stream: TcpStream, gateway: &Gateway) -> Re
             write_response(&mut writer, response, head, version).await?;
             return batch_socket(reader.take().unwrap(), writer, stream).await;
         }
-        let upgrade = upgrade::on(&mut response);
-        write_response(&mut writer, response, head, version).await?;
-        let mut downstream = reader.take().unwrap();
-        let (mut up_read, mut up_write) = tokio::io::split(TokioIo::new(upgrade.await?));
-        tokio::try_join!(
-            copy_and_shutdown(&mut downstream, &mut up_write),
-            copy_and_shutdown(&mut up_read, &mut writer),
-        )?;
-    } else {
-        write_response(&mut writer, response, head, version).await?;
     }
-    Ok(())
+    write_response(&mut writer, response, head, version).await
 }
 
 async fn batch_socket(
@@ -202,14 +189,6 @@ async fn websocket_frame(
         }
     }
     writer.write_all(body).await
-}
-
-async fn copy_and_shutdown(
-    reader: &mut (impl AsyncRead + Unpin),
-    writer: &mut (impl AsyncWrite + Unpin),
-) -> io::Result<()> {
-    tokio::io::copy(reader, writer).await?;
-    writer.shutdown().await
 }
 
 // A bounded CRLF reader leaves any already-buffered body or upgrade bytes

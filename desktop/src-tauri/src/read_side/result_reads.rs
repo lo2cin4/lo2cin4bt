@@ -75,7 +75,6 @@ pub(super) fn candidate_id(segment: &str) -> Option<String> {
                 | "parameter_matrix"
                 | "walk_forward_analysis"
                 | "rolling_validation"
-                | "statanalyser"
         ))
     .then(|| id.into_owned())
 }
@@ -175,6 +174,11 @@ impl<'a> Source<'a> {
         });
         let path = records.next()?["relative_path"].as_str()?;
         records.next().is_none().then(|| self.root.join(path))
+    }
+
+    pub(super) fn artifact_bytes(&mut self, path: &Path) -> Option<Vec<u8>> {
+        let stamp = track(self.root, path, &mut self.evidence)?;
+        Some(super::metrics::verified_bytes(self.root, path, stamp, &self.package)?.0)
     }
 
     pub(super) fn artifact(&mut self, path: &Path) -> Option<Value> {

@@ -1,4 +1,20 @@
+import type { AppApiError } from '../api'
 import { useCopy, type CopyKey, type Language } from '../i18n'
+
+export function unsupportedConfigMessage(error: AppApiError, language: Language) {
+  switch (error.code) {
+    case 'unsupported_extension':
+      return language === 'zh-Hant'
+        ? 'v2.4.0 已停用舊版指標擴充。請改用純 Rust 公式指標，在設定內直接填寫公式，或將公式儲存至 workspace/indicators/custom/*.json。'
+        : error.detail
+    case 'unsupported_wfa':
+      return language === 'zh-Hant'
+        ? '純 Rust 版 v2.4.0 不支援 Optuna 或穩健分群。請改用滾動式或錨定式前向分析（WFA），以網格搜尋參數。'
+        : error.detail
+    case 'unsupported_workflow':
+      return language === 'zh-Hant' ? '此流程已停用。請選擇回測或前向分析（WFA）設定。' : error.detail
+  }
+}
 
 const runCenterCopy = {
   en: {
@@ -32,9 +48,9 @@ const runCenterCopy = {
     'runCenter.savedConfig': 'Saved. Previous file:',
     'runCenter.closeEditor': 'Close editor',
     'runCenter.details': 'Run details',
-    'runCenter.engineReady': 'Run engine ready',
-    'runCenter.engineLoading': 'Connecting to run engine',
-    'runCenter.engineUnavailable': 'Run engine unavailable',
+    'runCenter.engineReady': 'Pure Rust engine ready',
+    'runCenter.engineLoading': 'Connecting to the Rust engine',
+    'runCenter.engineUnavailable': 'Rust engine unavailable',
     'runCenter.stop': 'Stop',
     'runCenter.stopAgain': 'Click again to confirm stop',
     'runCenter.stopWarning': 'Confirm within three seconds. Unsealed artifacts will be cleaned up.',
@@ -93,9 +109,9 @@ const runCenterCopy = {
     'runCenter.savedConfig': '已儲存。原檔恢復位置',
     'runCenter.closeEditor': '關閉編輯器',
     'runCenter.details': '執行詳情',
-    'runCenter.engineReady': '執行引擎就緒',
-    'runCenter.engineLoading': '正在連線至執行引擎',
-    'runCenter.engineUnavailable': '執行引擎暫時無法使用',
+    'runCenter.engineReady': '純 Rust 引擎已就緒',
+    'runCenter.engineLoading': '正在連線至 Rust 引擎',
+    'runCenter.engineUnavailable': 'Rust 引擎暫時無法使用',
     'runCenter.stop': '停止',
     'runCenter.stopAgain': '再按一次確認停止',
     'runCenter.stopWarning': '三秒內再按一次確認。未封存的暫存檔將清理。',

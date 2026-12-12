@@ -125,7 +125,9 @@ pub(super) async fn native_account_read(uri: &Uri, repo: &Path) -> Option<Gatewa
         _ => return None,
     };
     let query = query_params(uri.query().unwrap_or_default())?;
-    if !valid_run_id(run) || !query.is_empty() && !matches!(view, "cash-analysis" | "cash-price-chart") {
+    let summary = view.is_empty() && query.len() == 1
+        && query.get("projection").is_some_and(|projection| projection == "summary");
+    if !valid_run_id(run) || !query.is_empty() && !summary && !matches!(view, "cash-analysis" | "cash-price-chart") {
         return None;
     }
     let run = (*run).to_owned();

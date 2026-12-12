@@ -228,7 +228,6 @@ test('[H24] api encodes all dynamic path segments and threads AbortSignal to fet
     await api.cashNativeProjection(weirdId, weirdId, 'orders', 1, 50, controller.signal)
     await api.selectedReplayStatus(weirdId, weirdId, controller.signal)
     await api.commandCenter(controller.signal)
-    await api.statanalyserSummary(weirdId, controller.signal)
 
     // Check URL helpers
     assert.ok(api.parameterMatrixCandidateDetailRawUrl(weirdId, weirdId).includes(`/metrics/${encoded}/parameter-matrix/candidates/${encoded}/detail/raw`))
@@ -248,6 +247,37 @@ test('[H24] api encodes all dynamic path segments and threads AbortSignal to fet
       assert.ok(call, `Expected fetch call matching ${substr}`)
       assert.equal(call.options.signal, controller.signal, `Expected AbortSignal forwarded for ${substr}`)
     }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Run Center surfaces native config guidance for rejected batches in both languages', async () => {
+  const { api, AppApiError } = compileTsModule('../src/api.ts', {
+    './metricsSeriesDelivery': compileTsModule('../src/metricsSeriesDelivery.ts'),
+  })
+  const { unsupportedConfigMessage } = compileTsModule('../src/pages/runCenterCopy.ts', {
+    '../i18n': compileTsModule('../src/i18n.ts'),
+  })
+  const originalFetch = globalThis.fetch
+  try {
+    for (const [module, code, message, translated] of [
+      ['autorunner', 'unsupported_extension', 'Use Pure Rust Formula indicators.', 'workspace/indicators/custom/*.json'],
+      ['wfa', 'unsupported_wfa', 'Use rolling or anchored grid WFA.', '網格搜尋'],
+      ['autorunner', 'unsupported_workflow', 'Choose a supported workflow.', '回測或前向分析'],
+    ]) {
+      globalThis.fetch = async () => ({
+        ok: false, status: 422, json: async () => ({ error: { code, message } }),
+      })
+      await assert.rejects(api.createBatch({ module, config_paths: ['example.json'] }), error => {
+        assert.ok(error instanceof AppApiError)
+        assert.equal(unsupportedConfigMessage(error, 'en'), message)
+        assert.ok(unsupportedConfigMessage(error, 'zh-Hant').includes(translated))
+        return true
+      })
+    }
+    const other = new AppApiError('/batches', 500, 'internal', 'Internal error')
+    assert.equal(unsupportedConfigMessage(other, 'en'), undefined)
   } finally {
     globalThis.fetch = originalFetch
   }

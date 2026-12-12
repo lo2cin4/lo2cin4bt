@@ -28,7 +28,6 @@ const fallbackStageLabels: Record<string, string> = {
   config_validation: '設定驗證',
   backtester: '回測',
   metricstracker: '績效指標',
-  statanalyser: '統計分析',
   app_export: '應用匯出',
   valid: '結果驗證',
   failed: '失敗',

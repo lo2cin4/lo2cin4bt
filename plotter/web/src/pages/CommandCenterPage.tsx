@@ -18,8 +18,6 @@ import {
 } from './commandCenterPagination'
 
 const zhLabelReplacements: Array<[RegExp, string]> = [
-  [/\bPredictor Analysis\b/g, '因子分析'],
-  [/\bFactor Analysis\b/g, '因子分析'],
   [/\bSingle Backtest\b/g, '單次回測'],
   [/\bPortfolio Backtest\b/g, '投資組合回測'],
   [/\bBacktests\b/g, '回測'],
@@ -39,9 +37,7 @@ const zhLabelReplacements: Array<[RegExp, string]> = [
   [/\brun\b/g, '執行'],
 ]
 function formatRunCenterLabel(value: string, language: Language) {
-  if (language !== 'zh-Hant') {
-    return value.replace(/^Predictor Analysis\b/, 'Factor Analysis')
-  }
+  if (language !== 'zh-Hant') return value
   return zhLabelReplacements.reduce((label, [pattern, replacement]) => {
     return label.replace(pattern, replacement)
   }, value)
@@ -51,7 +47,6 @@ function formatModuleName(value: string, t: ReturnType<typeof useCopy>, language
   const normalized = value.toLowerCase()
   if (normalized === 'autorunner') return t('workflow.backtests')
   if (normalized === 'validation_workflow' || normalized === 'wfa') return t('workflow.walkForward')
-  if (normalized === 'statanalyser') return t('workflow.factorAnalysis')
   return moduleLabel(value, language)
 }
 

@@ -5,7 +5,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::Deserializer;
 use serde_json::value::RawValue;
 
-use super::{catalog::python_json, decode, exact_json_numbers};
+use super::{catalog::canonical_json, decode, exact_json_numbers};
 
 pub(super) fn fields(raw: &str) -> Option<Vec<(String, &RawValue)>> {
     struct Object;
@@ -48,41 +48,40 @@ pub(super) fn object<'a>(fields: impl IntoIterator<Item = (&'a str, String)>) ->
     Some(output)
 }
 
-// Keep the order of saved objects while applying the worker's scalar spelling.
+// Keep the order of saved objects while preserving canonical scalar spelling.
 pub(super) fn compact(raw: &str) -> Option<String> {
     compact_with(raw, false)
 }
 
-// FastAPI's typed response models use Pydantic's serializer instead of
-// JSONResponse. Their exponent padding and fixed-point thresholds differ.
-pub(super) fn compact_pydantic(raw: &str) -> Option<String> {
+// Typed replay responses use different exponent padding and fixed-point thresholds.
+pub(super) fn compact_typed(raw: &str) -> Option<String> {
     compact_with(raw, true)
 }
 
-fn compact_with(raw: &str, pydantic: bool) -> Option<String> {
+fn compact_with(raw: &str, typed: bool) -> Option<String> {
     let raw = raw.trim();
     match raw.as_bytes().first()? {
         b'{' => object(
             fields(raw)?
                 .iter()
-                .map(|(key, value)| Some((key.as_str(), compact_with(value.get(), pydantic)?)))
+                .map(|(key, value)| Some((key.as_str(), compact_with(value.get(), typed)?)))
                 .collect::<Option<Vec<_>>>()?,
         ),
         b'[' => {
             let values: Vec<&RawValue> = serde_json::from_str(raw).ok()?;
             let items: Vec<_> = values
                 .iter()
-                .map(|value| compact_with(value.get(), pydantic))
+                .map(|value| compact_with(value.get(), typed))
                 .collect::<Option<_>>()?;
             Some(format!("[{}]", items.join(",")))
         }
         _ => {
             exact_json_numbers(raw.as_bytes())?;
             let mut output = String::new();
-            python_json(&decode(raw.as_bytes())?, &mut output)?;
+            canonical_json(&decode(raw.as_bytes())?, &mut output)?;
             let number = matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9'));
             if let Some((mantissa, exponent)) =
-                output.split_once('e').filter(|_| pydantic && number)
+                output.split_once('e').filter(|_| typed && number)
             {
                 let exponent = exponent.parse::<i32>().ok()?;
                 if exponent == -5 {
@@ -103,7 +102,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserves_order_and_normalizes_python_numbers() {
+    fn preserves_order_and_normalizes_numbers() {
         assert_eq!(
             compact(r#"{ "z":[1e-6,1e16,{"b":-0.0,"a":true}], "a":2 }"#).unwrap(),
             r#"{"z":[1e-06,1e+16,{"b":-0.0,"a":true}],"a":2}"#
@@ -111,7 +110,7 @@ mod tests {
         assert!(compact(r#"{"x":0,"x":1}"#).is_none());
         assert!(compact(r#"{"x":NaN}"#).is_none());
         assert_eq!(
-            compact_pydantic("[1e-8,-2.5e-5,1e16]").unwrap(),
+            compact_typed("[1e-8,-2.5e-5,1e16]").unwrap(),
             "[1e-8,-0.000025,1e+16]"
         );
     }

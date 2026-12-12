@@ -558,6 +558,9 @@ where
             match compile(input.content.as_bytes(), input.new_account_only) {
                 Ok(result) => identity.success(result),
                 Err(CompileError::Preflight(error)) => identity.diagnostic(error),
+                Err(error @ CompileError::UnsupportedWorkflow) => {
+                    identity.failure("unsupported_workflow", error.to_string())
+                }
                 Err(error @ CompileError::UnsupportedExtension(_)) => {
                     identity.failure("unsupported_extension", error.to_string())
                 }

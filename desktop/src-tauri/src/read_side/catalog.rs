@@ -121,10 +121,10 @@ fn parallel_read<T: Sync, R: Send>(
     if values.len() < 64 {
         return values.iter().map(read).collect();
     }
-    let workers = std::thread::available_parallelism().ok()?.get().min(8);
+    let threads = std::thread::available_parallelism().ok()?.get().min(8);
     std::thread::scope(|scope| {
         let handles: Vec<_> = values
-            .chunks(values.len().div_ceil(workers))
+            .chunks(values.len().div_ceil(threads))
             .map(|chunk| scope.spawn(|| chunk.iter().map(&read).collect::<Option<Vec<_>>>()))
             .collect();
         let mut out = Vec::with_capacity(values.len());
@@ -310,15 +310,15 @@ fn series_identity(raw: &[u8]) -> Option<Option<(String, String)>> {
         }
     }
     let mut canonical = String::new();
-    python_json(&value, &mut canonical)?;
+    canonical_json(&value, &mut canonical)?;
     Some(Some((
         format!("strategy-run-sha256:{}", digest(canonical.as_bytes())),
         workflow,
     )))
 }
 
-// Python sorts mapping keys and uses signed, at-least-two-digit exponents.
-pub(super) fn python_json(value: &Value, out: &mut String) -> Option<()> {
+// Saved fingerprints use sorted keys and signed, at-least-two-digit exponents.
+pub(super) fn canonical_json(value: &Value, out: &mut String) -> Option<()> {
     match value {
         Value::Object(map) => {
             out.push('{');
@@ -328,7 +328,7 @@ pub(super) fn python_json(value: &Value, out: &mut String) -> Option<()> {
                 }
                 out.push_str(&serde_json::to_string(key).ok()?);
                 out.push(':');
-                python_json(item, out)?;
+                canonical_json(item, out)?;
             }
             out.push('}');
         }
@@ -338,19 +338,19 @@ pub(super) fn python_json(value: &Value, out: &mut String) -> Option<()> {
                 if index != 0 {
                     out.push(',');
                 }
-                python_json(item, out)?;
+                canonical_json(item, out)?;
             }
             out.push(']');
         }
         Value::Number(number) if number.is_f64() => {
-            python_float(number.as_f64()?, out)?;
+            canonical_float(number.as_f64()?, out)?;
         }
         _ => out.push_str(&serde_json::to_string(value).ok()?),
     }
     Some(())
 }
 
-pub(super) fn python_float(value: f64, out: &mut String) -> Option<()> {
+pub(super) fn canonical_float(value: f64, out: &mut String) -> Option<()> {
     let text = format!("{value:?}");
     let (mantissa, exponent) = match text.split_once('e') {
         Some((mantissa, exponent)) => (mantissa, Some(exponent.parse::<i32>().ok()?)),
@@ -360,8 +360,7 @@ pub(super) fn python_float(value: f64, out: &mut String) -> Option<()> {
     let fractional = unsigned.split_once('.').map_or(0, |(_, part)| part.len());
     let digits: u128 = unsigned.replace('.', "").parse().ok()?;
     let scale = exponent.unwrap_or(0) - i32::try_from(fractional).ok()?;
-    // Rust and Python can choose different shortest decimals at an exact
-    // midpoint. Leave these rare identities to Python.
+    // Reject ambiguous shortest-decimal ties rather than generating a different identity.
     if digits != 0
         && [2 * digits - 1, 2 * digits + 1]
             .into_iter()
@@ -392,8 +391,7 @@ fn decimal_midpoint(numerator: u128, scale: i32) -> Option<f64> {
     (significant < (1 << 53)).then(|| significant as f64 * 2f64.powi(scale - 1))
 }
 
-// Keep the native tokenizer within a subset where NFKC and Python casefold
-// are identical to these mappings. The worker handles other Unicode text.
+// Normalize the supported subset of NFKC and case folding for catalogue searches.
 fn normalized_text(value: &str) -> Option<String> {
     value
         .chars()
@@ -469,7 +467,7 @@ fn catalog_page(groups: BTreeMap<String, Vec<&CatalogRow>>, query: &CatalogQuery
         "rows": page_rows, "page": query.page, "page_size": query.size, "total_rows": total_rows,
     }))
     .ok()?;
-    // Python enforces the budget with ASCII escaping and spaced separators.
+    // The saved payload budget includes ASCII escaping and spaced separators.
     (raw.len() <= 512 * 1024 / 6).then(|| Bytes::from(raw))
 }
 
@@ -488,16 +486,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_fingerprints_use_python_number_spelling_or_fall_back() {
+    fn snapshot_fingerprints_preserve_number_spelling_and_reject_ambiguous_ties() {
         let value =
             decode(br#"{"small":1e-7,"large":1e20,"integer":18446744073709551615}"#).unwrap();
         let mut json = String::new();
-        python_json(&value, &mut json).unwrap();
+        canonical_json(&value, &mut json).unwrap();
         assert_eq!(
             json,
             r#"{"integer":18446744073709551615,"large":1e+20,"small":1e-07}"#
         );
-        assert!(python_float(1_005_599_522_836_961.2, &mut String::new()).is_none());
+        assert!(canonical_float(1_005_599_522_836_961.2, &mut String::new()).is_none());
         assert!(exact_json_numbers(br#"{"integer":18446744073709551616}"#).is_none());
         assert!(exact_json_numbers(br#"{"integer":-0}"#).is_none());
     }

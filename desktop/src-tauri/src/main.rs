@@ -9,7 +9,6 @@ mod read_side;
 mod scheduler;
 mod screenshots;
 mod strategy_compiler;
-mod worker;
 
 use std::fs;
 use std::io;
@@ -184,7 +183,8 @@ fn apply_optimal_window_geometry(app: &tauri::AppHandle, window: &WebviewWindow)
 
 fn locate_repo_root() -> Option<PathBuf> {
     fn is_workspace(path: &Path) -> bool {
-        path.join("main.py").is_file() || path.join("plotter/web/dist/index.html").is_file()
+        path.join("plotter/web/dist/index.html").is_file()
+            || path.join("backtester/contracts/strategy/examples").is_dir()
     }
 
     if let Ok(explicit) = std::env::var("LO2CIN4BT_REPO_ROOT") {
@@ -216,7 +216,6 @@ fn locate_repo_root() -> Option<PathBuf> {
 
 struct Settings {
     gateway: SocketAddr,
-    worker: SocketAddr,
 }
 
 impl Settings {
@@ -232,19 +231,8 @@ impl Settings {
             }
         };
         let port = read_port("LO2CIN4BT_PORT")?.unwrap_or(DEFAULT_PORT);
-        let python_port = read_port("LO2CIN4BT_PYTHON_PORT")?
-            .or_else(|| port.checked_add(1))
-            .ok_or_else(|| {
-                io::Error::other("Set LO2CIN4BT_PYTHON_PORT when using gateway port 65535")
-            })?;
-        if port == python_port {
-            return Err(io::Error::other(
-                "Gateway and Python worker ports must differ",
-            ));
-        }
         Ok(Self {
             gateway: SocketAddr::new(host, port),
-            worker: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), python_port),
         })
     }
 }
@@ -262,7 +250,7 @@ fn read_port(name: &str) -> io::Result<Option<u16>> {
     }
 }
 
-async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Result<()> {
+async fn start_gateway(settings: &Settings, attach: bool) -> io::Result<()> {
     use tokio::{net::TcpListener, time::timeout};
 
     let listener = match TcpListener::bind(settings.gateway).await {
@@ -309,8 +297,7 @@ async fn start_gateway(settings: &Settings, url: &str, attach: bool) -> io::Resu
         fs::create_dir_all(root.join(relative))?;
     }
     let root = catalog::display_path(&root)?;
-    let worker = worker::WorkerSupervisor::new(product, settings.worker, url.to_owned());
-    let gateway = gateway::Gateway::new(root.clone(), worker);
+    let gateway = gateway::Gateway::new(root.clone(), product);
     let scheduler = gateway.scheduler();
     tokio::spawn(gateway.serve(listener));
     scheduler.prewarm_compiler(&root);
@@ -334,7 +321,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(start_gateway(&settings, &url, !headless))?;
+    runtime.block_on(start_gateway(&settings, !headless))?;
 
     if headless {
         // A detached headless launch may not have a writable stdout.

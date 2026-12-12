@@ -4,6 +4,8 @@ import { chunkMetricsSeriesIds, mergeMetricsSeriesPayloads } from './metricsSeri
 
 const API_BASE = '/api/app'
 
+export type RunCenterModule = 'autorunner' | 'wfa'
+
 export type CompositionSavedProjection = {
   drawdown: Array<{time_ms:number; drawdown:number}>; equity_count:number;
   source_return_distribution?: { histogram:Array<{lower_fraction:number;upper_fraction:number;count:number}> };
@@ -480,7 +482,7 @@ export const api = {
     postJson<any>('/folders/open', payload),
   openWorkspace: (payload: { target: string }) =>
     postJson<any>('/workspace/open', payload),
-  createBatch: (payload: { module: string; config_paths: string[] }) =>
+  createBatch: (payload: { module: RunCenterModule; config_paths: string[] }) =>
     postJson<any>('/batches', payload),
   getBatch: (batchId: string, signal?: AbortSignal) => getJson<any>(batchPath(batchId), signal),
   cancelBatch: (batchId: string) => postJson<any>(batchPath(batchId, '/cancel'), {}),
@@ -488,7 +490,6 @@ export const api = {
   captureScreenshotBundle: (payload: { run_id: string; backtest_id: string; mosaic: boolean }) =>
     postJson<any>('/screenshots', payload),
   wfaRuns: () => getJson<any[]>('/wfa/runs'),
-  statRuns: () => getJson<any[]>('/statanalyser/runs'),
   metricsOverview: (runId: string, signal?: AbortSignal) =>
     getJson<MetricsOverviewPayloadV1>(mPath(runId, '/overview'), signal),
   metricsHeader: (runId: string, signal?: AbortSignal) =>
@@ -578,8 +579,6 @@ export const api = {
     `${API_BASE}${btPath(runId, backtestId, '/export.csv')}`,
   backtestRawUrl: (runId: string, backtestId: string) =>
     `${API_BASE}${btPath(runId, backtestId, '/export.raw')}`,
-  statanalyserSummary: (runId: string, signal?: AbortSignal) =>
-    getJson<any>(`/statanalyser/${enc(runId)}`, signal),
 }
 
 export const createBatchSocket = (batchId: string): WebSocket =>

@@ -101,6 +101,45 @@ impl Overviews {
     }
 }
 
+/// Navigation needs the complete candidate list, without curves or financial detail.
+pub(super) fn navigation_header(root: &Path, run: &str) -> Option<Bytes> {
+    let mut source = super::result_reads::Source::open(root, run)?;
+    let canonical = source.canonical()?;
+    let overview = source.metrics()?;
+    let rows = overview["rows"].as_array()?;
+    if canonical["run_id"] != run || canonical["validation"]["status"] != "valid"
+        || overview["run_id"] != run || rows.is_empty() || rows.len() != source.package().candidate_count
+    {
+        return None;
+    }
+    let mut ids = std::collections::HashSet::new();
+    for candidate in canonical["candidates"].as_array()? {
+        let id = candidate["strategy_id"].as_str()?;
+        if !source.has_candidate(id) || !ids.insert(id) {
+            return None;
+        }
+    }
+    let mut candidates = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row["backtest_id"].as_str()?;
+        if !ids.remove(id) {
+            return None;
+        }
+        candidates.push(json!({"backtest_id":id,"parameters":row["semantic_combo"].as_object()?}));
+    }
+    if !ids.is_empty() || !source.current() {
+        return None;
+    }
+    let summary = &overview["strategy_summary"];
+    let header = json!({
+        "projection":"header","analytics_complete":false,"run_id":run,
+        "strategy_summary":summary,"time_context":summary["time_context"],
+        "annualization":null,"annualization_status":"unavailable",
+        "unavailable_summary_fields":[],"candidates":candidates,
+    });
+    Some(Bytes::from(serde_json::to_vec(&header).ok()?))
+}
+
 pub(super) fn verified_json(
     root: &Path,
     path: &Path,

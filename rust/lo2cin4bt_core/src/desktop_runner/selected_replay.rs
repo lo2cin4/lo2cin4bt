@@ -291,7 +291,7 @@ pub(crate) fn run(
         })
         .collect();
     if entry["replay_request_collection"].is_null() || manifests.is_empty() {
-        return Ok(json!({"fallback":true,"reason":"legacy or unsealed replay inputs"}));
+        return Err("immutable_input_unavailable: rerun the source strategy with sealed inputs".into());
     }
     if manifests.len() != 1 {
         return Err("immutable_input_unavailable: original sealed manifest is not unique".into());
@@ -325,7 +325,7 @@ pub(crate) fn run(
     let manifest_path = fenced(&root, Path::new(string(&manifests[0]["relative_path"])?))?;
     let manifest = read_json(&manifest_path)?;
     if manifest["schema_version"] != "market_data_bundle.v3" {
-        return Ok(json!({"fallback":true,"reason":"legacy market data bundle schema"}));
+        return Err("immutable_input_unavailable: rerun the source strategy with market_data_bundle.v3".into());
     }
     if manifest["bundle_id"] != entry["immutable_provenance"]["source_bundle_id"]
         || manifest["seal"]["content_hash"] != entry["immutable_provenance"]["source_content_hash"]

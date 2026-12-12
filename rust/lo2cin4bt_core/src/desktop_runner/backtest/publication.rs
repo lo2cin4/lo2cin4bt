@@ -916,20 +916,18 @@ fn publish(
         "backtester",
         "valid",
         "metricstracker",
-        "statanalyser",
         "app_export",
     ]
     .into_iter()
     .map(|stage| {
-        json!({"stage":stage,"status":if stage=="statanalyser" {"skipped"} else {"completed"},
-        "optional":stage=="statanalyser","message":match stage {
+        json!({"stage":stage,"status":"completed","optional":false,"message":match stage {
             "config_validation" => "Config valid",
             "dataloader" => "Sealed market data verified",
             "backtester" => "Backtest candidates executed",
             "valid" => "Canonical Rust result verified",
             "metricstracker" => "Metrics written",
             "app_export" => "Registry and manifests written",
-            _ => "Statistics disabled"
+            _ => unreachable!()
         }})
     })
     .collect();

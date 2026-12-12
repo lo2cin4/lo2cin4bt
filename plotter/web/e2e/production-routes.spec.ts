@@ -692,16 +692,24 @@ test('run center module switching retains search and selections and submits matc
   await page.route('**/api/app/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (route.request().method() !== 'GET') {
-      if (path.endsWith('/batches')) { payloads.push(route.request().postDataJSON()); return route.fulfill({status: 400, json: {detail:'intercepted'}}) }
+      if (path.endsWith('/batches')) {
+        const payload = route.request().postDataJSON()
+        payloads.push(payload)
+        const error = payload.module === 'wfa'
+          ? {code:'unsupported_wfa',message:'Use rolling or anchored grid WFA.'}
+          : {code:'unsupported_extension',message:'Use Pure Rust Formula indicators.'}
+        return route.fulfill({status: 422, json: {error}})
+      }
       return route.abort()
     }
-    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[{label:'Alpha strategy',value:'runs/alpha',summary:{}},{label:'Beta strategy',value:'runs/beta',summary:{}}],wfa:[{label:'Walk strategy',value:'wfa/walk',summary:{}}],statanalyser:[]}})
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[{label:'Alpha strategy',value:'runs/alpha',summary:{}},{label:'Beta strategy',value:'runs/beta',summary:{}}],wfa:[{label:'Walk strategy',value:'wfa/walk',summary:{}}]}})
     if (path.endsWith('/live-status')) return route.fulfill({json:{server_session_id:'test',active_batches:[],successful_runs:[]}})
     return route.fulfill({json:[]})
   })
   await page.goto('/run-center')
   const backtest = page.getByRole('button', {name:/^(回測|Backtests) \(/i})
   const wfa = page.getByRole('button', {name:/^(前向分析|走勢前推|Walk.Forward).*\(/i})
+  await expect(page.locator('.run-module-tabs button')).toHaveCount(2)
   await expect(backtest).toBeVisible()
   const search = page.getByPlaceholder(/搜尋|Search/i).first()
   await search.fill('Alpha')
@@ -714,10 +722,12 @@ test('run center module switching retains search and selections and submits matc
   await page.getByRole('button',{name:/執行回測|Run Backtest/i}).click()
   await expect.poll(() => payloads.length).toBe(1)
   expect(payloads[0]).toEqual({module:'autorunner',config_paths:['runs/alpha']})
+  await expect(page.locator('.research-feedback-banner')).toContainText(/純 Rust 公式指標|Pure Rust Formula indicators/)
   await wfa.click()
   await page.getByRole('button',{name:/執行.*WFA|Run Walk.Forward/i}).click()
   await expect.poll(() => payloads.length).toBe(2)
   expect(payloads[1]).toEqual({module:'wfa',config_paths:['wfa/walk']})
+  await expect(page.locator('.research-feedback-banner')).toContainText(/網格搜尋|grid WFA/)
 })
 
 test('catalog filters preserve selected paths and select only visible', async ({ page }) => {
@@ -728,7 +738,7 @@ test('catalog filters preserve selected paths and select only visible', async ({
       if (path.endsWith('/batches')) { payloads.push(route.request().postDataJSON()); return route.fulfill({status:400,json:{detail:'intercepted'}}) }
       return route.abort()
     }
-    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[{label:'Built one',value:'runs/built',catalog_kind:'builtin',summary:{}},{label:'Custom one',value:'runs/custom',catalog_kind:'custom',summary:{}},{label:'Unknown one',value:'runs/unknown',summary:{}}],wfa:[],statanalyser:[]}})
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[{label:'Built one',value:'runs/built',catalog_kind:'builtin',summary:{}},{label:'Custom one',value:'runs/custom',catalog_kind:'custom',summary:{}},{label:'Unknown one',value:'runs/unknown',summary:{}}],wfa:[]}})
     if (path.endsWith('/live-status')) return route.fulfill({json:{server_session_id:'test',active_batches:[],successful_runs:[]}})
     return route.fulfill({json:[]})
   })
@@ -759,7 +769,7 @@ test('tracked terminal batch wins over stale active snapshot after socket closes
   await page.route('**/api/app/**', route => {
     const path = new URL(route.request().url()).pathname
     if (route.request().method() !== 'GET') return route.abort()
-    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[],wfa:[],statanalyser:[]}})
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[],wfa:[]}})
     if (path.endsWith('/live-status')) return route.fulfill({json:{server_session_id:'test',active_batches:[old],successful_runs:[]}})
     if (path.endsWith('/batches/'+id)) return route.fulfill({json:done})
     return route.fulfill({json:[]})
@@ -779,7 +789,7 @@ test('primary complete while payload processing remains an active job', async ({
   await page.route('**/api/app/**', route => {
     const path=new URL(route.request().url()).pathname
     if (route.request().method()!=='GET') return route.abort()
-    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[],wfa:[],statanalyser:[]}})
+    if (path.endsWith('/run-center/configs')) return route.fulfill({json:{autorunner:[],wfa:[]}})
     if (path.endsWith('/live-status')) return route.fulfill({json:{server_session_id:'test',active_batches:[batch],successful_runs:[]}})
     if (path.endsWith('/batches/'+id)) return route.fulfill({json:batch})
     return route.fulfill({json:[]})

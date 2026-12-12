@@ -168,8 +168,7 @@ impl Compositions {
     }
 }
 
-// Python's budgets use json.dumps with default ASCII escaping and spacing.
-// A conservative numeric allowance leaves boundary cases to the worker.
+// Bound the escaped JSON size, including separators and numeric formatting.
 fn fits_ascii_json(value: &Value, limit: usize) -> bool {
     fn string_size(value: &str) -> usize {
         2 + value
@@ -412,10 +411,10 @@ fn file_etag(modified: DateTime<Utc>, size: u64) -> Option<String> {
 
     let mut input = String::new();
     let epoch = modified.timestamp() as f64 + f64::from(modified.timestamp_subsec_nanos()) * 1e-9;
-    super::catalog::python_float(epoch, &mut input)?;
+    super::catalog::canonical_float(epoch, &mut input)?;
     input.push_str(&format!("-{size}"));
     let mut hash = [0u8; 16];
-    // Starlette uses an MD5 metadata fingerprint for its HTTP validator.
+    // Preserve the metadata fingerprint for existing HTTP validators.
     // The two buffers outlive the call and match the lengths passed to CNG.
     let status = unsafe {
         BCryptHash(BCRYPT_MD5_ALG_HANDLE, std::ptr::null(), 0,
@@ -627,7 +626,7 @@ impl Projector<'_> {
     }
 
     fn saved_projection(&self, saved: &Saved, files: &mut Evidence) -> Option<Value> {
-        // The Python projection first requires the same overview evidence.
+        // The projection requires the same overview evidence.
         saved.overview(self.root, files)?;
         let analysis = saved.analysis();
         let body = &saved.body;

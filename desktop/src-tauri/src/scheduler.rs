@@ -1,22 +1,20 @@
 //! Desktop Run Center owns batch ordering, public state, and event cursors.
-//! The supervised worker executes admitted batches using the existing result publisher.
+//! All admitted jobs execute on one native FIFO lane.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{Local, SecondsFormat, Utc};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{header, Method, Request, StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use crate::{catalog, gateway, read_side, strategy_compiler};
-use crate::worker::WorkerSupervisor;
 use crate::read_side::selected_replay;
+use crate::{catalog, gateway, read_side, strategy_compiler};
 
 mod backtest;
 mod composition;
@@ -25,13 +23,65 @@ mod wfa;
 
 const MAX_EVENTS: usize = 500;
 const MAX_BODY: usize = 4 * 1024 * 1024;
-const POLL: Duration = Duration::from_millis(150);
 const QUEUE_MESSAGE: &str = "Queued: waiting for the previous job to reach a terminal state.";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Submission {
     module: String,
     config_paths: Vec<String>,
+}
+
+struct AdmittedBatch {
+    module: String,
+    configs: Vec<AdmittedConfig>,
+}
+
+struct AdmittedConfig {
+    file: AdmittedFile,
+    strategy: Option<AdmittedFile>,
+}
+
+// Keep the FIFO bounded by path and digest, even when many jobs share a strategy.
+struct AdmittedFile {
+    path: PathBuf,
+    digest: String,
+}
+
+impl AdmittedFile {
+    fn new(path: PathBuf, content: &str) -> Self {
+        Self {
+            path,
+            digest: crate::authoring::digest(content.as_bytes()),
+        }
+    }
+
+    fn read_checked(&self) -> Result<String, String> {
+        if catalog::display_path(&self.path).map_err(|err| err.to_string())? != self.path {
+            return Err("Config location changed after admission. Submit the batch again.".into());
+        }
+        let content = read_config(&self.path).map_err(|error| error.2)?;
+        if crate::authoring::digest(content.as_bytes()) != self.digest {
+            return Err("Config changed after admission. Submit the batch again.".into());
+        }
+        Ok(content)
+    }
+}
+
+#[cfg(test)]
+impl AdmittedBatch {
+    fn fixture(module: &str, paths: &[&str]) -> Self {
+        let configs = paths
+            .iter()
+            .map(|path| AdmittedConfig {
+                file: AdmittedFile::new(PathBuf::from(path), ""),
+                strategy: None,
+            })
+            .collect();
+        Self {
+            module: module.into(),
+            configs,
+        }
+    }
 }
 
 struct AdmissionError(StatusCode, &'static str, String);
@@ -50,7 +100,6 @@ struct Batch {
     snapshot: Value,
     events: VecDeque<Value>,
     cursor: u64,
-    worker_cursor: u64,
     claimed: bool,
     dispatched: bool,
     cancel: bool,
@@ -58,9 +107,17 @@ struct Batch {
 }
 
 enum Work {
-    Config { submission: Submission, root: PathBuf },
-    Replay { root: PathBuf, run_id: String, candidate_id: String },
-    Composition { root: PathBuf, job: Value },
+    Config {
+        submission: AdmittedBatch,
+        root: PathBuf,
+    },
+    Replay {
+        root: PathBuf,
+    },
+    Composition {
+        root: PathBuf,
+        job: Value,
+    },
 }
 
 impl Batch {
@@ -78,37 +135,6 @@ impl Batch {
             self.events.pop_front();
         }
         self.events.push_back(event);
-    }
-
-    fn update(&mut self, mut snapshot: Value) {
-        let events = snapshot
-            .as_object_mut()
-            .unwrap()
-            .remove("events")
-            .unwrap_or_default();
-        self.snapshot["jobs"] = snapshot["jobs"].take();
-        self.refresh_status();
-        if !active(&self.snapshot) && !snapshot["completed_at"].is_null() {
-            self.snapshot["completed_at"] = snapshot["completed_at"].take();
-        }
-        if let Some(events) = events.as_array() {
-            for event in events {
-                let seq = event["seq"].as_u64().unwrap_or_default();
-                if seq > self.worker_cursor {
-                    if seq > self.worker_cursor + 1 {
-                        self.events.clear();
-                        self.cursor = seq - 1;
-                    }
-                    self.worker_cursor = seq;
-                    if event["type"] != "batch_submitted" {
-                        self.append(event.clone());
-                    }
-                }
-            }
-        }
-        if self.cancel && active(&self.snapshot) {
-            self.mark_cancel_pending();
-        }
     }
 
     fn mark_cancel_pending(&mut self) {
@@ -163,46 +189,53 @@ impl Batch {
     }
 
     fn finish(&mut self, status: &str, message: &str) {
-        let now = timestamp();
         for job in self.snapshot["jobs"].as_array_mut().unwrap() {
-            if !active(job) {
-                continue;
-            }
-            job["status"] = json!(status);
-            job["stage"] = json!(status);
-            job["stage_message"] = json!(message);
-            job["updated_at"] = json!(now);
-            job["completed_at"] = json!(now);
-            job["process"] = json!({"exit_observed": true});
-            job["resources"] = released_resources();
-            if status == "failed" {
-                job["error"] = json!(message);
-                job["failure"] = json!({"code":"worker_execution_failed","message":message});
-            }
-            let text = format!("[{status}] {message}");
-            let timestamp_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-            for (field, value, maximum) in [
-                ("logs", json!(text), 250),
-                (
-                    "log_events",
-                    json!({"schema_version":"run_log_event.v1","timestamp_utc":timestamp_utc,
-                    "stage":status,"message":message,"text":text}),
-                    250,
-                ),
-            ] {
-                if !job[field].is_array() {
-                    job[field] = json!([]);
-                }
-                let items = job[field].as_array_mut().unwrap();
-                if items.len() >= maximum {
-                    items.drain(..items.len() - maximum + 1);
-                }
-                items.push(value);
+            if active(job) {
+                Self::finish_job(job, status, message);
             }
         }
+        self.publish_status();
+    }
+
+    fn finish_job(job: &mut Value, status: &str, message: &str) {
+        let now = timestamp();
+        job["status"] = json!(status);
+        job["stage"] = json!(status);
+        job["stage_message"] = json!(message);
+        job["updated_at"] = json!(now);
+        job["completed_at"] = json!(now);
+        job["process"] = json!({"exit_observed": true});
+        job["resources"] = released_resources();
+        if status == "failed" {
+            job["error"] = json!(message);
+            job["failure"] = json!({"code":"native_execution_failed","message":message});
+        }
+        let text = format!("[{status}] {message}");
+        let timestamp_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        for (field, value, maximum) in [
+            ("logs", json!(text), 250),
+            (
+                "log_events",
+                json!({"schema_version":"run_log_event.v1","timestamp_utc":timestamp_utc,
+                    "stage":status,"message":message,"text":text}),
+                250,
+            ),
+        ] {
+            if !job[field].is_array() {
+                job[field] = json!([]);
+            }
+            let items = job[field].as_array_mut().unwrap();
+            if items.len() >= maximum {
+                items.drain(..items.len() - maximum + 1);
+            }
+            items.push(value);
+        }
+    }
+
+    fn publish_status(&mut self) {
         self.refresh_status();
         self.append(
-            json!({"type":"batch_status","status":self.snapshot["status"],"timestamp":now}),
+            json!({"type":"batch_status","status":self.snapshot["status"],"timestamp":timestamp()}),
         );
     }
 }
@@ -210,18 +243,16 @@ impl Batch {
 #[derive(Default)]
 struct State {
     batches: HashMap<String, Batch>,
-    legacy_batches: HashMap<String, Value>,
     pending: VecDeque<(String, Work)>,
     terminal: VecDeque<String>,
     draining: bool,
-    rust_batch_services: Value,
 }
 
 #[derive(Clone)]
 pub(crate) struct Scheduler {
     state: Arc<Mutex<State>>,
     changes: watch::Sender<()>,
-    worker: WorkerSupervisor,
+    product: PathBuf,
     session: Arc<str>,
     started_at: Arc<str>,
     retained: usize,
@@ -234,14 +265,8 @@ impl Scheduler {
         &self.session
     }
 
-    pub(crate) fn started_at(&self) -> &str {
-        &self.started_at
-    }
-
-    pub(crate) fn set_worker_services(&self, services: Value) {
-        if services.is_object() {
-            self.state.lock().unwrap().rust_batch_services = services;
-        }
+    pub(crate) fn product_root(&self) -> &Path {
+        &self.product
     }
 
     pub(crate) fn prewarm_compiler(&self, root: &Path) {
@@ -250,18 +275,11 @@ impl Scheduler {
         tokio::task::spawn_blocking(move || compiler.prewarm(&root));
     }
 
-    pub(crate) fn new(
-        worker: WorkerSupervisor,
-        session: &str,
-        started_at: &str,
-    ) -> Self {
+    pub(crate) fn new(product: PathBuf, session: &str, started_at: &str) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State {
-                rust_batch_services: json!({}),
-                ..State::default()
-            })),
+            state: Arc::default(),
             changes: watch::channel(()).0,
-            worker,
+            product,
             session: session.into(),
             started_at: started_at.into(),
             retained: std::env::var("LO2CIN4BT_APP_RETAINED_TERMINAL_BATCHES")
@@ -276,11 +294,7 @@ impl Scheduler {
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Self::new(
-            WorkerSupervisor::new(".".into(), "127.0.0.1:1".parse().unwrap(), String::new()),
-            "app-test",
-            "2026-12-08T00:00:00+00:00",
-        )
+        Self::new(PathBuf::from("."), "app-test", "2026-12-08T00:00:00+00:00")
     }
 
     pub(crate) fn live_status(&self, include_services: bool) -> Value {
@@ -289,7 +303,6 @@ impl Scheduler {
             .batches
             .values()
             .map(|batch| &batch.snapshot)
-            .chain(state.legacy_batches.values())
             .filter(|batch| active(batch))
             .cloned()
             .collect();
@@ -308,53 +321,9 @@ impl Scheduler {
             },
         });
         if include_services {
-            result["rust_batch_services"] = state.rust_batch_services.clone();
+            result["rust_batch_services"] = json!({});
         }
         result
-    }
-
-    pub(crate) fn observe_legacy(&self, mut snapshot: Value) {
-        let Some(id) = snapshot["batch_id"]
-            .as_str()
-            .filter(|id| valid_worker_id(id))
-        else {
-            return;
-        };
-        if !active(&snapshot) || !snapshot["jobs"].is_array() {
-            return;
-        }
-        let id = id.to_owned();
-        snapshot.as_object_mut().unwrap().remove("events");
-        {
-            let mut state = self.state.lock().unwrap();
-            if state.legacy_batches.contains_key(&id) {
-                return;
-            }
-            state.legacy_batches.insert(id.clone(), snapshot);
-        }
-        let scheduler = self.clone();
-        tokio::spawn(async move {
-            let path = format!("/api/app/batches/{id}");
-            loop {
-                tokio::time::sleep(POLL).await;
-                let Ok(mut snapshot) = scheduler.worker_request(Method::GET, &path, None).await
-                else {
-                    break;
-                };
-                if snapshot["batch_id"] != id || !snapshot["jobs"].is_array() || !active(&snapshot)
-                {
-                    break;
-                }
-                snapshot.as_object_mut().unwrap().remove("events");
-                scheduler
-                    .state
-                    .lock()
-                    .unwrap()
-                    .legacy_batches
-                    .insert(id.clone(), snapshot);
-            }
-            scheduler.state.lock().unwrap().legacy_batches.remove(&id);
-        });
     }
 
     pub(crate) async fn route(
@@ -366,24 +335,29 @@ impl Scheduler {
         if request.method() == Method::POST {
             if let Some((run, candidate)) = selected_replay::route(path) {
                 if run.contains('/') {
-                    // The decoded path misses the replay route and reaches
-                    // FastAPI's GET-only catch-all.
-                    let mut reply = gateway::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
-                    reply.headers_mut().insert(header::ALLOW, header::HeaderValue::from_static("GET"));
-                    return reply;
+                    return gateway::error(StatusCode::NOT_FOUND, "Not Found");
                 }
                 let scheduler = self.clone();
                 let root = root.to_owned();
                 let admitted = tokio::task::spawn_blocking(move || {
                     scheduler.enqueue_replay(&root, run, candidate)
-                }).await;
+                })
+                .await;
                 return match admitted {
                     Ok(Ok((batch, drain))) => {
-                        if drain { tokio::spawn(self.clone().drain()); }
+                        if drain {
+                            tokio::spawn(self.clone().drain());
+                        }
                         respond(StatusCode::OK, &batch)
                     }
-                    Ok(Err(selected_replay::Rejected(code, message))) => typed_error(StatusCode::CONFLICT, code, message),
-                    Err(_) => typed_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Replay admission failed."),
+                    Ok(Err(selected_replay::Rejected(code, message))) => {
+                        typed_error(StatusCode::CONFLICT, code, message)
+                    }
+                    Err(_) => typed_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal_error",
+                        "Replay admission failed.",
+                    ),
                 };
             }
         }
@@ -402,17 +376,16 @@ impl Scheduler {
             if submission.module == "validation_workflow" {
                 submission.module = "wfa".into();
             }
-            if !["autorunner", "wfa", "statanalyser", "mixed"].contains(&submission.module.as_str())
-            {
+            if !["autorunner", "wfa", "mixed"].contains(&submission.module.as_str()) {
                 return invalid_request();
             }
             if submission.config_paths.is_empty() {
                 return AdmissionError::invalid("config_paths cannot be empty").response();
             }
             let compiler = self.compiler.clone();
-            let product = self.worker.product_root().to_owned();
+            let product = self.product.clone();
             let admitted = tokio::task::spawn_blocking(move || {
-                let jobs = preflight(&root, &product, &compiler, &mut submission)?;
+                let (submission, jobs) = preflight(&root, &product, &compiler, submission)?;
                 Ok::<_, AdmissionError>((submission, jobs, root))
             })
             .await;
@@ -435,26 +408,31 @@ impl Scheduler {
         }
         if let Some(batch) = path.strip_prefix("/api/app/batches/") {
             let (id, action) = batch.split_once('/').unwrap_or((batch, ""));
-            if self.state.lock().unwrap().batches.contains_key(id) {
-                match (request.method(), action) {
-                    (&Method::GET, "") => return self.get(id),
-                    (&Method::POST, "cancel") => return self.cancel(id),
-                    (&Method::GET, "stream") => return self.upgrade(id, request.headers()),
-                    _ => {}
+            match (request.method(), action) {
+                (&Method::GET, "") => return self.get(id),
+                (&Method::POST, "cancel") => return self.cancel(id),
+                (&Method::GET, "stream") => {
+                    if !self.state.lock().unwrap().batches.contains_key(id) {
+                        return unknown_batch(id);
+                    }
+                    return self.upgrade(id, request.headers());
                 }
-            } else if !valid_worker_id(id) {
-                return unknown_batch(id);
+                _ => {}
             }
         }
-        let mut request = request;
-        request.headers_mut().remove(gateway::WORKER_TOOL_HEADER);
-        gateway::proxy_worker(&self.worker, self, request).await
+        gateway::error(StatusCode::NOT_FOUND, "Not Found")
     }
 
-    fn enqueue(&self, root: PathBuf, submission: Submission, jobs: Vec<Value>) -> (Value, bool) {
+    fn enqueue(&self, root: PathBuf, submission: AdmittedBatch, jobs: Vec<Value>) -> (Value, bool) {
         let mut state = self.state.lock().unwrap();
         let id = Self::batch_id(&state);
-        self.enqueue_locked(&mut state, id, Work::Config { submission, root }, jobs, None)
+        self.enqueue_locked(
+            &mut state,
+            id,
+            Work::Config { submission, root },
+            jobs,
+            None,
+        )
     }
 
     fn batch_id(state: &State) -> String {
@@ -464,18 +442,30 @@ impl Scheduler {
                 Local::now().format("%Y%m%d_%H%M%S"),
                 uuid::Uuid::new_v4().as_u128() % 1_000_000
             );
-            if !state.batches.contains_key(&id) && !state.legacy_batches.contains_key(&id) {
+            if !state.batches.contains_key(&id) {
                 return id;
             }
         }
     }
 
     fn enqueue_replay(
-        &self, root: &Path, run_id: String, candidate_id: String,
+        &self,
+        root: &Path,
+        run_id: String,
+        candidate_id: String,
     ) -> Result<(Value, bool), selected_replay::Rejected> {
-        let duplicate = |state: &State| state.batches.values().find(|batch| active(&batch.snapshot)
-            && batch.replay.is_some() && batch.snapshot["jobs"][0]["run_id"] == run_id
-            && batch.snapshot["jobs"][0]["label"] == candidate_id).map(Batch::public);
+        let duplicate = |state: &State| {
+            state
+                .batches
+                .values()
+                .find(|batch| {
+                    active(&batch.snapshot)
+                        && batch.replay.is_some()
+                        && batch.snapshot["jobs"][0]["run_id"] == run_id
+                        && batch.snapshot["jobs"][0]["label"] == candidate_id
+                })
+                .map(Batch::public)
+        };
         if let Some(batch) = duplicate(&self.state.lock().unwrap()) {
             return Ok((batch, false));
         }
@@ -486,17 +476,31 @@ impl Scheduler {
         }
         let id = Self::batch_id(&state);
         let attempt = admission.reserve(&id)?;
-        let jobs = vec![json!({"module":"selected_replay","label":candidate_id,"display_label":candidate_id,
+        let jobs = vec![
+            json!({"module":"selected_replay","label":candidate_id,"display_label":candidate_id,
             "label_badges":[],"status":"queued","stage":"queued","stage_message":"Selected replay queued",
             "weight":1,"run_id":run_id,"started_at":null,"stage_durations":{},"completed_at":null,
             "error":null,"failure":{},"cancel_requested":false,"cancel_requested_at":null,
             "process":{"exit_observed":false},"resources":released_resources(),"logs":[],"log_events":[],
-            "progress":{},"result_refs":{}})];
-        Ok(self.enqueue_locked(&mut state, id, Work::Replay { root: root.to_owned(), run_id, candidate_id }, jobs, Some(attempt)))
+            "progress":{},"result_refs":{}}),
+        ];
+        Ok(self.enqueue_locked(
+            &mut state,
+            id,
+            Work::Replay {
+                root: root.to_owned(),
+            },
+            jobs,
+            Some(attempt),
+        ))
     }
 
     fn enqueue_locked(
-        &self, state: &mut State, id: String, work: Work, mut jobs: Vec<Value>,
+        &self,
+        state: &mut State,
+        id: String,
+        work: Work,
+        mut jobs: Vec<Value>,
         replay: Option<selected_replay::Attempt>,
     ) -> (Value, bool) {
         let module = match &work {
@@ -517,7 +521,6 @@ impl Scheduler {
                 "completed_at":null,"status":"queued","jobs":jobs}),
             events: VecDeque::new(),
             cursor: 0,
-            worker_cursor: 0,
             claimed: false,
             dispatched: false,
             cancel: false,
@@ -551,7 +554,7 @@ impl Scheduler {
             let batch = state.batches.get_mut(&id).unwrap();
             if let Err(message) = result {
                 if let Some(attempt) = &batch.replay {
-                    let _ = attempt.close("mismatch", "worker_execution_failed", &message);
+                    let _ = attempt.close("unavailable", "native_execution_failed", &message);
                 }
                 batch.finish("failed", &message);
             }
@@ -568,118 +571,11 @@ impl Scheduler {
     }
 
     async fn execute(&self, id: &str, work: Work) -> Result<(), String> {
-        let work = match work {
-            Work::Composition { root, job } => return self.execute_composition(id, root, job).await,
-            Work::Config { ref root, ref submission } => {
-                if self.check_backtest_dispatch(id, root, submission).await?
-                    || self.dispatch_wfa(id, root, submission).await?
-                {
-                    return Ok(());
-                }
-                work
-            }
-            Work::Replay { ref root, .. } => {
-                if self.execute_native_replay(id, root).await? {
-                    return Ok(());
-                }
-                work
-            }
-        };
-        let mut changes = self.changes.subscribe();
-        let startup = self.worker.ensure_started(self);
-        tokio::pin!(startup);
-        loop {
-            if self.state.lock().unwrap().batches[id].cancel {
-                return Ok(());
-            }
-            tokio::select! {
-                _ = changes.changed() => {},
-                result = &mut startup => {
-                    result.map_err(|failure| failure.message())?;
-                    break;
-                }
-            }
+        match work {
+            Work::Composition { root, job } => self.execute_composition(id, root, job).await,
+            Work::Config { root, submission } => self.execute_configs(id, root, submission).await,
+            Work::Replay { root } => self.execute_native_replay(id, &root).await,
         }
-        {
-            let mut state = self.state.lock().unwrap();
-            let batch = state.batches.get_mut(id).unwrap();
-            if batch.cancel {
-                return Ok(());
-            }
-            batch.dispatched = true;
-        }
-        let (dispatch, payload) = match work {
-            Work::Config { submission, .. } => (format!("/api/app/internal/scheduler/{id}"), json!(submission)),
-            Work::Replay { run_id, candidate_id, .. } => (format!("/api/app/internal/scheduler/{id}/selected-replay"),
-                json!({"run_id":run_id, "candidate_id":candidate_id})),
-            Work::Composition { .. } => unreachable!("composition executes locally"),
-        };
-        let mut snapshot = self.worker_request(Method::POST, &dispatch, Some(&payload)).await?;
-        let path = format!("/api/app/batches/{id}");
-        let mut cancel_sent = false;
-        loop {
-            let (running, cancel) = {
-                let mut state = self.state.lock().unwrap();
-                let batch = state.batches.get_mut(id).unwrap();
-                if snapshot["batch_id"] != id || !snapshot["jobs"].is_array() {
-                    return Err("Invalid worker batch response.".into());
-                }
-                batch.update(snapshot);
-                self.changes.send_replace(());
-                (active(&batch.snapshot), batch.cancel)
-            };
-            if !running {
-                return Ok(());
-            }
-            if cancel && !cancel_sent {
-                snapshot = self
-                    .worker_request(Method::POST, &format!("{path}/cancel"), None)
-                    .await?;
-                cancel_sent = true;
-            } else {
-                tokio::time::sleep(POLL).await;
-                snapshot = self.worker_request(Method::GET, &path, None).await?;
-            }
-        }
-    }
-
-    async fn worker_request(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<Value, String> {
-        let body = body
-            .map(|body| serde_json::to_vec(body).unwrap())
-            .unwrap_or_default();
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, self.worker.address().to_string())
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(gateway::WORKER_TOOL_HEADER, "execute-batch")
-            .body(
-                Full::new(Bytes::from(body))
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
-            )
-            .expect("valid internal batch request");
-        let response = gateway::proxy_ready_worker(&self.worker, request).await;
-        let status = response.status();
-        let bytes = Limited::new(response.into_body(), 32 * MAX_BODY)
-            .collect()
-            .await
-            .map_err(|err| err.to_string())?
-            .to_bytes();
-        let body: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-        if !status.is_success() {
-            return Err(body["error"]["message"]
-                .as_str()
-                .or(body["detail"].as_str())
-                .unwrap_or("Worker rejected the batch request.")
-                .into());
-        }
-        Ok(body)
     }
 
     fn get(&self, id: &str) -> gateway::GatewayResponse {
@@ -817,8 +713,8 @@ fn preflight(
     root: &Path,
     product: &Path,
     compiler: &strategy_compiler::Compiler,
-    submission: &mut Submission,
-) -> Result<Vec<Value>, AdmissionError> {
+    submission: Submission,
+) -> Result<(AdmittedBatch, Vec<Value>), AdmissionError> {
     let root =
         catalog::display_path(root).map_err(|err| AdmissionError::invalid(err.to_string()))?;
     let product =
@@ -826,7 +722,8 @@ fn preflight(
     let example_path = Path::new("backtester/contracts/strategy/examples");
     let examples = product.join(example_path);
     let mut jobs = Vec::with_capacity(submission.config_paths.len());
-    for raw in &mut submission.config_paths {
+    let mut configs = Vec::with_capacity(submission.config_paths.len());
+    for raw in &submission.config_paths {
         let requested = Path::new(raw.trim());
         let Some(name) = requested.file_name().and_then(|name| name.to_str()) else {
             return Err(AdmissionError::invalid("config_path cannot be empty"));
@@ -841,7 +738,11 @@ fn preflight(
                 "Legacy config aliases are no longer accepted.",
             ));
         }
-        let base = if requested.starts_with(example_path) { &product } else { &root };
+        let base = if requested.starts_with(example_path) {
+            &product
+        } else {
+            &root
+        };
         let resolved = catalog::display_path(&base.join(requested)).map_err(|_| {
             AdmissionError::invalid(format!("Batch config file does not exist: {raw}"))
         })?;
@@ -864,7 +765,7 @@ fn preflight(
                 module = builtin_module;
             }
         } else if module == "mixed" {
-            module = ["composition", "autorunner", "wfa", "statanalyser"]
+            module = ["autorunner", "wfa"]
                 .into_iter()
                 .find(|module| under_config_root(&root, &resolved, module))
                 .unwrap_or("autorunner");
@@ -872,84 +773,84 @@ fn preflight(
         let allowed_builtin = builtin
             && (module == "autorunner" && catalog::BUILTINS.contains(&name)
                 || module == "wfa" && name.starts_with("wfa-run-") && name.ends_with(".json"));
-        if !allowed_builtin && (!resolved.starts_with(&root) || !under_config_root(&root, &resolved, module)) {
+        if !allowed_builtin
+            && (!resolved.starts_with(&root) || !under_config_root(&root, &resolved, module))
+        {
             return Err(AdmissionError::invalid(format!(
                 "Batch config escaped its configured workspace: {raw}"
             )));
         }
         let label = resolved.file_name().unwrap().to_string_lossy().into_owned();
         let text = read_config(&resolved)?;
-        let parsed = if module == "autorunner" {
+        let parsed = parse_config(&text)?;
+        let strategy = if module == "autorunner" {
             compile_strategy(&root, compiler, &text)?;
-            parse_config(&text)?
+            None
         } else {
-            let parsed = parse_config(&text)?;
-            if let Some(reference) = if module == "wfa" {
-                wfa::strategy_reference(&root, compiler, &parsed)?
-            } else {
-                None
-            } {
-                let normalized = reference.replace('\\', "/");
-                let relative = Path::new(&normalized);
-                if normalized.contains([':', '\0'])
-                    || relative
+            let reference = wfa::strategy_reference(&root, compiler, &parsed)?;
+            let normalized = reference.replace('\\', "/");
+            let relative = Path::new(&normalized);
+            if normalized.contains([':', '\0'])
+                || relative
                     .extension()
                     .is_none_or(|suffix| !suffix.eq_ignore_ascii_case("json"))
-                    || !relative
-                        .components()
-                        .all(|component| matches!(component, Component::Normal(_)))
-                {
-                    return Err(AdmissionError::invalid(
-                        "WFA strategy_run_path must be a repo-relative JSON path.",
-                    ));
-                }
-                let base = if relative.components().count() == 1 {
-                    resolved.parent().unwrap()
-                } else if allowed_builtin || relative.starts_with(example_path) {
-                    &product
-                } else {
-                    &root
-                };
-                let builtin_alias = allowed_builtin
-                    && relative.parent() == Some(Path::new("workspace/runs"))
-                    && relative
+                || !relative
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_)))
+            {
+                return Err(AdmissionError::invalid(
+                    "WFA strategy_run_path must be a repo-relative JSON path.",
+                ));
+            }
+            let base = if relative.components().count() == 1 {
+                resolved.parent().unwrap()
+            } else if allowed_builtin || relative.starts_with(example_path) {
+                &product
+            } else {
+                &root
+            };
+            let builtin_alias = allowed_builtin
+                && relative.parent() == Some(Path::new("workspace/runs"))
+                && relative
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| catalog::BUILTINS.contains(&name));
+            let source = if builtin_alias {
+                examples.join(relative.file_name().unwrap())
+            } else {
+                base.join(relative)
+            };
+            if allowed_builtin
+                && !builtin_alias
+                && !(source.parent() == Some(examples.as_path())
+                    && source
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| catalog::BUILTINS.contains(&name));
-                let source = if builtin_alias {
-                    examples.join(relative.file_name().unwrap())
-                } else {
-                    base.join(relative)
-                };
-                if allowed_builtin && !builtin_alias
-                    && !(source.parent() == Some(examples.as_path())
-                        && source.file_name().and_then(|name| name.to_str())
-                            .is_some_and(|name| catalog::BUILTINS.contains(&name))
-                        || source.parent() == Some(examples.join("wfa-support").as_path()))
-                {
-                    return Err(AdmissionError::invalid("Builtin WFA references a non-authoritative strategy."));
-                }
-                let strategy = catalog::display_path(&source).map_err(|_| {
-                    AdmissionError::invalid("Referenced strategy_run does not exist")
-                })?;
-                let authoritative = if allowed_builtin || relative.starts_with(example_path) {
-                    strategy.starts_with(&examples) && strategy == source
-                } else {
-                    strategy.starts_with(&root)
-                };
-                if !authoritative {
-                    return Err(AdmissionError::invalid(
-                        "Referenced strategy_run escaped the repository.",
-                    ));
-                }
-                compile_strategy(&root, compiler, &read_config(&strategy)?)?;
+                        .is_some_and(|name| catalog::BUILTINS.contains(&name))
+                    || source.parent() == Some(examples.join("wfa-support").as_path()))
+            {
+                return Err(AdmissionError::invalid(
+                    "Builtin WFA references a non-authoritative strategy.",
+                ));
             }
-            parsed
+            let strategy = catalog::display_path(&source)
+                .map_err(|_| AdmissionError::invalid("Referenced strategy_run does not exist"))?;
+            let authoritative = if allowed_builtin || relative.starts_with(example_path) {
+                strategy.starts_with(&examples) && strategy == source
+            } else {
+                strategy.starts_with(&root)
+            };
+            if !authoritative {
+                return Err(AdmissionError::invalid(
+                    "Referenced strategy_run escaped the repository.",
+                ));
+            }
+            let strategy_text = read_config(&strategy)?;
+            compile_strategy(&root, compiler, &strategy_text)?;
+            Some(AdmittedFile::new(strategy, &strategy_text))
         };
         let platform = &parsed["platform"];
-        let display_label = if module == "composition" {
-            parsed["name"].as_str().unwrap_or(&label)
-        } else if module == "wfa" {
+        let display_label = if module == "wfa" {
             &label
         } else {
             platform["display_label"]
@@ -957,7 +858,7 @@ fn preflight(
                 .filter(|label| !label.trim().is_empty())
                 .unwrap_or(&label)
         };
-        let badges = if !matches!(module, "wfa" | "composition") && platform["is_default"] == true {
+        let badges = if module != "wfa" && platform["is_default"] == true {
             vec!["Default"]
         } else {
             vec![]
@@ -968,17 +869,24 @@ fn preflight(
             "error":null,"failure":{},"cancel_requested":false,"cancel_requested_at":null,
             "process":{"exit_observed":false},"resources":released_resources(),
             "logs":[],"log_events":[],"progress":{},"result_refs":{}}));
-        *raw = resolved.to_string_lossy().into_owned();
+        configs.push(AdmittedConfig {
+            file: AdmittedFile::new(resolved, &text),
+            strategy,
+        });
     }
-    Ok(jobs)
+    Ok((
+        AdmittedBatch {
+            module: submission.module,
+            configs,
+        },
+        jobs,
+    ))
 }
 
 fn under_config_root(root: &Path, path: &Path, module: &str) -> bool {
     let folder = match module {
         "autorunner" => "runs",
         "wfa" => "wfa",
-        "statanalyser" => "statanalyser",
-        "composition" => "compositions",
         _ => return false,
     };
     catalog::display_path(&root.join("workspace").join(folder))
@@ -1011,7 +919,12 @@ fn compile_strategy(
     text: &str,
 ) -> Result<(), AdmissionError> {
     match compiler.compile(root, text.trim_start_matches('\u{feff}'), false) {
-        Ok(_) | Err(strategy_compiler::Failure::UnsupportedExtension) => Ok(()),
+        Ok(_) => Ok(()),
+        Err(strategy_compiler::Failure::Unsupported(code, message)) => Err(AdmissionError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            code,
+            message.into(),
+        )),
         Err(strategy_compiler::Failure::Invalid(error)) => Err(AdmissionError::invalid(
             error["diagnostics"][0]["message"]
                 .as_str()
@@ -1032,10 +945,6 @@ fn released_resources() -> Value {
 
 fn active(value: &Value) -> bool {
     matches!(value["status"].as_str(), Some("queued" | "running"))
-}
-
-fn valid_worker_id(id: &str) -> bool {
-    id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_digit() || byte == b'_')
 }
 
 fn timestamp() -> String {
@@ -1083,12 +992,11 @@ mod tests {
     }
 
     fn queue(scheduler: &Scheduler, name: &str) -> String {
-        let submission = Submission {
-            module: "autorunner".into(),
-            config_paths: vec![name.into()],
-        };
+        let submission = AdmittedBatch::fixture("autorunner", &[name]);
         let (batch, _) = scheduler.enqueue(
-            PathBuf::new(), submission, vec![json!({"status":"queued","label":name})],
+            PathBuf::new(),
+            submission,
+            vec![json!({"status":"queued","label":name})],
         );
         batch["batch_id"].as_str().unwrap().into()
     }
@@ -1121,25 +1029,54 @@ mod tests {
         let repo = directory.path();
         let run = "source";
         let candidate = "strategy:matrix:fixed";
-        selected_replay::fixture(repo, run, candidate, "summary_only", "perpetual_backtest_result.v1");
+        selected_replay::fixture(
+            repo,
+            run,
+            candidate,
+            "summary_only",
+            "perpetual_backtest_result.v1",
+        );
         let scheduler = scheduler();
         let first = queue(&scheduler, "earlier.json");
-        let (batch, drain) = scheduler.enqueue_replay(repo, run.into(), candidate.into()).unwrap();
+        let (batch, drain) = scheduler
+            .enqueue_replay(repo, run.into(), candidate.into())
+            .unwrap();
         assert!(!drain);
         let id = batch["batch_id"].as_str().unwrap();
-        assert_eq!(scheduler.enqueue_replay(repo, run.into(), candidate.into()).unwrap(), (batch.clone(), false));
-        assert_eq!(scheduler.live_status(false)["resource_snapshot"]["active_batch_count"], 2);
+        assert_eq!(
+            scheduler
+                .enqueue_replay(repo, run.into(), candidate.into())
+                .unwrap(),
+            (batch.clone(), false)
+        );
+        assert_eq!(
+            scheduler.live_status(false)["resource_snapshot"]["active_batch_count"],
+            2
+        );
         let root = repo.join("outputs/app").canonicalize().unwrap();
         let path = format!("/api/app/runs/{run}/candidates/{candidate}/selected-replay");
-        let response = read_side::ReadSide::default().get(&Method::GET, &path.parse().unwrap(), &header::HeaderMap::new(), repo).await.unwrap();
-        let body: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let response = read_side::ReadSide::default()
+            .get(
+                &Method::GET,
+                &path.parse().unwrap(),
+                &header::HeaderMap::new(),
+                repo,
+            )
+            .await
+            .unwrap();
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         assert_eq!(body["status"], "active");
         assert_eq!(body["batch_id"], id);
         assert_eq!(scheduler.claim().unwrap().0, first);
         assert_eq!(scheduler.cancel(id).status(), StatusCode::OK);
         assert!(scheduler.claim().is_none());
         let mut records = root.join("selected_replay_attempts").read_dir().unwrap();
-        let record: Value = serde_json::from_slice(&std::fs::read(records.next().unwrap().unwrap().path()).unwrap()).unwrap();
+        let record: Value = serde_json::from_slice(
+            &std::fs::read(records.next().unwrap().unwrap().path()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(record["status"], "cancelled");
         assert_eq!(record["attempt_id"], body["attempt_id"]);
         assert!(records.next().is_none());
@@ -1160,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn running_cancel_waits_for_worker_release() {
+    fn running_cancel_waits_for_native_release() {
         let scheduler = scheduler();
         let id = queue(&scheduler, "running.json");
         scheduler.claim().unwrap();
@@ -1168,10 +1105,9 @@ mod tests {
             let mut state = scheduler.state.lock().unwrap();
             let batch = state.batches.get_mut(&id).unwrap();
             batch.dispatched = true;
-            batch.update(
-                json!({"jobs":[{"status":"running","process":{"exit_observed":false},
-                "resources":{"capacity_held":true}}]}),
-            );
+            batch.snapshot["jobs"][0] = json!({"status":"running","process":{"exit_observed":false},
+                "resources":{"capacity_held":true}});
+            batch.refresh_status();
         }
         assert_eq!(scheduler.cancel(&id).status(), StatusCode::OK);
         let mut state = scheduler.state.lock().unwrap();
@@ -1182,10 +1118,7 @@ mod tests {
             batch.snapshot["jobs"][0]["resources"]["capacity_held"],
             true
         );
-        batch.update(
-            json!({"jobs":[{"status":"canceled","process":{"exit_observed":true},
-            "resources":{"capacity_held":false}}]}),
-        );
+        batch.finish("canceled", "Canceled by user request");
         assert_eq!(batch.snapshot["status"], "canceled");
         assert_eq!(batch.snapshot["jobs"][0]["process"]["exit_observed"], true);
     }

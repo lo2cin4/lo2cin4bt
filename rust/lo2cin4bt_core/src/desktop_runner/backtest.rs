@@ -41,19 +41,15 @@ impl Submission {
     }
 }
 
-pub(super) fn fallback(code: &str, reason: impl AsRef<str>) -> Value {
-    json!({"status":"fallback_required", "code":code, "reason":reason.as_ref()})
-}
-
-fn rejected(code: &str, reason: impl AsRef<str>) -> Value {
+pub(super) fn rejected(code: &str, reason: impl AsRef<str>) -> Value {
     json!({"status":"rejected", "code":code, "reason":reason.as_ref()})
 }
 
 fn application_boundary(raw: &Value) -> Option<Value> {
     if raw["schema_version"] != "strategy_run" {
-        return Some(fallback(
+        return Some(rejected(
             "legacy_config",
-            "The config uses the worker's legacy strategy contract",
+            "Use a strategy_run configuration in Pure Rust v2.4.0.",
         ));
     }
     let data = &raw["data"];
@@ -70,15 +66,6 @@ fn application_boundary(raw: &Value) -> Option<Value> {
         return Some(rejected(
             "provider_contract",
             "The configured data source has no verified desktop ingress",
-        ));
-    }
-    if raw["statanalyser"]["enabled"] == true
-        || raw["statanalyser"]["enable_statistics_analysis"] == true
-        || raw["platform"]["workflow_id"] == "statanalyser"
-    {
-        return Some(fallback(
-            "workflow_extension",
-            "The statistics analysis requires StatAnalyser",
         ));
     }
     if !matches!(
@@ -358,7 +345,6 @@ fn run_with_ingress(
     let root = payload["repo_root"].as_str().map(std::path::Path::new);
     let compiled = match admit_strategy(raw, root) {
         Ok(compiled) => compiled,
-        Err(outcome) if outcome["status"] == "fallback_required" => return Ok(outcome),
         Err(outcome) => {
             return Err(format!(
                 "{}: {}",
@@ -386,9 +372,9 @@ pub(super) fn admit_strategy(mut raw: Value, root: Option<&std::path::Path>) -> 
     } {
         Ok(compiled) => compiled,
         Err(CompileError::UnsupportedExtension(op)) => {
-            return Err(fallback(
-                "python_extension",
-                format!("Strategy requires Python operation {op}"),
+            return Err(rejected(
+                "unsupported_extension",
+                format!("Retired indicator {op}. Use a Pure Rust Formula indicator."),
             ));
         }
         Err(error) => return Err(rejected("compiler_contract", error.to_string())),

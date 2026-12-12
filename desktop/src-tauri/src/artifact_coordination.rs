@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-// Share the Python package stripe so FastAPI and the desktop gateway can
-// never publish or recover the same package concurrently.
+// Serialize publication and recovery of the same package across processes.
 pub(crate) fn package_lock(root: &Path, id: &str, timeout: Duration) -> io::Result<File> {
     let root = crate::catalog::display_path(root)?;
     let directory = root.join(".runtime-coordination");
@@ -57,7 +56,7 @@ pub(crate) fn package_lock(root: &Path, id: &str, timeout: Duration) -> io::Resu
 fn try_lock(file: &File) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::LockFile;
-    // Match the worker's msvcrt byte range. Closing this handle releases it.
+    // Lock the first byte until this handle closes.
     if unsafe { LockFile(file.as_raw_handle(), 0, 0, 1, 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -75,7 +74,7 @@ fn try_lock(file: &File) -> io::Result<()> {
     extern "C" {
         fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
     }
-    // LOCK_EX | LOCK_NB, matching the worker's Unix file lock.
+    // LOCK_EX | LOCK_NB.
     if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
         return Err(io::Error::last_os_error());
     }

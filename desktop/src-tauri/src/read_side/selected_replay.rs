@@ -8,7 +8,7 @@ use hyper::StatusCode;
 use serde_json::{json, Value};
 
 use super::filesystem::{file_generation, hash, read};
-use super::ordered_json::{compact_pydantic, fields, object};
+use super::ordered_json::{compact_typed, fields, object};
 use super::series::{track_optional, unchanged, Evidence};
 use super::{digest, manifest, native_response, typed_error, valid_run_id};
 use crate::gateway::GatewayResponse;
@@ -539,12 +539,12 @@ pub(super) fn status(root: &Path, run: &str, candidate: &str) -> Option<GatewayR
                     .map(|(_, value)| value.get())
             };
             object([
-                ("status", compact_pydantic(get("status")?)?),
+                ("status", compact_typed(get("status")?)?),
                 (
                     "batch_id",
-                    compact_pydantic(get("batch_id").unwrap_or("null"))?,
+                    compact_typed(get("batch_id").unwrap_or("null"))?,
                 ),
-                ("attempt_id", compact_pydantic(get("attempt_id")?)?),
+                ("attempt_id", compact_typed(get("attempt_id")?)?),
             ])?
         }
     } else {

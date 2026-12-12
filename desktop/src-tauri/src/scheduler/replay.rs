@@ -5,12 +5,12 @@ impl Scheduler {
         &self,
         id: &str,
         root: &Path,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         let attempt = {
             let mut state = self.state.lock().unwrap();
             let batch = state.batches.get_mut(id).unwrap();
             if batch.cancel {
-                return Ok(true);
+                return Ok(());
             }
             batch.dispatched = true;
             batch.replay.clone().expect("queued replay owns an attempt")
@@ -56,9 +56,11 @@ impl Scheduler {
                 close("cancelled", "cancelled", "Canceled by user request")?;
                 batch.finish("canceled", "Canceled by user request");
             }
-            Ok(result) if result["fallback"] == true => {
-                batch.dispatched = false;
-                return Ok(false);
+            Ok(result) if result["reason"].is_string() => {
+                let message = format!("{}. Rerun the source strategy with sealed inputs before replay.",
+                    result["reason"].as_str().unwrap());
+                close("unavailable", "unsupported_replay", &message)?;
+                batch.finish("failed", &message);
             }
             Err(message) => {
                 let (code, _) = message
@@ -76,7 +78,7 @@ impl Scheduler {
             }
             Ok(_) => return Err("Invalid native selected replay result".into()),
         }
-        Ok(true)
+        Ok(())
     }
 
     fn replay_progress(&self, id: &str, event: Value) {
@@ -104,7 +106,7 @@ impl Scheduler {
                 batch.append(started);
             }
         }
-        self.native_progress(id, stage, message, &event);
+        self.native_progress(id, 0, stage, message, &event);
     }
 }
 

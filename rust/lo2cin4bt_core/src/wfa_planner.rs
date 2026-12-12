@@ -336,7 +336,6 @@ pub fn plan(root: &Path, wrapper: &Path, timeline: Timeline) -> Result<Value, St
         &root,
     ) {
         Ok(mut compiled) => compiled["normalized_config"].take(),
-        Err(crate::strategy_compiler::CompileError::UnsupportedExtension(_)) => raw_strategy,
         Err(error) => return Err(error.to_string()),
     };
     let mut planned = plan_sessions(&config, &strategy, timeline)?;

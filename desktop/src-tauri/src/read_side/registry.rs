@@ -11,13 +11,11 @@ use super::filesystem::{
     Generation,
 };
 use super::{decode, exact_json_numbers, relative_path, valid_run_id};
-use crate::gateway::GatewayResponse;
 
 #[derive(Clone, Copy)]
 pub(super) enum View {
     Metrics,
     Wfa,
-    Stat,
     Command,
 }
 
@@ -26,7 +24,6 @@ pub(super) enum View {
 pub(super) enum Snapshot {
     Metrics(Arc<RawValue>),
     Wfa(Vec<Arc<RawValue>>),
-    Stat(Vec<Arc<RawValue>>),
     Command(CommandProjection),
 }
 
@@ -116,16 +113,6 @@ impl MetricsCache {
 }
 
 impl Registry {
-    pub(super) fn stat_runs(&mut self, repo: &Path) -> Option<GatewayResponse> {
-        let Snapshot::Stat(rows) = self.get(repo, View::Stat)? else {
-            return None;
-        };
-        let rows = rows.iter().map(|row| super::ordered_json::compact_pydantic(row.get()))
-            .collect::<Option<Vec<_>>>()?;
-        let body = Bytes::from(format!("[{}]", rows.join(",")));
-        Some(super::native_response(hyper::StatusCode::OK, body))
-    }
-
     pub(super) fn warm_metrics_bytes(&self, repo: &Path) -> Option<Bytes> {
         let cached = self.metrics.as_ref()?;
         (cached.repo == repo && cached.changes.as_ref().is_some_and(DirectoryChanges::clean))
@@ -186,21 +173,13 @@ impl Registry {
         let root = repo.join("outputs/app");
         let registry = root.join("run_registry");
         let packages = root.join("result_packages");
-        if matches!(kind, View::Stat) {
-            for path in [repo, root.parent()?, &root, &registry] {
-                if path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
-                    return Some(Snapshot::Stat(Vec::new()));
-                }
-                safe_directory(path)?;
-            }
-        }
         for path in [repo, root.parent()?, &root, &registry, &packages] {
             if matches!(kind, View::Command) && path != packages
                 && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
                 return command(&[], Vec::new()).map(Snapshot::Command);
             }
-            if matches!(kind, View::Command | View::Stat) && path == packages
+            if matches!(kind, View::Command) && path == packages
                 && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
                 continue;
@@ -260,16 +239,12 @@ impl Registry {
             match kind {
                 View::Metrics if module != "autorunner" => continue,
                 View::Wfa if module != "validation_workflow" => continue,
-                View::Stat if module != "statanalyser" => continue,
+                View::Command if !matches!(module.as_str(), "autorunner" | "validation_workflow" | "composition") => continue,
                 _ => {}
             }
-            rows.push((py_string(row.get("created_at"), "")?, row, module));
+            rows.push((registry_string(row.get("created_at"), "")?, row, module));
         }
         rows.sort_by(|a, b| b.0.cmp(a.0));
-        if matches!(kind, View::Stat) && rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            // Python preserves the native glob order for equal timestamps.
-            return None;
-        }
         rows.truncate(100);
 
         let jobs = projection_jobs(&rows, kind)?;
@@ -288,7 +263,6 @@ impl Registry {
         let projection_kinds: &[_] = match kind {
             View::Metrics => &["metrics"],
             View::Wfa => &["wfa"],
-            View::Stat => &["stat"],
             View::Command => &["decorated", "wfa"],
         };
         for kind in projection_kinds {
@@ -395,7 +369,6 @@ impl Registry {
                 return Some(Snapshot::Metrics(value));
             }
             View::Wfa => Snapshot::Wfa(selected),
-            View::Stat => Snapshot::Stat(selected),
             View::Command => Snapshot::Command(command(&rows, selected)?),
         };
         if registry_entries(&registry)? != entries {
@@ -412,12 +385,12 @@ fn read_parallel<T: Sync, U: Send>(
     if jobs.len() < 16 {
         return read_batch(jobs);
     }
-    let workers = std::thread::available_parallelism()
+    let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(8);
     std::thread::scope(|scope| {
         let threads = jobs
-            .chunks(jobs.len().div_ceil(workers))
+            .chunks(jobs.len().div_ceil(threads))
             .map(|batch| {
                 std::thread::Builder::new()
                     .spawn_scoped(scope, move || read_batch(batch))
@@ -448,13 +421,12 @@ fn projection_jobs<'a>(rows: &[RegistryRow<'a>], kind: View) -> Option<Vec<Proje
         let eligible = match kind {
             View::Metrics => {
                 matches!(status, "completed" | "partial")
-                    && !py_string(Some(&row["config_filename"]), "None")?
+                    && !registry_string(Some(&row["config_filename"]), "None")?
                         .trim()
                         .is_empty()
                     && !hidden_sample(row)?
             }
             View::Wfa => matches!(status, "completed" | "partial" | "failed"),
-            View::Stat => matches!(status, "completed" | "partial"),
             View::Command => status == "completed",
         };
         if eligible {
@@ -494,10 +466,6 @@ impl ProjectedRows<'_> {
                     return Some(None);
                 }
                 let body = self.get("wfa", run).or_else(|| self.package_projection("wfa", run, packages))?;
-                Some((body.get() != "null").then_some(body))
-            }
-            View::Stat => {
-                let body = self.get("stat", run)?;
                 Some((body.get() != "null").then_some(body))
             }
             View::Command => {
@@ -604,8 +572,8 @@ fn composition_registry_row(run: &str, row: &Value, registry_path: &str) -> Opti
     }
     let id = id.to_ascii_lowercase();
     let text = format!("{} {}",
-        py_string(row.get("config_filename"), "None")?,
-        py_string(row.get("semantic_label"), "None")?).to_lowercase();
+        registry_string(row.get("config_filename"), "None")?,
+        registry_string(row.get("semantic_label"), "None")?).to_lowercase();
     let asset = ASSET.captures(&text).and_then(|capture|capture.get(1))
         .map_or_else(||"ASSET".to_owned(),|matched|matched.as_str().to_ascii_uppercase());
     let factors: Vec<_> = [
@@ -647,7 +615,7 @@ fn composition_registry_row(run: &str, row: &Value, registry_path: &str) -> Opti
             "concept_display":"","mode":mode,"short_id":id},
         "label_badges":if row["is_default"] == true {json!(["Default"])} else {json!([])},
         "is_default":row["is_default"] == true,"is_legacy_result":false,"has_incomplete_strategy_labels":false,
-        "metadata_complete":matches!(py_string(row.get("run_type"),"")?.trim().to_ascii_lowercase().as_str(),"production"|"test"),
+        "metadata_complete":matches!(registry_string(row.get("run_type"),"")?.trim().to_ascii_lowercase().as_str(),"production"|"test"),
         "warning_count":row.get("warning_count").cloned().unwrap_or(json!(0)),
         "error_count":row.get("error_count").cloned().unwrap_or(json!(0)),
     });
@@ -687,7 +655,7 @@ impl Projection {
         {
             return None;
         }
-        if !matches!(kind, "wfa" | "stat") || value.value.get() != "null" {
+        if kind != "wfa" || value.value.get() != "null" {
             let identity: Identity<'_> = serde_json::from_str(value.value.get()).ok()?;
             if identity.run_id != run {
                 return None;
@@ -788,7 +756,7 @@ fn registry_entries(registry: &Path) -> Option<Vec<(String, Generation)>> {
         .collect()
 }
 
-fn py_string<'a>(value: Option<&'a Value>, missing: &'static str) -> Option<&'a str> {
+fn registry_string<'a>(value: Option<&'a Value>, missing: &'static str) -> Option<&'a str> {
     match value {
         Some(Value::Null) | None => Some(missing),
         Some(value) => value.as_str(),
@@ -799,7 +767,7 @@ fn canonical_module(value: Option<&Value>) -> Option<String> {
     let module = if value == Some(&Value::Null) {
         "none"
     } else {
-        py_string(value, "")?
+        registry_string(value, "")?
     };
     let module = module.trim().to_lowercase();
     Some(if module == "wfa" {
@@ -812,7 +780,7 @@ fn canonical_module(value: Option<&Value>) -> Option<String> {
 fn hidden_sample(row: &Value) -> Option<bool> {
     let markers = ["multi_asset_sample", "sample-monthly-top2", "aaa-bbb-ccc"];
     for field in ["config_filename", "display_label", "semantic_label"] {
-        let label = py_string(row.get(field), "")?.to_lowercase();
+        let label = registry_string(row.get(field), "")?.to_lowercase();
         if markers.iter().any(|marker| label.contains(marker)) {
             return Some(true);
         }
@@ -833,7 +801,7 @@ fn group_metrics(rows: Vec<Value>) -> Option<Value> {
     }
     let identity = |row: &Value| {
         Some((
-            py_string(row.get("created_at"), "None")?.to_owned(),
+            registry_string(row.get("created_at"), "None")?.to_owned(),
             row["run_id"].as_str()?.to_owned(),
         ))
     };
@@ -864,7 +832,7 @@ fn command(rows: &[RegistryRow<'_>], successful: Vec<Arc<RawValue>>) -> Option<C
         let status = row["status"].as_str().unwrap_or("");
         if latest_result.is_none()
             && (matches!(status, "completed" | "partial")
-                || !py_string(Some(&row["config_filename"]), "None")?
+                || !registry_string(Some(&row["config_filename"]), "None")?
                     .trim()
                     .is_empty())
         {
@@ -886,9 +854,9 @@ fn command(rows: &[RegistryRow<'_>], successful: Vec<Arc<RawValue>>) -> Option<C
     }
     let latest_time = match latest_result {
         Some(row) => {
-            let completed = py_string(row.get("completed_at"), "")?;
+            let completed = registry_string(row.get("completed_at"), "")?;
             if completed.is_empty() {
-                py_string(row.get("created_at"), "")?
+                registry_string(row.get("created_at"), "")?
             } else {
                 completed
             }
@@ -950,25 +918,6 @@ mod tests {
     }
 
     #[test]
-    fn stat_runs_refresh_when_registry_or_package_generation_changes() {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().canonicalize().unwrap();
-        let root = repo.join("outputs/app");
-        let path = "run_registry/factor.json";
-        let mut reader = Registry::default();
-        assert!(matches!(reader.get(&repo, View::Stat), Some(Snapshot::Stat(rows)) if rows.is_empty()));
-        write(&root, path, json!({"run_id":"factor","module":"statanalyser","status":"partial","created_at":"2026-12-08"}));
-        write(&root, "result_packages/factor.json", json!({}));
-        assert!(reader.get(&repo, View::Stat).is_none());
-        project(&repo, "factor", "stat", json!({"run_id":"factor", "status":"partial"}));
-        assert!(matches!(reader.get(&repo, View::Stat), Some(Snapshot::Stat(rows)) if rows.len() == 1));
-        write(&root, "result_packages/factor.json", json!({"changed":true}));
-        assert!(reader.get(&repo, View::Stat).is_none());
-        write(&root, path, json!({"run_id":"factor","module":"statanalyser","status":"failed","created_at":"2026-12-08"}));
-        assert!(matches!(reader.get(&repo, View::Stat), Some(Snapshot::Stat(rows)) if rows.is_empty()));
-    }
-
-    #[test]
     fn registry_views_group_runs_count_statuses_and_invalidate_projections() {
         let temp = tempfile::tempdir().unwrap();
         // The watcher also observes the repository's parent for replacement.
@@ -978,6 +927,7 @@ mod tests {
         let repo = repo.canonicalize().unwrap();
         let root = repo.join("outputs/app");
         for (run, module, status, date) in [
+            ("retired", "retired", "completed", "2026-11-05"),
             ("old", "autorunner", "completed", "2026-11-01"),
             ("latest", "autorunner", "completed", "2026-11-03"),
             ("walk", "wfa", "completed", "2026-11-02"),

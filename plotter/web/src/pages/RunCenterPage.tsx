@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '../routing'
 
-import { api, createBatchSocket, AppApiError } from '../api'
+import { api, createBatchSocket, AppApiError, type RunCenterModule } from '../api'
 import { subscribeBatchSocket } from './batchSocketSubscriptions'
-import { useRunCenterCopy as useCopy } from './runCenterCopy'
+import { unsupportedConfigMessage, useRunCenterCopy as useCopy } from './runCenterCopy'
 import { SectionCard } from '../components/SectionCard'
 import { StatusBadge } from '../components/StatusBadge'
 import { useAppStore } from '../store'
@@ -43,8 +43,6 @@ function compareConfigNewestFirst(left: ConfigItem, right: ConfigItem) {
 }
 
 const zhLabelReplacements: Array<[RegExp, string]> = [
-  [/\bPredictor Analysis\b/g, '因子分析'],
-  [/\bFactor Analysis\b/g, '因子分析'],
   [/\bBacktests\b/g, '回測'],
   [/\bBacktest\b/g, '回測'],
   [/\bWalk-Forward\b/g, '前向分析 (WFA)'],
@@ -64,10 +62,7 @@ const zhLabelReplacements: Array<[RegExp, string]> = [
   [/\brun\b/g, '執行'],
 ]
 function formatRunCenterLabel(value: string, language: Language) {
-  if (/\.json$/i.test(value.trim())) return value
-  if (language !== 'zh-Hant') {
-    return value.replace(/^Predictor Analysis\b/, 'Factor Analysis')
-  }
+  if (language !== 'zh-Hant' || /\.json$/i.test(value.trim())) return value
   return zhLabelReplacements.reduce((label, [pattern, replacement]) => {
     return label.replace(pattern, replacement)
   }, value)
@@ -81,7 +76,6 @@ function formatModuleName(value: string, t: ReturnType<typeof useCopy>) {
   const normalized = value.toLowerCase()
   if (normalized === 'autorunner') return t('module.autorunner')
   if (normalized === 'wfa' || normalized === 'validation_workflow') return t('module.wfa')
-  if (normalized === 'statanalyser') return t('module.statanalyser')
   return t('module.unknown')
 }
 
@@ -111,7 +105,6 @@ function readableStageName(stage: string, language: Language) {
     backtester: '回測',
     valid: '結果核對',
     metricstracker: '績效指標',
-    statanalyser: '統計分析',
     validation_workflow: 'WFA',
     app_export: '應用匯出',
     postprocessing: '結果整理',
@@ -220,7 +213,6 @@ function stageOrderForModule(module: unknown) {
     'backtester',
     'valid',
     'metricstracker',
-    'statanalyser',
     'app_export',
     'postprocessing',
     'completed',
@@ -480,7 +472,7 @@ export function RunCenterPage() {
   const t = useCopy(language)
   const [selectedAutorunner, setSelectedAutorunner] = useState<string[]>([])
   const [selectedWfa, setSelectedWfa] = useState<string[]>([])
-  const [activeModule, setActiveModule] = useState<'autorunner' | 'wfa'>('autorunner')
+  const [activeModule, setActiveModule] = useState<RunCenterModule>('autorunner')
   const [openedWfa, setOpenedWfa] = useState(false)
   const [liveBatches, setLiveBatches] = useState<Record<string, any>>({})
   const liveBatchesRef = useRef(liveBatches)
@@ -550,8 +542,7 @@ export function RunCenterPage() {
     refetchInterval: 1500,
   })
   const batchMutation = useMutation({
-    mutationFn: (payload: { module: string; config_paths: string[] }) =>
-      api.createBatch(payload),
+    mutationFn: api.createBatch,
     onSuccess: (data) => {
       addBatchId(data.batch_id)
       mergeLiveBatch(data)
@@ -562,7 +553,8 @@ export function RunCenterPage() {
     },
     onError: (error: unknown) => {
       console.debug('[RunCenter] run_center_batch_submit_failed', error)
-      setRunCenterFeedback(operationErrorLabel('run_center_batch_submit_failed', language))
+      const guidance = error instanceof AppApiError ? unsupportedConfigMessage(error, language) : undefined
+      setRunCenterFeedback(guidance ?? operationErrorLabel('run_center_batch_submit_failed', language))
       setLastDebugError({
         operation: 'run_center_batch_submit_failed',
         timestamp: new Date().toISOString(),
@@ -793,7 +785,7 @@ export function RunCenterPage() {
   const wfaItems: ConfigItem[] = Array.isArray(configsQuery.data.wfa) ? configsQuery.data.wfa : []
   const formatDisplayLabel = (value: string) => formatRunCenterLabel(value, language)
 
-  const submitBatch = (module: string, configPaths: string[]) => {
+  const submitBatch = (module: RunCenterModule, configPaths: string[]) => {
     if (configPaths.length === 0) {
       return
     }
@@ -879,7 +871,7 @@ export function RunCenterPage() {
     setSelected(paths)
   }
 
-  function switchModule(module: typeof activeModule) {
+  function switchModule(module: RunCenterModule) {
     if (module === activeModule || !closeEditor()) return
     if (module === 'wfa') setOpenedWfa(true)
     setActiveModule(module)
@@ -887,6 +879,10 @@ export function RunCenterPage() {
 
   function configName(item: ConfigItem) {
     return formatDisplayLabel(configLabelParts(item.display_label || item.filename || item.label).main)
+  }
+
+  function editorError(error: unknown) {
+    return error instanceof AppApiError ? unsupportedConfigMessage(error, language) ?? error.detail : String(error)
   }
 
   async function openEditor() {
@@ -897,7 +893,7 @@ export function RunCenterPage() {
       const result = await api.readStrategyConfig(single.value)
       setDraft({ path: result.config_path, content: result.content, original: result.content, hash: result.content_sha256, checked: false })
     } catch (error) {
-      setEditorFeedback(error instanceof AppApiError ? error.detail : String(error))
+      setEditorFeedback(editorError(error))
     } finally {
       setEditorBusy(false)
     }
@@ -913,7 +909,7 @@ export function RunCenterPage() {
       setDraft({ ...draft, checked: true })
       setEditorFeedback(t('runCenter.preflightPassed'))
     } catch (error) {
-      setEditorFeedback(error instanceof AppApiError ? error.detail : String(error))
+      setEditorFeedback(editorError(error))
     } finally {
       setEditorBusy(false)
     }
@@ -929,7 +925,7 @@ export function RunCenterPage() {
       setEditorFeedback(`${t('runCenter.savedConfig')} ${result.backup_path || '—'}`)
       void queryClient.invalidateQueries({ queryKey: ['run-center-configs'] })
     } catch (error) {
-      setEditorFeedback(error instanceof AppApiError ? error.detail : String(error))
+      setEditorFeedback(editorError(error))
     } finally {
       setEditorBusy(false)
     }

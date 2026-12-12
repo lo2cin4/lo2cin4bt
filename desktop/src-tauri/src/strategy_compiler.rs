@@ -7,9 +7,48 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 pub(crate) enum Failure {
-    UnsupportedExtension,
+    Unsupported(&'static str, &'static str),
     Invalid(Value),
     Unavailable(String),
+}
+
+const EXTENSION_MESSAGE: &str = "Custom Python indicator extensions were retired in v2.4.0. Use Pure Rust Formula indicators (workspace/indicators/custom/*.json or an inline formula).";
+const WORKFLOW_MESSAGE: &str = "This workflow is unavailable in Pure Rust v2.4.0. Use single_backtest or parameter_matrix, or submit a wfa_run wrapper.";
+
+// Inspect executable references only. Notes and other free text are not indicator requests.
+fn requests_extension(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(requests_extension),
+        Value::Object(fields) => fields.iter().any(|(key, item)| {
+            if let Some(text) = item.as_str() {
+                let text = text.trim().to_ascii_lowercase();
+                (key == "op" && text.starts_with("extension."))
+                    || (matches!(key.as_str(), "op" | "definition" | "module" | "path" | "file"
+                        | "extension" | "extension_path" | "indicator_path" | "plugin")
+                        && text.ends_with(".py"))
+            } else {
+                requests_extension(item)
+            }
+        }),
+        _ => false,
+    }
+}
+
+fn check_features(config: &Value) -> Result<(), Failure> {
+    if requests_extension(config)
+        || ["indicator_extensions", "custom_indicators", "extensions"].iter().any(|key| {
+            config[*key].as_array().is_some_and(|entries| entries.iter().any(|entry|
+                entry.as_str().is_some_and(|path| path.trim().to_ascii_lowercase().ends_with(".py"))))
+        })
+    {
+        return Err(Failure::Unsupported("unsupported_extension", EXTENSION_MESSAGE));
+    }
+    if config["platform"]["workflow_id"].as_str().is_some_and(|id| !matches!(
+        id.trim().to_ascii_lowercase().as_str(), "single_backtest" | "parameter_matrix" | "walk_forward_analysis" | "rolling_validation"
+    )) {
+        return Err(Failure::Unsupported("unsupported_workflow", WORKFLOW_MESSAGE));
+    }
+    Ok(())
 }
 
 pub(crate) fn compile(
@@ -37,6 +76,9 @@ impl Compiler {
         content: &str,
         new_account_only: bool,
     ) -> Result<Value, Failure> {
+        if let Ok(config) = serde_json::from_str::<Value>(content.trim_start_matches('\u{feff}')) {
+            check_features(&config)?;
+        }
         decode(self.request(root, "compile_strategy_config", json!({
             "content":content,"new_account_only":new_account_only
         }))?)
@@ -234,7 +276,8 @@ fn decode(response: Value) -> Result<Value, Failure> {
         error["diagnostics"] = diagnostics.clone();
     }
     match error["code"].as_str() {
-        Some("unsupported_extension") => Err(Failure::UnsupportedExtension),
+        Some("unsupported_extension") => Err(Failure::Unsupported("unsupported_extension", EXTENSION_MESSAGE)),
+        Some("unsupported_workflow") => Err(Failure::Unsupported("unsupported_workflow", WORKFLOW_MESSAGE)),
         Some(_) => Err(Failure::Invalid(error)),
         None => Err(Failure::Unavailable(
             "Invalid native strategy compiler response.".into(),

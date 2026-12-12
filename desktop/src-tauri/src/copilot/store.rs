@@ -79,7 +79,7 @@ impl Store {
     fn write_json(&self, file: &str, value: &impl Serialize) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         // NamedTempFile is created with mode 0600 on Unix. Replace atomically
-        // so readers in the standalone Python app only see complete JSON.
+        // so concurrent readers only see complete JSON.
         let mut draft = tempfile::NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer_pretty(&mut draft, value)?;
         draft.write_all(b"\n")?;

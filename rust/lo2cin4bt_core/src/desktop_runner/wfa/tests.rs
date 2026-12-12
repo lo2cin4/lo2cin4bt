@@ -71,7 +71,7 @@ fn all_bundled_wrappers_admit_native_candidates() {
 }
 
 #[test]
-fn worker_features_return_typed_fallback_before_file_access() {
+fn unsupported_search_is_rejected_before_file_access() {
     let mut optuna = grid();
     optuna["optimizer"]["type"] = json!("optuna");
     let mut kmeans = grid();
@@ -82,14 +82,14 @@ fn worker_features_return_typed_fallback_before_file_access() {
         (json!({"schema_version":"wfa_run.v1"}), "legacy_wfa_config"),
     ] {
         let result = run(json!({"content":config.to_string()}), &|| false, &|_| {}).unwrap();
-        assert_eq!(result["status"], "fallback_required");
+        assert_eq!(result["status"], "rejected");
         assert_eq!(result["code"], code);
         assert!(result["reason"].is_string());
     }
 }
 
 #[test]
-fn worker_strategy_features_return_typed_fallback_without_outputs() {
+fn retired_indicators_are_rejected_without_outputs() {
     let root = tempfile::tempdir().unwrap();
     let mut strategy: Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/perpetual/strategy-run-config-binding.json"
@@ -102,7 +102,8 @@ fn worker_strategy_features_return_typed_fallback_without_outputs() {
         &|_| {},
     )
     .unwrap();
-    assert_eq!(result["code"], "python_extension");
+    assert_eq!(result["status"], "rejected");
+    assert_eq!(result["code"], "unsupported_extension");
     assert!(!root.path().join("outputs/app").exists());
 }
 

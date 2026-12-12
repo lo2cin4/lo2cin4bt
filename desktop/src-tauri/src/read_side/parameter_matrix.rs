@@ -54,11 +54,15 @@ pub(super) fn portfolio(source: &mut Source<'_>, candidate: &str) -> Option<Valu
         return None;
     }
     let metrics = source.metrics()?;
-    let selected = metrics["portfolio"]["runs"]
-        .as_array()?
-        .iter()
-        .filter(|item| item.is_object())
-        .find(|item| item["summary"]["backtest_id"] == candidate)?;
+    let selected = if let Some(runs) = metrics["portfolio"].get("runs") {
+        runs.as_array()?.iter().find(|item| item["summary"]["backtest_id"] == candidate)?.clone()
+    } else {
+        if metrics["artifact_type"] != "multi_asset_portfolio_matrix_bundle" {
+            return None;
+        }
+        let row = metrics["rows"].as_array()?.iter().find(|row| row["backtest_id"] == candidate)?;
+        super::backtests::portfolio(source, candidate, row)?
+    };
     Some(json!({
         "schema_version": "metrics_portfolio_run.v1",
         "contract_id": "lo2cin4bt.metrics_portfolio_run.v1",
@@ -123,8 +127,7 @@ fn verified_matrix_payload(source: &Source<'_>, payload: Value) -> Option<Value>
     Some(payload)
 }
 
-// A fixed run has no candidates to rank. The worker owns matrix research,
-// including filtering/scoring and the default template store when present.
+// A fixed run has no candidates to rank.
 pub(super) fn fixed_matrix(source: &mut Source<'_>, repo: &Path, view: View) -> Option<Value> {
     let workspace = repo.join("workspace");
     let wfa = workspace.join("wfa");

@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::gateway::{decode_json_bytes, python_trim, GatewayBody, GatewayResponse};
+use crate::gateway::{decode_json_bytes, trim_input, GatewayBody, GatewayResponse};
 use crate::read_side::{self, native_response, typed_error};
 
 pub(crate) const PATH: &str = "/api/app/screenshots";
@@ -161,7 +161,7 @@ fn parse(headers: &HeaderMap, port: Option<u16>, bytes: &[u8]) -> Result<Capture
         return Err(schema_error());
     };
     let mosaic = match value.get("mosaic") {
-        Some(value) => pydantic_bool(value).ok_or_else(schema_error)?,
+        Some(value) => request_bool(value).ok_or_else(schema_error)?,
         None => false,
     };
     let authority = headers
@@ -174,11 +174,11 @@ fn parse(headers: &HeaderMap, port: Option<u16>, bytes: &[u8]) -> Result<Capture
             "Screenshot capture rejected: Host port does not match server listening port.",
         ));
     }
-    let run = python_trim(run);
+    let run = trim_input(run);
     if !read_side::valid_run_id(run) || run.contains('.') {
         return Err(invalid("run_id contains unsupported characters"));
     }
-    let candidate = python_trim(candidate);
+    let candidate = trim_input(candidate);
     if candidate.is_empty() || candidate.chars().count() > 500 {
         return Err(invalid("backtest_id is required"));
     }
@@ -189,7 +189,7 @@ fn parse(headers: &HeaderMap, port: Option<u16>, bytes: &[u8]) -> Result<Capture
     })
 }
 
-fn pydantic_bool(value: &Value) -> Option<bool> {
+fn request_bool(value: &Value) -> Option<bool> {
     match value {
         Value::Bool(value) => Some(*value),
         Value::Number(value) => match value.as_f64()? {
@@ -317,7 +317,7 @@ impl Drop for Staging {
 }
 
 fn wire_path(path: &Path) -> String {
-    // Windows canonicalize adds a verbatim prefix that the FastAPI API does not expose.
+    // Windows canonicalize adds a verbatim prefix that should not appear in public paths.
     let path = path.to_string_lossy();
     if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{unc}");

@@ -117,7 +117,6 @@ const MODULE_LABELS: LabelMap = {
   metrics_tracker: { en: 'Metrics Tracker', 'zh-Hant': '指標追蹤器' },
   metricstracker: { en: 'Metrics Tracker', 'zh-Hant': '指標追蹤器' },
   app_export: { en: 'App Export', 'zh-Hant': '應用匯出' },
-  statanalyser: { en: 'Stat Analyser', 'zh-Hant': '統計分析器' },
   wfa: { en: 'Walk-Forward Analysis', 'zh-Hant': '前向分析 (WFA)' },
   validation_workflow: { en: 'Validation Workflow', 'zh-Hant': '前向分析' },
   unknown: { en: 'Module not recorded', 'zh-Hant': '模組未記錄' },
@@ -369,7 +368,6 @@ const JOB_STAGE_LABELS: LabelMap = {
   dataloader: { en: 'Data Loading', 'zh-Hant': '資料載入' },
   data_loading: { en: 'Data Loading', 'zh-Hant': '資料載入' },
   failed: { en: 'Failed', 'zh-Hant': '失敗' },
-  factor_analysis: { en: 'Factor Analysis', 'zh-Hant': '因子分析' },
   metricstracker: { en: 'Metrics Tracker', 'zh-Hant': '指標追蹤器' },
   metrics_tracker: { en: 'Metrics Tracker', 'zh-Hant': '指標追蹤器' },
   app_export: { en: 'App Export', 'zh-Hant': '應用匯出' },
@@ -377,7 +375,6 @@ const JOB_STAGE_LABELS: LabelMap = {
   postprocessing: { en: 'Preparing Results', 'zh-Hant': '結果整理' },
   queued: { en: 'Queued', 'zh-Hant': '排隊中' },
   starting: { en: 'Starting', 'zh-Hant': '開始執行' },
-  statanalyser: { en: 'Stat Analyser', 'zh-Hant': '統計分析器' },
   wfa: { en: 'Walk-Forward Analysis', 'zh-Hant': '前向分析 (WFA)' },
   validation_workflow: { en: 'Validation Workflow', 'zh-Hant': '前向分析' },
 }
@@ -400,9 +397,7 @@ function jobMessageLabel(message: string, language: Language): string {
   if (normalized.includes('loading_data')) return language === 'zh-Hant' ? '正在載入資料' : 'loading data'
   if (normalized.includes('running_backtest')) return `${language === 'zh-Hant' ? '正在執行回測' : 'running backtest'}${candidateSuffix}`
   if (normalized.includes('running_metrics')) return language === 'zh-Hant' ? '正在計算指標' : 'running metrics'
-  if (normalized.includes('running_statanalyser')) return language === 'zh-Hant' ? '正在執行統計分析' : 'running statistical analysis'
   if (normalized.includes('running_wfa')) return `${language === 'zh-Hant' ? '正在執行前向分析' : 'running WFA'}${candidateSuffix}`
-  if (normalized.includes('running_factor_analysis')) return language === 'zh-Hant' ? '正在執行因子分析' : 'running factor analysis'
   if (normalized.includes('finalizing_app_registry')) return language === 'zh-Hant' ? '正在整理平台登錄' : 'finalizing app registry'
   if (normalized.includes('queued')) return language === 'zh-Hant' ? '等待執行' : 'queued'
   if (normalized.includes('starting')) return language === 'zh-Hant' ? '開始執行' : 'starting'

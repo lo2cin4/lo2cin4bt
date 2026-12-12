@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use super::catalog::python_json;
+use super::catalog::canonical_json;
 use super::digest;
 use super::result_reads::Source;
+
+mod download;
+pub(super) use download::download;
 
 const CURVES: &[&str] = &[
     "ohlc",
@@ -32,9 +35,7 @@ const TABLES: &[&str] = &[
 
 #[derive(PartialEq, Eq, Hash)]
 pub(super) enum View {
-    Initial {
-        summary: bool,
-    },
+    Initial,
     Section {
         section: String,
         page: usize,
@@ -46,8 +47,7 @@ impl View {
     pub(super) fn parse(parts: &[&str], params: &HashMap<String, String>) -> Option<Self> {
         match parts {
             [] => match params.get("projection").map(String::as_str) {
-                None | Some("full") => Some(Self::Initial { summary: false }),
-                Some("summary") => Some(Self::Initial { summary: true }),
+                None | Some("full" | "summary") => Some(Self::Initial),
                 _ => None,
             },
             ["sections", section] if CURVES.contains(section) || TABLES.contains(section) => {
@@ -90,7 +90,26 @@ pub(super) fn project(source: &mut Source<'_>, candidate: &str, view: &View) -> 
     project_index(source, candidate, view, false)
 }
 
-pub(super) fn project_index(source: &mut Source<'_>, candidate: &str, view: &View, capture: bool) -> Option<Value> {
+pub(super) fn project_index(
+    source: &mut Source<'_>,
+    candidate: &str,
+    view: &View,
+    capture: bool,
+) -> Option<Value> {
+    let index = detail_index(source, candidate)?;
+    let payload = index["payload"].as_object()?;
+    let refs = index["section_refs"].as_object()?;
+    match view {
+        View::Initial => initial(source, candidate, payload.clone(), refs, capture),
+        View::Section {
+            section,
+            page,
+            size,
+        } => section_page(source, candidate, section, refs.get(section)?, *page, *size),
+    }
+}
+
+fn detail_index(source: &mut Source<'_>, candidate: &str) -> Option<Value> {
     let path = source.candidate_path(
         candidate,
         &["backtest_detail_bundle_json", "backtest_detail_index"],
@@ -117,14 +136,56 @@ pub(super) fn project_index(source: &mut Source<'_>, candidate: &str, view: &Vie
     }) {
         return None;
     }
-    match view {
-        View::Initial { summary } => initial(source, candidate, payload.clone(), refs, *summary, capture),
-        View::Section {
-            section,
-            page,
-            size,
-        } => section_page(source, candidate, section, refs.get(section)?, *page, *size),
+    Some(index)
+}
+
+// Native publications keep candidate details in the verified detail index.
+pub(super) fn portfolio(
+    source: &mut Source<'_>,
+    candidate: &str,
+    summary: &Value,
+) -> Option<Value> {
+    let index = detail_index(source, candidate)?;
+    let payload = index["payload"].as_object()?;
+    let refs = index["section_refs"].as_object()?;
+    if payload.get("result_type")? != "portfolio" || summary["backtest_id"] != candidate {
+        return None;
     }
+    let detail = initial(source, candidate, payload.clone(), refs, false)?;
+    let mut quality = detail["data_quality"].clone();
+    quality["status"] = summary["result_validation"]["status"].clone();
+    quality["result_validation"] = summary["result_validation"].clone();
+    let mut turnover = detail["turnover_summary"].clone();
+    turnover["avg_trade_turnover"] = summary["avg_turnover"].clone();
+    let changes = refs.get("allocation_change_rows")?;
+    let total = count(changes, "row_count")?;
+    if total > 50
+        && changes["page_refs"].as_object()?.len()
+            != total.div_ceil(count(changes, "page_size")?.max(1))
+    {
+        return None;
+    }
+    let rows = if total <= 50 {
+        detail["allocation_change_rows"].clone()
+    } else {
+        section_page(
+            source,
+            candidate,
+            "allocation_change_rows",
+            changes,
+            1,
+            total,
+        )?
+        .get_mut("rows")?
+        .take()
+    };
+    if rows.as_array()?.len() != total {
+        return None;
+    }
+    Some(json!({
+        "summary":summary,"allocation_change_rows":rows,"data_quality":quality,
+        "turnover_summary":turnover,"benchmark_label":detail["benchmark_label"]
+    }))
 }
 
 fn section_page(
@@ -206,7 +267,7 @@ fn shared(source: &mut Source<'_>, reference: &Value, kind: &str) -> Option<Valu
     }
     let data = envelope.get_mut("value")?.take();
     let mut canonical = String::new();
-    python_json(&data, &mut canonical)?;
+    canonical_json(&data, &mut canonical)?;
     if digest(canonical.as_bytes()) != id {
         canonical.push('\0');
         canonical.push_str(kind);
@@ -229,14 +290,17 @@ fn initial(
     candidate: &str,
     mut payload: Map<String, Value>,
     refs: &Map<String, Value>,
-    summary_only: bool,
     capture: bool,
 ) -> Option<Value> {
     for name in ["cash_matrix_validation.json", "cash_ledger_validation.json"] {
-        if source.optional_json(&source.snapshot(name))?.is_some_and(|validation| {
-            !capture || validation["performance_claims"] == false
-                || validation["candidates"][candidate]["ledger"]["performance_claims"] == false
-        }) {
+        if source
+            .optional_json(&source.snapshot(name))?
+            .is_some_and(|validation| {
+                !capture
+                    || validation["performance_claims"] == false
+                    || validation["candidates"][candidate]["ledger"]["performance_claims"] == false
+            })
+        {
             return None;
         }
     }
@@ -296,9 +360,6 @@ fn initial(
         return None;
     }
     let overview = source.metrics()?;
-    if !capture && summary_only && overview["artifact_type"] == "multi_asset_portfolio_matrix_bundle" {
-        return None;
-    }
     let row = overview["rows"]
         .as_array()?
         .iter()
@@ -343,6 +404,8 @@ fn valid_initial(payload: &Map<String, Value>, run: &str, candidate: &str) -> bo
     if value("result_type") != "portfolio" {
         return true;
     }
+    // The engine omits undefined ratios, return moments and trade statistics
+    // when a series is flat or there are no closed trades.
     [
         (
             "metrics_matrix",
@@ -356,27 +419,7 @@ fn valid_initial(payload: &Map<String, Value>, run: &str, candidate: &str) -> bo
                 "avg_gross_exposure",
                 "avg_turnover",
                 "annualized_std",
-                "sortino",
-                "calmar",
                 "max_drawdown_duration_days",
-                "recovery_factor",
-                "skewness",
-                "kurtosis",
-                "var_95",
-                "cvar_95",
-                "var_99",
-                "cvar_99",
-                "worst_month",
-                "best_month",
-                "positive_month_ratio",
-                "win_rate",
-                "average_win",
-                "average_loss",
-                "gross_profit",
-                "gross_loss",
-                "max_consecutive_wins",
-                "max_consecutive_losses",
-                "excess_return",
             ][..],
         ),
         ("parameter_summary", &[]),
@@ -410,7 +453,12 @@ fn valid_initial(payload: &Map<String, Value>, run: &str, candidate: &str) -> bo
     }) && value("asset_contribution_rows")
         .as_array()
         .is_some_and(|rows| {
-            rows.iter()
-                .all(|row| row.get("contribution_share").is_some())
+            let zero_total = value("asset_contribution_summary")["total_asset_contribution"]
+                .as_f64()
+                .is_some_and(|total| total.abs() <= 1e-12);
+            rows.iter().all(|row| {
+                row.get("contribution_share").is_some()
+                    || (zero_total && row["return_contribution"].is_number())
+            })
         })
 }
