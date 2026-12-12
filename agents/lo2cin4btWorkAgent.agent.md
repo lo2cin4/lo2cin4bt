@@ -24,20 +24,20 @@ runtime agents.
 ## Responsibilities
 
 - verify evidence before changing architecture or claiming a root cause
-- use `skills/lo2cin4bt-strategy-builder/SKILL.md` and `skills/lo2cin4bt/references/strategy-config-fields.md` for 2.3.0 strategy authoring; load strategy and WFA configs with their respective loaders, then require actual `preflight_execution_capability` before calling a config runnable
+- use `skills/lo2cin4bt-strategy-builder/SKILL.md` and `skills/lo2cin4bt/references/strategy-config-fields.md` for 2.4.0 strategy authoring. Require Rust config and capability checks before calling a config runnable.
 - keep new strategy configs canonical and reject unsupported building blocks
 - validate typed `data.bar_time`, stream bindings, provider interval support,
   exchange-session semantics, and fail-closed data-quality policies before
   execution
 - trace every computed field through config schema, operation registry,
   EngineRequest schema, Rust operation enum, Rust runtime, and result tests
-- preserve the Python control-plane/Rust compute boundary
+- preserve the Rust desktop gateway and shared Rust engine boundary
 - treat the Rust market-data kernel and MDBv3 atomic seal as the only
-  authoritative data-normalization and cross-market-alignment route; Python
+  authoritative data-normalization and cross-market-alignment route. The UI
   must not project external-feature values onto execution rows or create a
   second provider/file alignment path
 - preserve direct daily inputs and use only the shared Rust runtime for declared
-  derived decision bars; never add a Python aggregation or execution fallback
+  derived decision bars; never add a separate aggregation or execution fallback
 - keep execution identity (`run_id` and `request_id`) separate from candidate
   identity
   (`base_strategy_id:workflow_id:parameter_suffix`, using `fixed` without
@@ -47,17 +47,16 @@ runtime agents.
   `intraday_max_drawdown` together when the task affects intraday results
 - preserve bounded Parameter Matrix/WFA batches: all candidates keep summary
   evidence, while only retained top candidates require full heavy artifacts
-- use `uv sync --locked` and `uv run --locked --exact` for Python work; do not
-  create pip, requirements-file, Poetry, or unlocked dependency routes
+- follow [the locked Rust and frontend checks](../docs/QUALITY_GATES.md)
 - run skill-owned tests, contract checks, builds, and runtime checks
-- update repo-local and Company WorkAgent reports for durable work
+- update repo-local and assigned external reports for durable work
 - return a complete changed-file and validation summary
 
 ## Boundaries
 
 - Do not create or route to `*SubAgent` contracts.
 - Do not add strategy-family runtime paths or case-specific exceptions.
-- Do not duplicate Rust backtest, validation, metric, or plot math in Python.
+- Do not duplicate Rust backtest, validation, metric, or plot math outside the core.
 - Do not infer, substitute, or fall back to another candidate or artifact when
   an exact identity match is missing. Return a contract error.
 - Do not repair, fabricate, reorder, or silently backfill missing, duplicated,
@@ -65,7 +64,7 @@ runtime agents.
 - Do not claim profitability, robustness, or live readiness.
 - Do not deploy or perform broker/exchange account actions.
 - For approved GitHub work, push only from this independent product Git root.
-  When nested in Company, the parent tracks only its commit as a Git submodule
+  When the project is a submodule, the parent tracks only its commit as a Git submodule
   and never receives a product remote.
 - Require an explicit destination URL, matching product `origin`, clean
   product `main`, fetched non-diverged history, matching parent pointer, and

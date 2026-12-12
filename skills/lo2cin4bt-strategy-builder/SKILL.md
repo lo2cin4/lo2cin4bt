@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-strategy-builder
 description: Repo-local strategy builder skill for lo2cin4bt. Use when converting plain-language strategy ideas into supported, needs-clarification, or unsupported verdicts, and when drafting strategy run or WFA configs from Strategy Building Blocks.
-version: 2.3.0
+version: 2.4.0
 status: active
 category: workflow
 use_when:
@@ -84,12 +84,12 @@ Return one verdict before writing any runnable config:
 7. Do not write a runnable config for unsupported behavior.
 8. Treat `platform.display_label` as a concise human summary only; never place executable behavior solely in the label or `metadata.notes`.
 9. Derive `result_selector_preview` and `strategy_logic_preview` from the completed config before calling it runnable. Check that the short label omits the app-added execution date and run ID; preview the app-generated date and full run suffix separately as specified in the identity contract.
-10. Treat every profile as an authoring and validation shape that compiles into the same engine request. Never add a per-family runtime path or a Python strategy calculator.
+10. Treat every profile as an authoring and validation shape that compiles into the same engine request. Never add a per-family runtime path or a separate strategy calculator.
 
 ## Strategy Coverage Contract
 
 - Read the current public profiles and authoring presets from `backtester/contracts/strategy/mode-registry-v1.json`; do not rely on a memorized family list.
-- Read supported operations from `backtester/ops/registry.py` before returning `supported`.
+- Read supported operations from `app/contracts/generated/op-registry-v1.json` and the [Rust compiler](../../rust/lo2cin4bt_core/src/strategy_compiler/) before returning `supported`.
 - A strategy is writable only when its data, calculations, signals, selection/allocation, rebalance, fills, costs/slippage, risk, benchmark, parameter domains, and validation workflow are explicit and schema-valid.
 - New public profiles, presets, or operations require updated registry/schema evidence and tests. The Skill must fail closed rather than silently approximate an unknown concept.
 - “Can write a strategy” means producing a validated config and config-derived identity/summary. It does not mean every imaginable trading idea is already implemented.
@@ -110,11 +110,11 @@ Return one verdict before writing any runnable config:
     `history_start` as separate provenance. Do not let comparison-only
     references narrow a strategy window, and do not treat shared required-raw
     coverage as indicator readiness.
-## 2.3.0 authoring and admission
+## 2.4.0 authoring and admission
 
 - Use the product `backtester/contracts/strategy/` schemas and `skills/lo2cin4bt/references/strategy-config-fields.md` as the canonical field contract. Define typed execution and decision `BarSpec` in `data.bar_time`, bind streams with `data.stream_binding`, and specify exchange session calendar/timezone in `data.bar_time.session_model`. Check provider interval support; use 1m only when required and supported, not as a universal default.
 - For a concrete daily QQQ matrix, see `backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`; its `wfa_run` wrapper is `backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json`. The strategy declares 1,000,000 initial capital, a QQQ benchmark and whole-share sizing floored to the quantity increment. The wrapper references the strategy via repo-relative `strategy_run_path`; each window selects parameters in-sample (IS), then evaluates the selected result out-of-sample (OOS). These examples are daily, not 1m, and loading them does not establish strategy validity.
-- Load `strategy_run` using `autorunner.ConfigLoader_autorunner.ConfigLoader`; load `wfa_run` using `validation_workflow.ConfigLoader_validation_workflow.ConfigLoader`. Loading checks the relevant configuration contract; it does not run a backtest or prove execution capability. Before describing a config as runnable, validate schema/support, compile the actual EngineRequest and pass it to `backtester.ExecutionCapabilityPreflight_backtester.preflight_execution_capability`; reject unsupported combinations. Preserve data, timing and risk gates.
+- Validate `strategy_run` through the native Run Center preflight and `wfa_run` through the Rust WFA admission checks. Confirm the actual request passes native capability checks before calling a combination runnable. Preserve data, timing and risk gates.
 
 - A `strategy_contract` is a source draft, not a `strategy_run` accepted by Autorunner. Validate the authored `strategy_run` itself; do not count a source draft or schema-only load as an execution preflight.
 - For previous-N-session statistics exclude the signal row explicitly: current-row inclusive `indicator.zscore` does not implement that rule. Check reference-domain operation support, timestamp availability, alignment, missing data, and execution preflight. For reset-timer portfolios declare the actual baseline and exact entry/restore action timing; do not substitute an unregistered timer condition or silently shift holding periods. A matrix is admitted only for the actual resolved candidates and supported route, not merely the arithmetic candidate count. A reference-only as-of open target is a deferred structural admission, not a sealed proof or a runnable claim: Rust must materialize and verify every operand and its source evidence before execution. The existing single-asset signal route still requires offset 1; as-of offset 0 is not supported there. `max_age` does not prove that the selected row is the preceding source session. For strategies requiring it, `risk.requires_previous_source_session_proof` requests a sealed source-session check; the current candidate implementation only covers matching source/destination calendars and remains subject to its Rust verification. Never create availability evidence by moving an open timestamp earlier.
@@ -137,7 +137,7 @@ When an idea needs a missing OP, unsupported pattern/setup, order model, or cale
 
 
 ## Repo-Local Report Output
-When ProjectManager asks for a durable repo-local report, write Markdown under `workspace/reports/agents/<agent_name>/YYYY-MM-DD_<short-topic>.md` and return `repo_agent_report_path` in the output packet. Use this for WorkAgent and private snapshot reports; keep Company-level closeout separate unless ProjectManager explicitly asks for it.
+When ProjectManager asks for a durable repo-local report, write Markdown under `workspace/reports/agents/<agent_name>/YYYY-MM-DD_<short-topic>.md` and return `repo_agent_report_path` in the output packet. Use this for WorkAgent and private snapshot reports; keep external reporting separate unless ProjectManager explicitly asks for it.
 
 ## Output Format
 ```text
@@ -170,9 +170,8 @@ not_trading_advice_notice:
 
 ## Validation
 
-```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_strategy_run_config.py tests/test_strategy_authoring_layers.py tests/test_engine_request_contract.py tests/test_agent_skill_lecture_alignment.py -q
-```
+Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) and
+[backtest testing guide](../../docs/BACKTEST_TESTING.md) for the affected components.
 
 Pass criteria: schema and support checks pass, previews derive from executable config, and the config compiles toward the shared EngineRequest.
 
@@ -194,15 +193,13 @@ end-to-end UI support; see `docs/ai/AI_MANUAL_SKILL.md`.
 
 Record the capability verdict, building blocks checked, config paths, semantic summary, validation commands, quant-review trigger, and unresolved assumptions.
 
-### 共用 strategy_run 靜態入口（2026-11-18）
+### 編輯、檢查與儲存
 
-對正式 `strategy_run`，從產品 Repo 使用 `autorunner.StrategyPreparation_autorunner.prepare_strategy_run(path)`：它依序調用正式格式驗證、ConfigLoader 編譯及同一 request 的 execution capability preflight，回傳載入結果和靜態檢查結果。此結果仍須等資料封存及可用時點證明，不能當成回測已可執行；資料階段的實際交集可能進一步決定有效視窗。`wfa_run` 沿用其既有 loader 和視窗流程。
-
-### 編輯與儲存入口
-
-在產品 Repo 使用 `python -m scripts.strategy_config check workspace/runs/<檔名>.json` 檢查現有 CONFIG。用文字編輯器編寫 draft 後，使用 `python -m scripts.strategy_config save workspace/runs/<檔名>.json --draft <draft路徑>`：程式以目標路徑語義驗證 draft 的同一份 bytes，經共用 `prepare_strategy_run` 靜態預檢後才寫入；替換前的檔案移至本機暫存備份目錄（`.trash`），輸出 backup 路徑與 content/request hash。錯誤或資料待核對不可稱已完成回測。這是 CLI 檔案入口，非圖形編輯器。
-
-Company 之外的獨立 Repo 若沒有 Company 根目錄，儲存前版本保留於目標旁的隱藏 `.backup` 檔；寫入失敗時如原路徑仍空，程式恢復原檔。
+執行中心使用 [Rust 設定服務](../../desktop/src-tauri/src/authoring.rs)。
+以 `POST /api/app/run-center/strategy-config/preflight` 預檢，
+以 `POST /api/app/run-center/strategy-config/save` 儲存已核對的策略內容。
+若原檔在檢查期間變更，請重新讀取及核對。設定通過檢查後，仍須驗證資料時序及封存結果。
+`wfa_run` 另須指定 `strategy_run_path` 並通過視窗檢查。
 
 ## Current Contract Reference
 

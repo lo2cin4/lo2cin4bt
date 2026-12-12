@@ -25,7 +25,14 @@ is helping with this repository.
 
 ## Useful Entry Points
 
-- App launcher: `uv run --locked --exact python main.py`
+- Launch the extracted v2.4.0 Windows x64 ZIP with `.\lo2cin4bt.exe`.
+  Keep `engine_service_cli.exe` beside it. Both the gateway and the engine
+  are pure Rust. The interface uses TypeScript and React.
+- For a Windows source checkout, follow [the build guide](docs/INSTALL.md#building-from-source-path-b).
+  Use Rust 1.96.0 and Node.js 24. Keep Cargo targets outside the checkout
+  in `../.cache/rust-target` for core and `../.cache/tauri-target` for desktop.
+- Define formula indicators inline or under `workspace/indicators/custom/`.
+  Read-only Futu OpenD and IBKR TWS or IB Gateway access uses native TCP.
 - Run Center loads built-in strategy and WFA examples directly from
   `backtester/contracts/strategy/examples/`. Do not copy built-ins into the workspace.
 - Put custom `strategy_run` and `wfa_run` files directly in `workspace/runs/`
@@ -35,12 +42,14 @@ is helping with this repository.
   outside Run Center discovery. Use `workspace/runs/_execution/<task-id>/`
   for validation drafts and temporary strategy copies. Keep them out of the
   selectable root until the applicable checks pass.
-- Repo-local Codex skill: `skills/lo2cin4bt/SKILL.md`
+- Repo-local skill: `skills/lo2cin4bt/SKILL.md`
 - AI operation manual: `docs/ai/AI_MANUAL_SKILL.md`
 - Install guide: `docs/INSTALL.md`
 - Runtime flow map: `docs/runtime-flow.md`
 - Naming notes: `docs/NAMING.md`
-- Runtime smoke check: `uv run --locked --exact python scripts/doctor.py`
+- Check the running gateway with `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`.
+- Verify an existing release ZIP with `.\scripts\verify_windows_portable.ps1`.
+  See [quality gates](docs/QUALITY_GATES.md) for the locked Rust and frontend tests.
 
 ## Public Repo Boundary
 

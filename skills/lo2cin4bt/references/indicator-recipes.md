@@ -4,7 +4,7 @@ Use these as beginner-safe patterns. Always inspect the actual config before run
 
 ## Strategy Building Blocks
 
-lo2cin4bt 2.3.0 uses Strategy Building Blocks instead of one hard-coded template per indicator. A strategy should be assembled from:
+lo2cin4bt 2.4.0 uses Strategy Building Blocks instead of one hard-coded template per indicator. A strategy should be assembled from:
 
 - `computed_fields[]`: named values computed from market data, such as SMA, EMA, momentum, volatility, ATR, RSI, MACD, z-score, percentile, or Bollinger values.
 - `signals.entry` / `signals.exit`: entry and exit conditions using fields, right-side fields, comparators, crosses, `all`, `any`, and `not`.
@@ -13,7 +13,7 @@ lo2cin4bt 2.3.0 uses Strategy Building Blocks instead of one hard-coded template
 
 Use the two-layer contract in `backtester/contracts/strategy_authoring/strategy-authoring-layers-v1.json`: author strategies in the Strategy Config DSL, then compile/validate them through Machine IR and the registry before runtime execution. Calculated values belong in `computed_fields`; logic/comparators/crosses belong in `signals` or `selection`; calendar blocks belong in `signals` or `rebalance`; templates are authoring scaffolds only.
 
-Current indicator Strategy Building Blocks are available through top-level `computed_fields[]`: define `indicator.sma`, `indicator.ema`, `indicator.momentum`, `indicator.volatility`, `indicator.atr`, `indicator.rsi`, `indicator.macd`, `indicator.zscore`, `indicator.percentile`, or `indicator.bollinger` first, then reference the computed-field name from `selection.rank_by`, `selection.eligible`, or signal conditions. Use only these canonical `indicator.*` op names; do not write aliases such as `sma`, `ta.sma`, `atr`, or `average_true_range`. For MACD, use one op only: `indicator.macd` with `output` set to `line`, `signal`, or `histogram`. Do not document arbitrary formulas inside signal rules until runtime tests cover them.
+Current indicator Strategy Building Blocks are available through top-level `computed_fields[]`: define `indicator.sma`, `indicator.ema`, `indicator.momentum`, `indicator.volatility`, `indicator.atr`, `indicator.rsi`, `indicator.macd`, `indicator.zscore`, `indicator.percentile`, or `indicator.bollinger` first, then reference the computed-field name from `selection.rank_by`, `selection.eligible`, or signal conditions. Use only these canonical `indicator.*` op names; do not write aliases such as `sma`, `ta.sma`, `atr`, or `average_true_range`. For MACD, use one op only: `indicator.macd` with `output` set to `line`, `signal`, or `histogram`. For custom calculations, put a [formula](../../../Troubleshooting.md#formula-indicators) in a separate computed field. Short function names such as `sma(close, 20)` are valid inside an expression. Reference the field by name from signal rules.
 
 `indicator.atr` requires OHLC data: by default it reads `high`, `low`, and `close`, or explicit `high_source`, `low_source`, and `close_source`. Public indicators are current-bar-completed fields, so they must not trigger an entry at the same bar open. Same-session strategies should use calendar or other pre-known entry rules, then close at the same session close.
 

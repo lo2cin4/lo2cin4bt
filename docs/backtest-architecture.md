@@ -8,11 +8,10 @@ The runtime model is vector-hybrid:
 - sequential accounting for execution state, holdings, cash, costs, turnover, contribution, and rebalance events
 
 ## Core Design
-- `plotter/web` is the default React frontend served by `app.api`.
-- `app.runtime` contains Python app runtime services used by the API.
-- `plotter` is now the visualization namespace; legacy Python Dash/Plotly
-  plotter modules were removed in favor of the React frontend under
-  `plotter/web`.
+- The Rust/Tauri gateway under `desktop/src-tauri/` serves the TypeScript/React
+  frontend compiled from `plotter/web/`. It manages the run queue and reads results.
+- The Rust service accepts compiled requests, prepares native market data
+  and publishes validated results. See the [runtime diagram](runtime-flow.md).
 - `Strategy Run Config` is the normalized backtester entrypoint
 - WFA references a strategy config and stores only windowing, optimizer, objective, and acceptance settings
 - Engine routing is explicit through unified timeline/event-driven Rust and vectorized portfolio runtime plans.
@@ -44,16 +43,21 @@ The runtime model is vector-hybrid:
 - `docs/contracts` keeps migration index only
 - Unified run schema: `backtester/contracts/strategy/strategy-run.schema.json`
 - Unified WFA schema: `backtester/contracts/strategy/wfa-run.schema.json`
-- Normalizer and planner bridge: `backtester/StrategyRunConfig_backtester.py`
+- [Native compiler and planner](../rust/lo2cin4bt_core/src/strategy_compiler/)
 
 ## Feature Input Direction
 - Feature contract v1 already supports multiple declared fields and multiple source URIs
 - This is the base for future multi-factor / multi-predictor / cross-dataset strategy logic
 - Future contract evolution should extend feature binding clarity without reintroducing preset strategy composition
 
-## Current v2.3.0 Runtime Extensions (Aligned 2026-11-20)
-- **Fail-Closed Capability Admission**: Every entry point validates declarations against `backtester/contracts/runtime/execution-capability-authority-v1.json` via `preflight_execution_capability` before data loading or Rust submission.
-- **Exact 8-Route Classifier**: `rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` is the sole route authority (`PositionDecisionSameSession`, `PositionDecisionNextOpen`, `ResetTimer`, `CalendarSameSession`, `CalendarOverlay`, `SingleAssetSignal`, `FixedAllocation`, `DailyRank`).
+## Native runtime in v2.4.0
+
+- The [Rust preflight checks](../rust/lo2cin4bt_core/src/preflight/) and
+  [gateway compiler](../desktop/src-tauri/src/strategy_compiler.rs) reject
+  unsupported inputs. See [native coverage](rust-fast-path-coverage.md).
+- The [Rust route classifier](../rust/lo2cin4bt_core/src/runtime_route.rs)
+  selects one execution route for each admitted request. Unsupported or
+  ambiguous shapes fail before simulation.
 - **MarketDataBundle v3 (`MDBv3`)**: All providers and file connectors emit Arrow batches into the Rust market-data kernel (`market_data_kernel/`) for bounded-memory quality validation, availability-time checks, calendar/session binding, and atomic sealing.
 - **Discrete-Atom Account Models & Shared Trade Ledger**: Beyond target-weight accounting (`accounting.rs`), Rust now supports integer-atom Cash Spot / Whole-Share & Stock Margin (`cash_quantity.rs`, `cash_execution_matcher.rs`, `stock_margin.rs`, `cash_quantity_execution.v4`/`v5`), USDT Perpetual Futures (`perpetual_account.rs`, `perpetual_execution_journal.rs`), and the 4-table shared asset trade ledger (`trade_ledger/`: `asset_trade_ledger`, `asset_fill_ledger`, `asset_ledger_summary`, `asset_pnl_ledger`).
 - **Strategy Composition Research Mode**: `rust/lo2cin4bt_core/src/composition/` and `composition_files/` support initial-only and periodic NAV-sleeve rebalancing over committed backtest candidates without re-simulating joint fills (served via `/compositions`).

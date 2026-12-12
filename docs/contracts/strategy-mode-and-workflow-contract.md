@@ -17,9 +17,7 @@ Execution backend is separate from both mode and workflow:
 - `non_vector` / sequential event simulation
 - `vector_hybrid`: vector precompute for features/signals/selection/target weights, then sequential accounting for cash, costs, turnover, holdings, and rebalance state
 
-`strategy_run.factor_pipeline` is retired and fails closed because its former
-implementation performed result-changing factor and return calculations in
-Python. A value, momentum, quality, growth, or volatility strategy remains
+`strategy_run.factor_pipeline` is retired and fails closed. A value, momentum, quality, growth, or volatility strategy remains
 `multi_asset_portfolio`, but supported calculations must be expressed through
 `computed_fields[]` and executed by the shared Rust engine. There is no automatic
 mapping or fallback; an unsupported operation needs a reviewed Rust building
@@ -35,9 +33,7 @@ The normalized unified run schema lives in:
 
 `backtester/contracts/strategy/strategy-run.schema.json`
 
-The compatibility bridge and runtime planner live in:
-
-`backtester/StrategyRunConfig_backtester.py`
+The [Rust compiler](../../rust/lo2cin4bt_core/src/strategy_compiler/) normalizes the strategy and plans the run.
 
 Current primary mode:
 
@@ -60,9 +56,9 @@ public configs should express event overlays as timeline actions:
 - the event trigger can still be a calendar signal such as
   `calendar.nth_weekday_of_month`.
 
-This layer can model baseline-plus-event strategies, but the current public example uses a simpler event-driven shape: BTCUSDT enters at the open on the configured monthly Nth weekday event and exits at the same session close. Daily crypto candles approximate the open-to-close session under exchange UTC candle conventions and are not live fill guarantees.
+This layer can model baseline-plus-event strategies, but the current public example uses a simpler event-driven shape: Coinbase `BTC-USD` enters at the open on the configured monthly Nth weekday event and exits at the same session close. Daily crypto candles approximate the open-to-close session under exchange UTC candle conventions and are not live fill guarantees.
 
-Calendar/event rules are a shared trigger layer, not a separate engine family. The same `utils.calendar_events` resolver can produce:
+Calendar/event rules are a shared trigger layer, not a separate engine family. The Rust calendar runtime can produce:
 
 - signal masks for selection-timing logic
 - trigger sessions and event audit rows for `multi_asset_portfolio_engine` rebalance or selection policies
@@ -77,7 +73,7 @@ The canonical long/short rotation contract is:
 - `fill_model.timing = signal_close_for_next_bar` and `price = next_open` for a score known only after the month-end close.
 - `fill_model.cost.short_borrow_rate_annual` and `borrow_day_count` for short carry.
 
-This contract adds reusable operations to the existing schema and Rust engine. It does not create another strategy family or Python execution path.
+The same Rust engine executes these reusable operations.
 
 Portfolio rebalance triggers currently include:
 
@@ -106,7 +102,6 @@ Current workflow ids:
 - `parameter_matrix`
 - `walk_forward_analysis`
 - `rolling_validation`
-- `statanalyser`
 
 The same shared execution mode can appear in multiple workflows. For example, the QQQ MA strategy remains `multi_asset_portfolio` with the `single_asset_signal` authoring preset in both Metrics and WFA.
 

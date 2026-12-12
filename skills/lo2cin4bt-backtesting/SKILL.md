@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-backtesting
 description: Repo-local backtesting skill for lo2cin4bt. Use when running or troubleshooting local strategy_run, Parameter Matrix, WFA, rolling validation, Run Center discovery, frontend startup, payload refresh, screenshots, or generated artifacts.
-version: 2.3.0
+version: 2.4.0
 status: active
 category: workflow
 use_when:
@@ -64,11 +64,11 @@ Backtests are local research artifacts only. They are not investment advice, tra
     comparison-only references must not clip the strategy window.
 ## Procedure
 1. Run the smallest relevant validation first.
-2. Use the single public route: normalized `strategy_run` -> persistent Rust engine -> mandatory Rust result validator -> Rust metrics/PlotBundle -> app-managed artifacts and API payloads. Do not revive a strategy-family producer or Python result calculator.
+2. Use the single public route: normalized `strategy_run` -> persistent Rust engine -> mandatory Rust result validator -> Rust metrics/PlotBundle -> app-managed artifacts and API payloads. Do not revive a strategy-family producer or separate result calculator.
 3. Use repo commands from docs/tests; do not invent commands.
 4. If the user expects a result to appear in Run Center, Metrics Overview,
    Backtests, Parameter Matrix, or WFA pages, run through the app runtime
-   (`uv run --locked --exact python main.py` + Run Center/API) so
+   (`lo2cin4bt.exe` and the native Run Center/API) so
    `outputs/app/latest_runs.json`,
    run registry, artifact manifests, snapshots, and chart payloads are written.
    For an agent-created temporary execution copy, place strategy inputs under
@@ -91,23 +91,15 @@ Backtests are local research artifacts only. They are not investment advice, tra
 8. If artifacts are stale, rerun with current config instead of mixing old and new outputs.
 
 ## Cleanup App-Managed Run Traces
-When the user asks to remove all traces of one completed or canceled run, do
-not make them remember output folders. Use the registry cleanup path:
-
-```bash
-python scripts/cleanup_app_run.py <run_id>
-python scripts/cleanup_app_run.py <run_id> --yes
-```
-
-The first command is a dry run. The `--yes` command removes the app-managed
-registry entry, artifact manifest, stage status, run snapshot folder, chart
-payload folder, AI review folder, screenshot bundle folder, and the matching
-`latest_runs.json` row.
+Resolve the exact `run_id` and inspect all dependent saved results before
+any cleanup. Require explicit approval and a supported cleanup operation
+that preserves registry consistency and composition dependencies. Never
+remove individual artifacts by hand.
 Do not delete `workspace/runs/` or `workspace/wfa/` unless the user explicitly
 asks to remove runnable configs too.
 
 ## Repo-Local Report Output
-When ProjectManager asks for a durable repo-local report, write Markdown under `workspace/reports/agents/<agent_name>/YYYY-MM-DD_<short-topic>.md` and return `repo_agent_report_path` in the output packet. Use this for WorkAgent and private snapshot reports; keep Company-level closeout separate unless ProjectManager explicitly asks for it.
+When ProjectManager asks for a durable repo-local report, write Markdown under `workspace/reports/agents/<agent_name>/YYYY-MM-DD_<short-topic>.md` and return `repo_agent_report_path` in the output packet. Use this for WorkAgent and private snapshot reports; keep external reporting separate unless ProjectManager explicitly asks for it.
 
 ## Output Format
 ```text
@@ -137,9 +129,8 @@ not_trading_advice_notice:
 
 ## Validation
 
-```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_engine_request_contract.py tests/test_rust_accounting_golden.py tests/test_app_runtime_smoke.py tests/test_agent_skill_lecture_alignment.py -q
-```
+Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+components. Cite the specific checks run and their results.
 
 Pass criteria: selected tests pass and a completed run can be traced from snapshot through accepted result, metrics/PlotBundle, registry, API, and frontend payload.
 

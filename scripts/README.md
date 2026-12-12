@@ -1,44 +1,62 @@
-# Scripts
+# Windows portable tools · Windows 免安裝版工具
 
-This directory contains commands for building, setting up, and operating
-lo2cin4bt. For the downloaded desktop app, see
-[Windows Portable ZIP](../docs/INSTALL.md#windows-portable-zip-path-a).
+For normal use, [extract the release ZIP](../docs/INSTALL.md#windows-portable-zip-path-a)
+and double-click `lo2cin4bt.exe`. The following commands are for maintainers
+working from the root of a Git checkout in PowerShell.
 
-## Install And Health
-
-- `setup.ps1`: Windows setup wrapper. Installs runtime dependencies, optionally
-  dev and broker profiles, builds `plotter/web`, then runs `doctor.py`.
-- `setup.sh`: macOS/Linux setup wrapper with the same behavior as `setup.ps1`.
-- `doctor.py`: checks Python, Node/npm, Rust/Cargo, lockfiles, example folders,
-  and built frontend assets.
-
-Rust is pinned by `rust-toolchain.toml`. See the
-[Rust toolchain guide](../docs/RUST_TOOLCHAIN.md).
+一般用戶完整解壓縮後雙擊 `lo2cin4bt.exe` 即可。以下指令供維護者在專案根目錄以 PowerShell 執行。
 
 ## Windows Portable Build
 
-[`build_windows_portable.ps1`](build_windows_portable.ps1) builds the React
-frontend, `engine_service_cli.exe`, and the x64 Tauri desktop app with Rust
-1.96.0. It runs the builds offline, so prepare the frontend dependencies and
-Cargo caches first. See [the build prerequisites](../docs/INSTALL.md#building-the-windows-portable-zip-path-c).
-
-From the repository root, run the packager with PowerShell.
+Follow the [source prerequisites and cache preparation](../docs/INSTALL.md#building-from-source-path-b)
+before running [the packager](build_windows_portable.ps1).
 
 ```powershell
 .\scripts\build_windows_portable.ps1
 ```
 
-Use `-SkipBuild` to package the existing release executables and
-`plotter/web/dist/`. The script stages `lo2cin4bt.exe`, its sibling
-`engine_service_cli.exe`, the built frontend, app contracts, and bundled
-strategy and WFA examples. It writes `lo2cin4bt-v2.4.0-windows-x64.zip` and
-`lo2cin4bt-v2.4.0-windows-x64.zip.sha256` to `../.cache/release/`.
+The script builds `plotter/web/dist/` with npm and both locked Rust 1.96.0
+release binaries offline. It uses `../.cache/rust-target/` for the engine
+and `../.cache/tauri-target/` for the desktop. `-SkipBuild` reuses those
+release executables and the existing frontend build. Check their versions
+before reusing them.
 
-## Start And Operate
+It checks the x64 binaries, packages `lo2cin4bt-desktop.exe` as `lo2cin4bt.exe`
+beside `engine_service_cli.exe`, and adds the frontend, tracked contracts,
+examples, calendar registry, tracked formula JSON, license and startup notes.
+The release files are written to `../.cache/release/`.
 
-- `start_lo2cin4bt.ps1` starts the source-based browser app on port `2424`.
-- `create_windows_shortcut.ps1` creates a Windows shortcut for the source launcher.
-- `cleanup_app_run.py` removes one app-managed run and its related artifacts.
-- `capture_screenshot_bundle.mjs` creates the screenshot bundle for the Python
-  browser app. The portable desktop uses the
-  [native Rust screenshot implementation](../desktop/src-tauri/src/screenshots/).
+- `lo2cin4bt-v2.4.0-windows-x64.zip`
+- `lo2cin4bt-v2.4.0-windows-x64.zip.sha256`
+
+先依照[建置指南](../docs/INSTALL.md#building-from-source-path-b)備妥相依套件。封裝程式會離線建置、檢查 x64 執行檔，並輸出 ZIP 與 SHA-256 校驗檔。`-SkipBuild` 會沿用現有執行檔與前端成品。封裝會納入 Git 追蹤的自訂公式 JSON，請勿將私人公式加入版本控制。
+
+## Verify the portable ZIP
+
+[The verifier](verify_windows_portable.ps1) uses the release ZIP by default.
+To check another copy, supply `-Archive` with its path. Keep the matching
+`.zip.sha256` next to the archive. The check requires the cached desktop
+build dependencies and Microsoft Edge in a standard installation location.
+
+```powershell
+.\scripts\verify_windows_portable.ps1
+```
+
+The script verifies the checksum and archive layout, rejects unexpected
+runtime files and launches the [Rust verification example](../desktop/src-tauri/examples/verify_portable/main.rs)
+from a clean extraction. It checks health, the frontend and all 22 catalogue
+entries. Local fixtures exercise Backtest, Parameter Matrix, WFA, Composition,
+Copilot model discovery and Edge CDP screenshots. It retains evidence in a new
+`../.cache/e2e-*/` folder. The check does not contact live broker accounts.
+
+驗證程式預設使用上述 ZIP，可用 `-Archive` 指定其他副本。請保留同名校驗檔，並確認電腦已安裝 Edge。程式會在全新資料夾檢查檔案及 22 份內建設定，以本機測試資料驗證研究流程、模型探索和截圖。驗證結果保留在專案外的 `../.cache/e2e-*/`。
+
+## Standalone capture helper
+
+[`capture_screenshot_bundle.mjs`](capture_screenshot_bundle.mjs) is a separate
+Node.js and Playwright utility for development. Its required arguments are
+`--base-url`, `--run-id`, `--backtest-id`, `--output-dir` and `--mosaic`.
+The [desktop capture implementation](../desktop/src-tauri/src/screenshots/)
+uses Rust and CDP directly. See [browser detection](../Troubleshooting.md#one-click-screenshots).
+
+獨立截圖工具僅供開發使用。桌面版直接由 Rust 操作瀏覽器，毋須安裝 Node.js 或 Playwright。

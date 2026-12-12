@@ -8,14 +8,13 @@ Use this to connect frontend pages, API endpoints, generated JSON, and source ar
 | --- | --- | --- |
 | `GET /api/app/health` | Setup check | none |
 | `GET /api/app/command-center` | Command Center | live registry summary |
-| `GET /api/app/run-center/configs` | Run Center | workspace config list |
+| `GET /api/app/run-center/configs` | Run Center | bundled and workspace config lists |
 | `POST /api/app/batches` | Run Center | batch id/status |
 | `GET /api/app/metrics/runs` | Metrics selector | run registry |
 | `GET /api/app/metrics/{run_id}/overview` | Metrics Overview | `outputs/app/chart_payloads/{run_id}/metrics_overview_payload.json` |
 | `GET /api/app/metrics/{run_id}/parameter-matrix` | Parameter Matrix | `outputs/app/chart_payloads/{run_id}/parameter_heatmap_payload.json` |
 | `GET /api/app/backtests/{run_id}/{backtest_id}` | Backtests | `outputs/app/chart_payloads/{run_id}/backtest_detail_{id}.json` or generated on demand |
 | `GET /api/app/wfa/{run_id}/dashboard` | WFA | `outputs/app/chart_payloads/{run_id}/wfa_dashboard_payload.json` |
-| `GET /api/app/statanalyser/{run_id}` | Optional statistical analysis API; no dedicated React route | diagnostic payload only when a separate statanalyser workflow generated it |
 | `POST /api/app/screenshots` | Mosaic one-click PNG export | `outputs/app/screenshots/{run_id}/{capture_id}/` |
 | `GET /api/app/ai-readable/{run_id}` | AI review | `outputs/app/ai_review/{run_id}/ai_review_pack.json` |
 

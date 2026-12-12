@@ -69,7 +69,7 @@ base_strategy_id:workflow_id:parameter_suffix
 - Fixed or otherwise parameterless candidates use `fixed` as
   `parameter_suffix`.
 - Parameter suffix keys are sorted and values are deterministically slugged.
-- Python result `strategy_id`, EngineRequest `strategy.strategy_id`, Rust
+- Result `strategy_id`, EngineRequest `strategy.strategy_id`, Rust
   `candidate_id`, artifact `Backtest_id`, Matrix/WFA rows, API payloads, and
   frontend selectors must carry the same candidate value.
 - EngineRequest separately preserves `strategy.base_strategy_id`; reverse

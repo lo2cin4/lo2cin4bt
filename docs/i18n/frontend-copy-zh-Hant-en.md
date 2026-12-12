@@ -2,7 +2,7 @@
 
 Version: 0.2
 Date: 2026-10-23
-Scope: `app.api`, `plotter/web`, and current frontend copy for Run Center, Metrics, Backtests, Parameter Matrix, WFA, and Factor Analysis.
+Scope: Rust desktop gateway, `plotter/web`, and current frontend copy for Run Center, Metrics, Backtests, Parameter Matrix and WFA.
 
 This file is the canonical frontend copy map for future English / Traditional Chinese parity. The current app opens in Traditional Chinese by default and offers English through the language toggle. Traditional Chinese uses natural written Chinese for Hong Kong / Taiwan readers. Translate interface labels into ordinary Chinese; retain ticker symbols, units, API keys and necessary technical names. Explain financial terms in the existing adjacent help or disclosure.
 
@@ -41,7 +41,7 @@ This file is the canonical frontend copy map for future English / Traditional Ch
 | `workflow.walkForward` | Walk-Forward | 前向分析 (WFA) | API labels, WFA | Long form. |
 | `workflow.rollingWindows` | Rolling Windows | 滾動視窗 | API mode display, WFA | Mode label. |
 | `workflow.rollingValidation` | Rolling Validation | 滾動驗證 | WFA alternate title | Workflow label. |
-| `workflow.factorAnalysis` | Factor Analysis | Factor Analysis 因子分析 | Run Center, legacy statanalyser | Preferred replacement for Predictor Analysis. |
+| `workflow.factorAnalysis` | Factor Analysis | Factor Analysis 因子分析 | Historical label | Retained for older output only. |
 | `workflow.predictorAnalysisLegacy` | Predictor Analysis | Predictor Analysis 預測因子分析（舊稱） | API legacy label | Compatibility only. |
 | `workflow.summary` | Summary | 摘要 | API mode display | Generic. |
 | `runCenter.title` | Run Center | 執行中心 | Run Center page title | Canonical page heading. |
@@ -138,23 +138,23 @@ This file is the canonical frontend copy map for future English / Traditional Ch
 | `wfa.pass` | Pass | 通過 | WFA status | Status. |
 | `wfa.showWindows` | Show Windows | 顯示視窗 | WFA action | Action. |
 | `wfa.hideWindows` | Hide Windows | 隱藏視窗 | WFA action | Action. |
-| `api.module.backtest` | Backtest | 回測 | `app.api.labels.MODULE_DISPLAY` | API-facing display. |
-| `api.module.walkForward` | Walk-Forward | 前向分析 (WFA) | `app.api.labels.MODULE_DISPLAY` | API-facing display. |
-| `api.module.predictorAnalysis` | Predictor Analysis | Factor Analysis 因子分析（舊稱 Predictor Analysis） | `app.api.labels.MODULE_DISPLAY` | Frontend should display Factor Analysis where possible. |
-| `api.mode.matrix` | Parameter Matrix | Parameter Matrix 參數矩陣 | `app.api.labels.MODE_DISPLAY` | API-facing display. |
-| `api.mode.single` | Single Backtest | 單次回測 | `app.api.labels.MODE_DISPLAY` | API-facing display. |
-| `api.mode.windows` | Rolling Windows | 滾動視窗 | `app.api.labels.MODE_DISPLAY` | API-facing display. |
-| `api.mode.summary` | Summary | 摘要 | `app.api.labels.MODE_DISPLAY` | API-facing display. |
-| `api.category.top20Sharpe` | Top 20 Sharpe | Sharpe 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20Return` | Top 20 Return | Return 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20Cagr` | Top 20 CAGR | CAGR 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20Calmar` | Top 20 Calmar | Calmar 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20Sortino` | Top 20 Sortino | Sortino 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20RecoveryFactor` | Top 20 Recovery Factor | Recovery Factor 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20InformationRatio` | Top 20 Information Ratio | Information Ratio 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20ProfitFactor` | Top 20 Profit Factor | Profit Factor 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20LowestMdd` | Top 20 Lowest MDD | MDD 最低前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
-| `api.category.top20ExcessReturn` | Top 20 Excess Return | Excess Return 前 20 | `app.api.payloads.CATEGORY_MAP` | Category label from API. |
+| `api.module.backtest` | Backtest | 回測 | Module label | API-facing display. |
+| `api.module.walkForward` | Walk-Forward | 前向分析 (WFA) | Module label | API-facing display. |
+| `api.module.predictorAnalysis` | Predictor Analysis | Factor Analysis 因子分析（舊稱 Predictor Analysis） | Module label | Historical label only. |
+| `api.mode.matrix` | Parameter Matrix | Parameter Matrix 參數矩陣 | Workflow label | API-facing display. |
+| `api.mode.single` | Single Backtest | 單次回測 | Workflow label | API-facing display. |
+| `api.mode.windows` | Rolling Windows | 滾動視窗 | Workflow label | API-facing display. |
+| `api.mode.summary` | Summary | 摘要 | Workflow label | API-facing display. |
+| `api.category.top20Sharpe` | Top 20 Sharpe | Sharpe 前 20 | Metric category | Category label from API. |
+| `api.category.top20Return` | Top 20 Return | Return 前 20 | Metric category | Category label from API. |
+| `api.category.top20Cagr` | Top 20 CAGR | CAGR 前 20 | Metric category | Category label from API. |
+| `api.category.top20Calmar` | Top 20 Calmar | Calmar 前 20 | Metric category | Category label from API. |
+| `api.category.top20Sortino` | Top 20 Sortino | Sortino 前 20 | Metric category | Category label from API. |
+| `api.category.top20RecoveryFactor` | Top 20 Recovery Factor | Recovery Factor 前 20 | Metric category | Category label from API. |
+| `api.category.top20InformationRatio` | Top 20 Information Ratio | Information Ratio 前 20 | Metric category | Category label from API. |
+| `api.category.top20ProfitFactor` | Top 20 Profit Factor | Profit Factor 前 20 | Metric category | Category label from API. |
+| `api.category.top20LowestMdd` | Top 20 Lowest MDD | MDD 最低前 20 | Metric category | Category label from API. |
+| `api.category.top20ExcessReturn` | Top 20 Excess Return | Excess Return 前 20 | Metric category | Category label from API. |
 
 ## Translation Rules
 

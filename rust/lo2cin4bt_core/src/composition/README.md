@@ -1,8 +1,8 @@
-# 多策略資金配置核心（2.3.0 未發布草稿）
+# 多策略資金配置核心
 
 這是已回測策略 NAV 的資金配置研究核心，不是聯合訂單撮合、共享保證金或實盤交易引擎。
 目前完成純 Rust 計算、持續引擎服務、已提交來源轉接、完整檔案發布與既有單一排程接線。
-2.3.0 草稿的 `/compositions` 頁已接通來源／參數選擇、兩種配置及結果展示，並以隔離的 Rust 正式輸出測試 UI 流程。
+v2.4.0 的 `/compositions` 頁已接通來源／參數選擇、兩種配置及結果展示，並以隔離的 Rust 正式輸出測試 UI 流程。
 **仍未承諾全部舊回測指標／圖表等價，也未完成全部使用者歷史資料及最大規模驗收**。
 不可將隔離測試通過寫成「所有舊結果都能使用」或已發布 GitHub。
 
@@ -15,10 +15,10 @@
 - `cash_attribution.rs`：按每段實際策略份額換算逐持倉盈虧；逐期及總資金核對。
 - `metrics::nav_performance`：舊回測與新組合共用的績效公式；沒有假基準。
 - `statistics.rs`：既有詳細頁及組合共用的分位數、尾端統計、相關性基本運算。
-- Python `app/runtime/result_dependencies.py`：來源保留與刪除互斥，僅負責控制面資料。
+- [Rust 來源核對](../composition_files/desktop/sources.rs)負責核對已保存結果的來源。
 
 `composition_files` 只傳受核對的 Parquet 描述資料給既有 persistent engine service；詳見其 README。
-不可把 `CompositionInput` 的完整資料序列直接做成前端請求或巨大 Python↔Rust JSON。
+不可把 `CompositionInput` 的完整資料序列直接做成前端請求或大型跨程序 JSON。
 公開的 `compose` 是記憶體內計算函式；HTTP 入口必須經既有 FIFO、檔案服務與正式發布，不直接傳入巨大資料陣列。
 
 ## 已確認的數學口徑

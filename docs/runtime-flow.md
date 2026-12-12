@@ -1,39 +1,44 @@
-# Runtime Flow
+# Runtime flow · 執行流程
 
-The v2.4.0 desktop uses a Rust/Tauri gateway and a shared Rust engine. The
-Windows x64 portable bundle executes and publishes all 11 bundled strategies
-and all 11 bundled WFA wrappers with zero Python processes. The same Rust core
-performs simulation, risk, validation, metrics, and chart projection for the
-source-based browser app.
+Both the v2.4.0 portable ZIP and a source build run the same Rust/Tauri
+gateway and Rust engine. The TypeScript/React interface runs in WebView2.
+No Python worker or Python fallback exists.
 
-## Desktop Startup
+免安裝版與原始碼建置版共用純 Rust 桌面閘道和回測引擎。桌面視窗以 WebView2 顯示介面。需要截圖時，閘道另行啟動 Edge 或 Chrome。
+
+## Desktop startup and execution
 
 ```mermaid
 flowchart TD
-  A["Double-click lo2cin4bt.exe"] --> B["locate_repo_root() resolves the portable bundle"]
-  B --> C["Start the in-process Rust gateway and serve the bundled frontend"]
-  C --> D["Prewarm the sibling engine_service_cli.exe"]
-  C --> E["Open the Tauri window in WebView2"]
-  C --> F["Keep the Python worker idle at startup"]
-  C --> G["One-click screenshots use Rust and Edge CDP, with Chrome fallback"]
-  F --> H["A request requires Python"]
-  H --> I["Start the optional worker from the source environment"]
+  A["lo2cin4bt.exe · Rust/Tauri gateway"] --> B["WebView2 · React UI on loopback"]
+  A --> C["Sibling engine_service_cli.exe · Rust"]
+  B --> D["Run Center · strategy_run or wfa_run"]
+  D --> E["Rust scheduler · validate and queue"]
+  E --> C
+  C --> F["Native market data · Yahoo Finance, Binance, Coinbase, CSV, Parquet"]
+  C --> G["Native read-only TCP · Futu OpenD, IBKR TWS or IB Gateway"]
+  F --> H["Validate and seal market data"]
+  G --> H
+  H --> I["Computed fields and Formula Indicator DSL"]
+  I --> J["Signals, weights, fills, costs and accounts"]
+  J --> K["Validate results, compute metrics and publish"]
+  K --> L["Gateway reads saved results for React"]
+  L --> M["On request · Rust screenshot capture over Edge CDP or Chrome"]
 ```
 
-[Desktop startup](../desktop/src-tauri/src/main.rs) checks a valid
-`LO2CIN4BT_REPO_ROOT` override first. By default, `locate_repo_root()` looks
-for `plotter/web/dist/index.html` alongside the executable before searching
-parent directories. The gateway binds to loopback, using port `2424` by
-default. The scheduler prewarms the compiler through the sibling Rust
-executable while the desktop opens the frontend.
+[Startup](../desktop/src-tauri/src/main.rs) checks `LO2CIN4BT_REPO_ROOT`,
+then looks for `plotter/web/dist/index.html` beside the executable before
+searching parent directories. The gateway binds to loopback, normally
+`127.0.0.1:2424`. The scheduler prewarms the
+[engine service](../desktop/src-tauri/src/strategy_compiler.rs) while the
+desktop opens. In the ZIP, keep both executables together.
 
-The [worker supervisor](../desktop/src-tauri/src/worker.rs) starts Python
-on demand when a request requires it. A full source environment is needed for
-Futu OpenD or IBKR, custom Python indicators, `StatAnalyser`, and custom Optuna
-or robust-clustering WFA. One-click report capture follows the
-[native screenshot path](../desktop/src-tauri/src/screenshots/) and uses zero
-Python, Node.js, or Playwright. WebView2 renders the desktop, while the
-screenshot capture uses the installed Edge or Chrome browser.
+[AI Copilot](../desktop/src-tauri/src/copilot.rs) queries the selected model
+provider and protects saved keys with DPAPI on Windows. For a requested
+[report capture](../desktop/src-tauri/src/screenshots/), Rust drives an
+installed browser via CDP. `LO2CIN4BT_BROWSER_EXE` takes precedence over
+normal browser discovery. The [standalone development utility](../scripts/README.md#standalone-capture-helper)
+is separate from this flow.
 
 ## Saved strategy composition
 
@@ -55,45 +60,28 @@ reports them without debiting them again. Initial-only allocation has no outer
 rebalance cost, and the model assumes no opening or terminal allocation cost.
 Saved scalar values do not provide a historical commission/slippage breakdown.
 
-## Run Center Run Button Flow
+## Run Center
 
-```mermaid
-flowchart TD
-  A["User clicks Run in Run Center"] --> B["Resolve selected strategy_run or wfa_run config"]
-  B --> C["Validate and normalize the config at the Rust gateway"]
-  C --> D["Create app job record and stage tracker"]
-  D --> E["Load and align market data through native ingress"]
-  E --> F["Compile NormalizedStrategyPlan and EngineRequest"]
-  F --> G["Execute through the persistent Rust engine service"]
-  G --> H["Produce CanonicalResultBundle"]
-  H --> I["Run mandatory Rust result validation"]
-  I --> J["Produce Rust metrics and PlotBundle"]
-  J --> K["Freeze managed artifacts, manifests, and shared chart-series indexes"]
-  K --> L["Update latest run registries and frontend payload indexes"]
-```
+1. The [catalogue](../desktop/src-tauri/src/catalog.rs) reads the 11 strategies
+   and 11 WFA wrappers from [bundled examples](../backtester/contracts/strategy/examples/).
+   Custom files belong directly in `workspace/runs/` and `workspace/wfa/`.
+2. The [scheduler](../desktop/src-tauri/src/scheduler.rs) checks the submitted
+   config and queues the job. WFA references its strategy by `strategy_run_path`.
+   The [Rust compiler](../rust/lo2cin4bt_core/src/strategy_compiler/) resolves
+   formula definitions and checks parameters before simulation.
+3. [Market-data ingress](../rust/lo2cin4bt_core/src/desktop_runner/market_data_ingress.rs)
+   loads the declared provider or file. The core validates timing, sessions,
+   eligibility and coverage, then seals the accepted inputs. Broker connections
+   are read-only and require a local gateway and data permissions.
+4. The engine evaluates [formulas](../rust/lo2cin4bt_core/src/formula_indicator.rs)
+   over the execution or decision OHLCV frame. It precomputes signals and
+   targets, then processes fills, holdings, costs, risk and accounts in time order.
+5. Every candidate must pass Rust result validation. The native publisher
+   saves the applicable result bundle, metrics, charts and run evidence.
+   The [read services](../desktop/src-tauri/src/read_side/) return verified
+   data for the selected run and candidate.
 
-## Ten Steps
-
-1. The app receives a run request from Run Center.
-2. The gateway resolves the config file from `workspace/runs`,
-   `workspace/wfa`, or the bundled catalogue.
-3. The config is validated and normalized into the current `strategy_run` or
-   `wfa_run` contract.
-4. A job record is created so the UI can show progress stages.
-5. Native market-data ingress loads and aligns the input for the admitted
-   example and prepares it for the engine.
-6. Strategy semantics are compiled into `NormalizedStrategyPlan` and
-   `EngineRequest`; profiles describe authoring shape, not engine selection.
-7. The persistent Rust engine service executes supported operations, signals,
-   target weights, fills, holdings, costs, risk actions, and equity accounting.
-8. Every candidate returns a `CanonicalResultBundle` and must pass the Rust
-   result validator before downstream use.
-9. Rust metricstracker and plot projection produce canonical metrics and
-   `PlotBundle`. Native publication saves the app-managed result and its
-   manifests and indexes.
-10. Registry-first frontend payload indexes expose Metrics Overview,
-    Backtests, Parameter Matrix, WFA, and related views without recomputing
-    result truth in the UI.
+執行中心直接讀取內建範例及工作區設定。Rust 先檢查設定與公式參數，再載入並封存行情，計算指標與訊號，按時間順序模擬成交和記帳。結果通過驗證後才會發布，使用者可從「績效總覽」選取候選結果。
 
 ## Supported Shapes Inside One Engine
 
@@ -110,48 +98,27 @@ flowchart TD
 Grouped batch kernels reduce repeated work for compatible candidates, but they
 are internal optimizations. They are not public strategy-family paths.
 
-## Loader Boundary
+## Native research services
 
-The desktop sends bundled examples through the core's
-[native market-data ingress](../rust/lo2cin4bt_core/src/desktop_runner/market_data_ingress.rs).
-The Python browser app and worker use
-[the Python market-data loader](../dataloader/market_data_loader.py).
-Single-asset strategies use one-symbol `strategy_run` configs.
+- [WFA](../desktop/src-tauri/src/scheduler/wfa.rs) uses rolling or anchored grid
+  windows for parameter search. Selection uses training data, then the frozen
+  choice is tested out of sample. Fixed-rule rolling validation does no ranking.
+- [Selected replay](../desktop/src-tauri/src/scheduler/replay.rs) uses saved
+  inputs to reconstruct full detail for an eligible summary candidate.
+- [Benchmark Catalog and certified import](../desktop/src-tauri/src/benchmark_catalog.rs)
+  use the gateway. A market-price reference and an independently verified
+  account benchmark answer different questions.
 
-## Rust Boundary
-
-The desktop and Python source environments use a process boundary with the
-same Rust core.
-
-- In the desktop app, the Rust gateway owns admission, scheduling,
-  publication, and native result reads for supported requests. The desktop
-  scope is summarized in [Rust Fast Path Coverage](rust-fast-path-coverage.md).
-- The source-based browser app starts with `main.py`. Its
-  [Python AppRuntimeService](../app/runtime/runtime.py) handles config
-  discovery, job stages, data loading, artifacts, registries, and lineage.
-- Rust owns supported indicators and computed fields, signals, calendar
-  triggers, ranking, target weights, sequential simulation/accounting, risk
-  actions, canonical result validation, metrics, and PlotBundle projection.
-- On the Python path, `runtime_transport/rust_core_bridge.py` manages the
-  repo-pinned persistent `engine_service_cli` process and exchanges
-  JSON- and Parquet-backed contracts with it.
-- `runtime_transport/engine_service_client.py` owns only process lifecycle,
-  readiness, request deadlines, cancellation, and bounded stderr capture.
-- `runtime_contracts/` owns provider authority and timeframe contracts without
-  importing the loader, backtester, metrics, or app layers. Product packages
-  may depend on these neutral contracts, never the reverse.
-- Rust classifies every request into exactly one executable route before any
-  backtest work. Ambiguous route markers fail closed; there is no priority
-  fallback between strategy implementations.
+詳見[原生功能、資料來源及公式指標](rust-fast-path-coverage.md)。
 
 ## App-Managed Output Boundary
 
-The browser pages are registry-first. Metrics Overview, Backtests,
+The desktop pages use the run registry. Metrics Overview, Backtests,
 Parameter Matrix, and WFA read app-managed runs from `outputs/app/latest_runs.json`,
 `outputs/app/run_registry/`, artifact manifests, snapshots, and chart payloads.
 
-Backtest, metrics, portfolio, and statistical artifacts are written under the
-owning run in `outputs/app/run_snapshots/<run_id>/managed_artifacts/`. Repeated
+Run snapshots live under `outputs/app/run_snapshots/<run_id>/`, including
+`managed_artifacts/` where applicable. Repeated
 chart series are stored once as content-addressed objects and referenced by
 small payload indexes. Standalone tools must receive an explicit caller-owned
 output directory; they must not recreate module-specific folders under

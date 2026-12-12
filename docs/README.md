@@ -1,37 +1,35 @@
-# 文件導覽
+# 文件導覽 · Documentation
 
-`docs/` 內的文件全部可以公開，但並非全部都是一般用戶的必讀內容。請按你的目的選擇閱讀路線。
+lo2cin4bt v2.4.0 使用純 Rust 核心及桌面閘道，介面以 TypeScript 與 React 建立。Windows x64 用戶完整解壓縮後雙擊 `lo2cin4bt.exe` 即可使用。
 
-## 一般用戶
+Start with the Windows x64 ZIP to run the app. Choose the source build for development.
 
-Windows x64 用戶可下載 v2.4.0 可攜 ZIP，完整解壓縮後雙擊 `lo2cin4bt.exe`。第一次啟動、執行回測或理解結果時，可依次閱讀下列文件。
+## 一般用戶 · First run
 
-1. [Windows 免安裝桌面版](INSTALL.md#windows-portable-zip-path-a)
-2. [執行流程](runtime-flow.md)
-3. [v2.4.0 中英文更新紀錄](CHANGELOG.md#240)
-4. [啟動、截圖及 AI Copilot 疑難排解](../Troubleshooting.md)
+- [Windows 免安裝版 · Portable ZIP](INSTALL.md#windows-portable-zip-path-a)
+- [疑難排解 · Startup, WebView2, screenshots and AI Copilot](../Troubleshooting.md)
+- [本機券商行情 · Futu OpenD and IBKR](../Troubleshooting.md#broker-connections)
+- [v2.4.0 中英文更新紀錄 · Changelog](CHANGELOG.md#240)
 
-## 策略作者與進階研究者
+## 策略與研究 · Strategy research
 
-- [回測設定與合約](backtest-config-and-contracts.md)
-- [策略模式與工作流程合約](contracts/strategy-mode-and-workflow-contract.md)
-- [回測架構](backtest-architecture.md)
-- [回測測試指南](BACKTEST_TESTING.md)
-- [選用 Python 環境與 macOS／Linux 瀏覽器版](INSTALL.md#optional-python-and-browser-app-path-b)
-- [AI 手動技能指南](ai/AI_MANUAL_SKILL.md)
+- [執行流程 · Runtime flow](runtime-flow.md)
+- [原生 Rust 功能與限制 · Native coverage](rust-fast-path-coverage.md)
+- [公式指標 · Formula Indicator DSL](rust-fast-path-coverage.md#formula-indicator-dsl) · [JSON 範例 · Example](../workspace/indicators/custom/dual_threshold.json)
+- [回測設定與合約 · Backtest configs](backtest-config-and-contracts.md)
+- [策略模式與工作流程 · Modes and workflows](contracts/strategy-mode-and-workflow-contract.md)
+- [回測架構 · Backtest architecture](backtest-architecture.md)
+- [AI 操作指南 · AI manual](ai/AI_MANUAL_SKILL.md)
 
-## 貢獻者與維護者
+## 開發與維護 · Development
 
-- [貢獻指南](CONTRIBUTING.md)
-- [品質關卡](QUALITY_GATES.md)
-- [儲存庫結構](REPOSITORY_STRUCTURE.md)
-- [Rust 工具鏈](RUST_TOOLCHAIN.md)
-- [v2.4.0 原生 Rust 覆蓋範圍](rust-fast-path-coverage.md)
-- [Windows 可攜 ZIP 建置與指令](../scripts/README.md#windows-portable-build)
-- [應用程式核心合約](app-core-contracts.md)
-- [合約遷移索引](contracts/README.md)
-- [命名規則](NAMING.md)
-- [前端中英文字詞表](i18n/frontend-copy-zh-Hant-en.md)
-- [AI 可讀輸出合約](ai/AI_READABLE_OUTPUT_CONTRACT.md)
-
-一般用戶毋須先讀維護文件，亦不需要理解內部合約才可使用執行中心。
+- [從原始碼建置 · Source build](INSTALL.md#building-from-source-path-b)
+- [封裝與驗證 · Portable scripts](../scripts/README.md)
+- [程式庫結構 · Repository structure](REPOSITORY_STRUCTURE.md)
+- [Rust 工具鏈 · Rust toolchain](RUST_TOOLCHAIN.md)
+- [回測測試 · Backtest tests](BACKTEST_TESTING.md)
+- [品質檢查 · Quality gates](QUALITY_GATES.md) · [CI](../.github/workflows/ci.yml)
+- [貢獻指南 · Contributing](CONTRIBUTING.md) · [安全政策 · Security](../SECURITY.md)
+- [應用程式核心合約 · App contracts](app-core-contracts.md) · [合約遷移索引 · Migration index](contracts/README.md)
+- [命名規則 · Naming](NAMING.md) · [前端中英文字詞表 · UI glossary](i18n/frontend-copy-zh-Hant-en.md)
+- [AI 可讀輸出合約 · AI-readable output](ai/AI_READABLE_OUTPUT_CONTRACT.md)

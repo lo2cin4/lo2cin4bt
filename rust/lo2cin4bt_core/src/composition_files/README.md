@@ -6,21 +6,17 @@
 ## 責任分工
 
 ```text
-AppBatchScheduler（既有單一 FIFO）
-  → CompositionSources（已提交來源、確切候選／參數／資料版本）
-  → ResultDependencies.reserve（與刪除共用交易鎖）
-  → 既有 engine service / strategy_composition_files
-      io → source → composition → publish
-  → CompositionService（核對完整檔案 → ResultPackageStore.commit → retain）
+Rust 桌面排程器 → 來源及候選身分核對 → 共用引擎服務
+  → io → source → composition → publish
+  → 結果驗證與正式發布
 ```
 
 - `io.rs`：來源路徑、同一開啟檔案前後雜湊、Arrow 型別、列數及讀取資源限制。
 - `source.rs`：正式市場收市／可用時間、完整日曆格點、候選交易帳本及實際持倉。
 - `publish.rs`：固定型別的九份完整 Parquet、manifest、取消清理及目錄原子提交。
-- Python `app/runtime/composition_sources.py`：控制面身份與描述資料，不计算收益。
-- Python `app/runtime/composition_service.py`：來源引用、已關閉檔案核對與正式結果發布；不擁有獨立工作池。
-- Python `app/api/composition_routes.py`：本地 HTTP 入場、配置保存及既有 FIFO 提交。
-- Python `app/api/composition_queries.py`：正式來源目錄、已核對結果分頁／圖表投影／下載；不擁有金融公式。
+- [來源核對](desktop/sources.rs)與[桌面服務](desktop.rs)負責候選身分、來源及提交。
+- [桌面排程器](../../../../desktop/src-tauri/src/scheduler/composition.rs)負責接收本機請求、核對提交及排程。
+- [結果查詢](../../../../desktop/src-tauri/src/read_side/compositions.rs)處理已核對的結果分頁、圖表及下載。
 
 ## 正式來源
 
@@ -71,12 +67,12 @@ AppBatchScheduler（既有單一 FIFO）
 manifest 的 `cash_attribution` 分列金額統計、外層費用及資金核對；不把來源百分比加總成 profit factor。
 
 時間、來源索引及樣本數使用 Int64，金融數值使用 Float64，缺值保留原因。
-傳回 Python 只有 `strategy_composition_bundle_ref.v1`，狀態為 `artifacts_ready`，不是前端的「完成」。
+引擎回傳的參照為 `strategy_composition_bundle_ref.v1`，狀態為 `artifacts_ready`，不是前端的「完成」。
 控制面驗證所有輸出後才原子發布 committed package 並保留來源引用。
 發布同時核對 producer expected hash／size，防止驗證完成後、正式提交前的檔案改動被接受。
 若提交後 registry 更新失敗，狀態為 `recovery_required`，來源引用不釋放。
 提交前取消／失敗不產生已提交結果；Rust 未完成暫存目錄會清除。
-若 Rust 已完成檔案但 Python 尚未提交而失敗，封閉檔案可能保留在該失敗 run；不會被當成可用結果，供後續顯式清理。
+若檔案已寫入但正式提交失敗，封閉檔案可能保留在該失敗 run；不會被當成可用結果，供後續顯式清理。
 
 取消回呼會要求取消該 Rust request，等終態後才釋放排程／來源引用；不為組合加運算時限。
 只有 `timeout=None` 代表無經過時間限制；`0` 在既有 transport 代表一秒，禁止用作「無限制」。
@@ -88,7 +84,7 @@ manifest 的 `cash_attribution` 分列金額統計、外層費用及資金核對
 純計算核心另有 200 萬完整來源 NAV／25 萬對齊格點限制。
 超限是明確拒絕，不取摘要代替、不自動砍掉歷史。
 
-開發版前端選取／視覺化及分頁查詢已接通。來源盈虧歸屬與 capital-weighted profit factor
+桌面版前端選取／視覺化及分頁查詢已接通。來源盈虧歸屬與 capital-weighted profit factor
 使用研究指數金額，不聲稱已換匯現金。隔離 UI 驗收不代替全部真實歷史來源／最大規模驗收。
 未選基準、正式 FX、巢狀組合及全部原回測圖表等價仍不在已完成承諾內。
 僅供研究及軟體驗證，不是交易建議。
@@ -109,6 +105,4 @@ manifest 的 `cash_attribution` 分列金額統計、外層費用及資金核對
   此限量只影響顯示密度；金融指標及完整九表不截斷。
 - 使用現有本地 Plotly；離頁取消查詢、移除圖表及 query cache，不新增 CDN 或圖表框架。
 
-驗收入口：`tests/test_composition_api.py`、`tests/test_composition_saved_pipeline.py`、
-`plotter/web/e2e/composition.spec.ts`；瀏覽器 fixture 是
-`tests/support/composition_browser_server.py`（隔離暫存目錄，2425，不改使用者2424資料）。
+請參閱[原生測試](tests.rs)、[前端測試](../../../../plotter/web/e2e/composition.spec.ts)及[免安裝版驗證](../../../../scripts/README.md#verify-the-portable-zip)。

@@ -1,15 +1,9 @@
 # lo2cin4bt App Core Contracts
 
-This directory defines the machine-readable truth layer for the future browser-first app.
-
-## Scope
-The foundation MVP app must consume these contracts before any large UI implementation begins.
-
-## Decisions Locked In This Phase
-- `main.py` targets immediate cutover to the new app.
-- Foundation v1 manages only new runs created after app rollout.
-- Existing legacy `outputs/*` are not adopted in this phase.
-- The app is registry-first and does not scan raw outputs as its primary logic.
+These schemas describe the saved evidence and UI payloads for the v2.4.0
+desktop. Launch `lo2cin4bt.exe` with its sibling `engine_service_cli.exe`.
+The Rust gateway serves React and uses the run registry to locate published
+results. It does not import arbitrary folders under `outputs/`.
 
 ## Contracts
 1. `run-registry-v1`
@@ -68,7 +62,7 @@ The foundation MVP app must consume these contracts before any large UI implemen
 
 8. `ai-readable-output-v1`
 - Aggregates registry, stage status, manifest, snapshots, chart payloads, and artifact profiles into one AI review pack.
-- It intentionally embeds all run-local chart payload JSON so future metrics appear automatically when payload producers add them.
+- Inspect the actual saved pack and referenced artifacts for available fields. Some indexes and profiles may be empty.
 
 ## App Storage Layout
 Managed run outputs use:
@@ -106,27 +100,9 @@ Rules:
 - `partial` means core results exist, but at least one optional stage failed or is missing.
 - `failed` means the run is not valid for a results page.
 
-## Immediate Cutover Boundary
-Foundation v1 uses the existing modules only as service layer:
-- `autorunner`
-- `backtester`
-- `metricstracker`
-- `statanalyser`
-- `validation_workflow`
-- `app.api` / `app.runtime` payload services
+## Native consumers
 
-The old CLI menu is not the target user entry once cutover happens. `main.py` will open the unified app instead.
-
-## StatAnalyser Foundation v1 Output Level
-The first app version requires only:
-- summary JSON
-- tabular output
-- report file
-- chart payload if one already exists
-
-The first app version does not require:
-- PCA
-- confusion matrix
-- new multi-parameter analysis generation inside the UI
-
-If a supported analysis has no generated artifact yet, the app should show `Not generated yet` rather than recompute it in the browser.
+The Rust scheduler handles backtests, Parameter Matrix, WFA, selected replay
+and compositions. The native result readers verify the selected artifacts
+before serving them to the UI. Display missing evidence as unavailable.
+The legacy statistical workflow is retired.

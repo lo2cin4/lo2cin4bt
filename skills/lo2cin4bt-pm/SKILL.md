@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-pm
 description: Repo-local PM routing skill for lo2cin4bt. Use when ProjectManager must classify a request, assign one lo2cin4btWorkAgent, select the required task skills, enforce the current runtime architecture and safety boundaries, and identify out-of-scope work.
-version: 2.3.0
+version: 2.4.0
 status: active
 category: workflow
 use_when:
@@ -56,14 +56,9 @@ If a Chinese file appears garbled, verify with byte-level evidence before making
 a public-readiness claim:
 
 ```powershell
-@'
-from pathlib import Path
-p = Path("docs/ai/AI_MANUAL_SKILL.md")
-text = p.read_text(encoding="utf-8")
-print("replacement_count", text.count("\ufffd"))
-for i, line in enumerate(text.splitlines()[:8], 1):
-    print(i, line.encode("unicode_escape").decode("ascii"))
-'@ | python -
+$utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+$content = [System.IO.File]::ReadAllText((Resolve-Path README.md).Path, $utf8)
+($content.ToCharArray() -eq [char]0xfffd).Count
 ```
 
 Rules:
@@ -90,37 +85,17 @@ Rules:
 4. List evidence needed before acting.
 5. Block unsupported or out-of-scope work.
 6. For strategy/data/WFA/cost/slippage/look-ahead/result interpretation, require quant review before final claims.
-7. For runtime code changes, require a bounded implementation patch plus tests; keep Python in the control plane and result-changing calculations in Rust as defined by `runtime-architecture.md`.
+7. For runtime code changes, require a bounded implementation patch plus tests; keep orchestration and result-changing calculations in Rust as defined by `runtime-architecture.md`.
 8. For every new or revised strategy config, require the Strategy Builder to apply `skills/lo2cin4bt/references/strategy-identity-and-summary.md`. The returned packet must include config-derived `result_selector_preview` and `strategy_logic_preview`; do not accept a name or summary copied only from user prose.
 9. For new calculations, require evidence that the operation is present in the registry, both request schemas, the Rust operation enum, the shared computed-field runtime, and tests. Reject a config-only claim when any interface is missing.
 
 ## Host Tool Setup Policy
-lo2cin4bt follows a developer-style GitHub setup model:
-
-- The repo contains source code, configs, `pyproject.toml`, `uv.lock`, scripts,
-  docs, skills, and
-  tests.
-- The repo must not bundle Python, Node.js, Rust, `.venv/`, `node_modules/`,
-  Cargo registry caches, or Rust `target/` build output.
-- Local setup may create `.venv/`, `plotter/web/node_modules/`, `outputs/`, and
-  Rust `target/`; these are disposable local artifacts and must stay ignored.
-
-When setup or first-run work is requested:
-
-1. Run or request `uv run --locked --exact python scripts/doctor.py` before
-   guessing.
-2. Require uv 0.13.6 and run `uv sync --locked`; use `--group dev` or
-   `--group brokers` only for those declared profiles.
-3. If Python is missing or too old, let uv install/select the Python 3.12
-   version declared by `.python-version`; do not introduce another route.
-4. If Node is missing or too old, help install or point to a host Node location,
-   available on `PATH`, `LO2CIN4BT_NODE_HOME`, or `NODE_HOME`.
-5. If Rust is missing or too old, help install Rust 1.96.0 through rustup or
-   point `LO2CIN4BT_RUST_HOME` to a host-managed directory outside the repo.
-6. Rerun `uv run --locked --exact python scripts/doctor.py` after setup
-   changes.
-7. Do not copy host runtimes, package caches, or build output into the repo to
-   make setup pass.
+1. For ordinary use follow [the Windows portable instructions](../../docs/INSTALL.md#windows-portable-zip-path-a).
+   Verify the extracted ZIP, WebView2, sibling engine and local gateway health.
+2. For a source build, use [the pinned dependencies](../../docs/INSTALL.md#building-from-source-path-b)
+   with Rust 1.96.0 and Node.js. Keep Cargo targets outside the checkout.
+3. Use [the packaging and verification tools](../../scripts/README.md) for release checks.
+   Keep host tools, caches, local configs and generated outputs out of Git.
 
 ## GitHub Publishing Gate
 
@@ -132,8 +107,8 @@ For any release, mirror, or GitHub push request:
    product `origin` URLs against it.
 4. Require a clean product `main`, fetched remote history, no behind/diverged
    state, and passing candidate/tracked release guards.
-5. When nested in Company, verify that the parent tracks `Repo` only as a Git
-   submodule. Never add a product remote to Company or push from Company.
+5. For a submodule checkout, verify that the parent tracks `Repo` only as a Git
+   submodule. Never add a product remote to the parent or push from it.
 6. If any gate cannot be proven, route the task as `blocked`; do not approve a
    manual copy, external-clone publisher, subtree push, force push, or exception.
 
@@ -165,9 +140,8 @@ not_trading_advice_notice:
 
 ## Validation
 
-```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_agent_skill_lecture_alignment.py -q
-```
+Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+components. Cite the specific checks run and their results.
 
 Pass criteria: routing names one `lo2cin4btWorkAgent`, selects exact skills, and contains no retired family-specific agent route.
 

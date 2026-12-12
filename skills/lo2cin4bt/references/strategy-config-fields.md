@@ -257,7 +257,6 @@ Do not compare Sharpe, CAGR, Calmar, or annualized volatility across runs unless
 - `parameter_matrix`: expand `parameter_domains`.
 - `walk_forward_analysis`: IS search then OOS selected optimum.
 - `rolling_validation`: fixed/no-domain policy across OOS windows.
-- `statanalyser`: factor/stat artifact analysis only when generated.
 
 ## Provider Notes
 
@@ -265,12 +264,12 @@ Do not compare Sharpe, CAGR, Calmar, or annualized volatility across runs unless
 - `binance`: crypto symbols such as `BTCUSDT`; keep benchmark provider compatible.
 - `coinbase`: product notation such as `BTC-USD` when configured.
 - `file`: local CSV/parquet OHLCV.
-- `futu` and `ibkr`: require local gateway apps, packages, permissions, and market-data entitlements.
+- `futu` and `ibkr`: use native Rust TCP connections to Futu OpenD and IBKR TWS / IB Gateway. Check permissions and market-data entitlements.
 
 ## Validation Before Full Run
 
 - Validate schema.
-- Run `uv run --locked --exact python scripts/doctor.py`.
+- Check `GET /api/app/health` on the running desktop and use the native strategy preflight.
 - Start with one small config.
 - Confirm Metrics Overview and Backtests payloads exist.
 - Only then run a large Parameter Matrix or WFA.

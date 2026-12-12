@@ -1,51 +1,10 @@
-# Troubleshooting lo2cin4bt 2.3.0
+# Troubleshooting lo2cin4bt v2.4.0
 
-Use this for current browser-first lo2cin4bt.
-
-## Fast Health Check
-
-```bash
-uv run --locked --exact python scripts/doctor.py
-```
-
-Expected:
-
-- Python 3.12+.
-- Required Python packages available.
-- Node and npm available unless `--skip-node` is used.
-- `plotter/web/package-lock.json` exists.
-
-## App Does Not Open
-
-Check:
-
-1. Did `uv run --locked --exact python main.py` start without error?
-2. Is the URL exactly `http://127.0.0.1:2424/`?
-3. Is port 2424 already occupied?
-4. Did `plotter/web/dist/` get built?
-
-Fix:
-
-```bash
-cd plotter/web
-npm ci
-npm run build
-cd ../..
-uv run --locked --exact python main.py
-```
-
-Windows port check:
-
-```powershell
-Get-NetTCPConnection -LocalPort 2424
-```
-
-## Frontend Looks Blank Or Old
-
-- Rebuild `plotter/web`.
-- Hard refresh the browser.
-- Restart `uv run --locked --exact python main.py`.
-- Confirm API health: `http://127.0.0.1:2424/api/app/health`.
+Start with the [desktop troubleshooting guide](../../../Troubleshooting.md).
+Verify the ZIP, both executables, frontend assets, WebView2, and local port.
+In PowerShell, check `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`
+for version `2.4.0`, status `ok` and runtime `rust`. Use the actual configured
+port. For source builds, follow [Path B](../../../docs/INSTALL.md#building-from-source-path-b).
 
 ## No Configs In Run Center
 
@@ -58,9 +17,9 @@ Possible causes:
 Fix:
 
 - Check repository integrity and inspect the Built-in tab. Run Center reads bundled configs directly.
-- Run `uv run --locked --exact python scripts/doctor.py` if the folders are
-  still empty after launch.
-- If the user needs a new custom configuration, ask Codex to create a supported `strategy_run` config using `indicator-recipes.md`.
+- Check `/api/app/run-center/configs` and the configured workspace root.
+- Use `indicator-recipes.md` and the [formula syntax](../../../Troubleshooting.md#formula-indicators)
+  to create supported custom strategies when requested.
 - Refresh Run Center after saving the config.
 
 ## Run Completes But Metrics Page Missing
@@ -98,7 +57,7 @@ For missing holdings, signals, contribution or N/A metrics:
   `portfolio_matrix_summary.v1`, not the candidate slug or current workspace config.
 - Compact envelopes can omit configs while the full parameter values remain in
   summary `rows[].semantic_combo`. The candidate catalog reconciles this with
-  canonical `config.resolved_params` through `app/api/candidate_parameter_catalog.py`.
+  canonical `config.resolved_params` through the [Rust source catalogue](../../../desktop/src-tauri/src/read_side/compositions/sources/candidates.rs).
 - Intact saved summary evidence needs a reader correction, not a backtest rerun.
   Verify exact candidate identity, managed path, schema, size and committed hash;
   never silently accept conflicting values or parse numbers out of IDs.
@@ -106,9 +65,7 @@ For missing holdings, signals, contribution or N/A metrics:
   Truly missing parameter evidence must remain unavailable, not labelled fixed.
 - Catalog display is separate from source admission: missing asset ledgers or
   full provenance can still make an old result ineligible for composition.
-- Regression coverage: `tests/test_candidate_parameter_catalog.py`,
-  `tests/test_composition_api.py`, and the real API picker scenario in
-  `plotter/web/e2e/composition.spec.ts`.
+- Inspect `plotter/web/e2e/composition.spec.ts` and the native composition tests.
 
 ## Deleted Config Still Shows Somewhere
 
@@ -121,11 +78,8 @@ For missing holdings, signals, contribution or N/A metrics:
 - Check network access.
 - Try again later.
 - Confirm symbol spelling.
-- `1m` requests are limited to the most recent 8 calendar days by the current
-  fail-closed adapter contract.
-- Other certified yfinance intraday intervals are limited to the most recent
-  60 calendar days and are not paginated.
-- Use file-backed data if public provider is unavailable.
+- Use daily bars for Yahoo Finance. If public data is unavailable, report the
+  failure and ask before changing sources.
 
 ## Binance/Coinbase Symbol Problem
 
@@ -139,19 +93,10 @@ For missing holdings, signals, contribution or N/A metrics:
 
 ## FUTU / IBKR Does Not Work
 
-These are not first-run features. They require:
-
-- Optional Python packages from the locked `brokers` dependency group
-  (`uv sync --locked --group brokers`).
-- Local gateway app.
-- API permissions.
-- Host/port config.
-- Market-data entitlements.
-
-If the gateway is missing, call it an environment issue, not a strategy config issue.
-Config/schema acceptance proves only that the requested bar contract is
-supported by the adapter. It does not prove that the current machine has the
-package, gateway, login, permissions, or entitlement needed to download it.
+Native Rust sockets connect to Futu OpenD or TWS / IB Gateway for historical
+data. Check gateway status, login, configured host and port, API permissions
+and entitlements. See [broker connections](../../../Troubleshooting.md#broker-connections).
+Passing config validation alone does not prove access to market data.
 
 ## Result Looks Wrong
 
@@ -186,6 +131,5 @@ Never decide from a screenshot alone.
   the app entrypoint, not just the strategy's config or the lower-level runner.
 - Preserve the underlying failure reason in the failed run, not only a generic
   `validation_workflow failed` message.
-- Regression coverage: `tests/test_wfa_admission_boundary.py` exercises public
-  config loading and app admission separately from real window execution tests
-  in `tests/test_unified_portfolio_wfa_runner.py`.
+- Check [WFA admission](../../../desktop/src-tauri/src/scheduler/wfa.rs)
+  and [window tests](../../../rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs).

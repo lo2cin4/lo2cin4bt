@@ -3,15 +3,15 @@
 ## User Entry Points
 
 Curated release examples live under `backtester/contracts/strategy/examples/`.
-These files are the public examples that should be copied or adapted when a new
-user, AI agent, README flow, or test needs a known-good config.
+Run Center reads them directly. Use the bundled files as references when
+authoring a new config.
 
 Workspace files are local working inputs:
 
 - `workspace/datasets/` for local CSV / Parquet / research datasets
 - `workspace/runs/` for local `strategy_run` backtest configs copied or generated during research
 - `workspace/wfa/` for local `wfa_run` configs
-- `workspace/indicators/extensions/` for custom indicator extension packages
+- `workspace/indicators/custom/` for reusable JSON formula definitions
 - `workspace/strategies/` for local strategy drafts and experiments
 
 `workspace/` is user working state. Do not treat it as the curated release
@@ -42,8 +42,10 @@ Backtest contract truth lives under `backtester/contracts/`:
 - Strategy Building Block templates: `backtester/contracts/strategy_authoring/templates/`
 - generated app registry mirror: `app/contracts/generated/op-registry-v1.json`
 
-The runtime registry source is `backtester/ops/registry.py`. Regenerate the app
-mirror with `python -m backtester.ops.export` after registry changes.
+Consult the [operation registry](../app/contracts/generated/op-registry-v1.json)
+alongside the [native compiler](../rust/lo2cin4bt_core/src/strategy_compiler/)
+and [formula support](rust-fast-path-coverage.md#formula-indicator-dsl).
+The desktop checks each submitted config before scheduling it.
 
 ## Current Runtime Truth
 
@@ -112,31 +114,17 @@ Those fields are kept only to preserve existing consumer/output contracts. They
 should be understood as compatibility labels, not as a limit on semantic strategy
 inputs.
 
-## Indicator Extensions
+## Formula indicators
 
-Indicator extension manifests define indicator metadata and implementation
-mapping.
+Use `type: "formula"` in a `computed_fields` entry. Supply an inline
+`expression` or a `definition` name such as `dual_threshold`.
+The [reusable example](../workspace/indicators/custom/dual_threshold.json)
+contains an expression and numeric defaults. Strategy parameters and then
+field parameters override definition defaults. Candidate bindings take
+precedence during a sweep. See [syntax and validation](../Troubleshooting.md#formula-indicators).
 
-They define:
-
-- indicator family identity
-- parameter metadata
-- implementation binding
-- extension package discovery under `workspace/indicators/extensions/*/manifest.json`
-- optional input-contract metadata for multi-column indicators
-
-Trading actions do not belong in indicator metadata. They belong in `signals`,
-`selection`, `allocation`, `rebalance`, and `fill_model`.
-
-Current extension direction:
-
-- core indicators remain registry-backed through `backtester/ops/registry.py`
-- user indicators live in workspace packages and can bind Python implementations
-  through `artifact_path + entrypoint`
-- multi-column custom indicators are supported through indicator params such as
-  `primary_column` / `confirm_column`
-- prefer custom indicators that emit calculated fields or confirmations; keep
-  trading semantics in the strategy config
+Keep trading actions in `signals`, `selection`, `allocation`, `rebalance` and
+`fill_model`. The evaluator computes the indicator values only.
 
 ## Migration Notes
 
@@ -169,17 +157,11 @@ the saved fill timing, source seal, money/quantity precision, account terms,
 fees, slippage, corporate actions, dividend tax and reinvestment policies.
 `data.benchmark` remains a separate market-price reference.
 
-The normal app CONFIG flow publishes the primary package first, then calls the
-same saved-account producer/cache used by the following product CLI. The CLI's
-default is a dry-run; `--execute` runs only a missing benchmark account, never the
-primary. It uses the run's sealed data and does not download provider data.
+Configure the benchmark in the strategy before running it. The
+[native publisher](../rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/benchmark.rs)
+uses the declared benchmark policy and sealed data. Verify the actual
+account report before claiming a saved benchmark exists.
 
-```text
-python -m backtester.SavedBenchmark_backtester --run-id RUN --candidate-id CANDIDATE
-python -m backtester.SavedBenchmark_backtester --run-id RUN --candidate-id CANDIDATE --execute
-```
-
-Use `--declaration` with the JSON above for an explicitly weighted portfolio.
 Independent baseline and relation packages are immutable and outside the primary
 managed root. Reuse requires the same source, formal period, execution/account
 terms, declared holding weights and engine version. One primary result binds one
@@ -216,10 +198,7 @@ not an authoring alias.
 The producer first uses the primary's sealed execution source. If the held
 instrument is absent, it searches at most 100 existing committed same-provider
 runs for complete execution and action evidence covering the formal period.
-It never downloads benchmark data. Saved CLI users can explicitly select an
-existing source with `--source-run-id RUN`; normal CONFIG uses the same resolver
-without machine-local run IDs in its declaration. `--declaration JSON` accepts
-the same explicit policy. Dry-run is the CLI default.
+It never downloads benchmark data.
 
 Each native account retains its own source ID/hash and execution request.
 Cross-source statistics require the exact optional

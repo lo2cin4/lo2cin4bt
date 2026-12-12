@@ -70,11 +70,10 @@ guardrails selected by the host ProjectManager.
 - Strategy capability decisions must read the generated operation registry and
   the computed-field catalog. PM must not approve an operation remembered from
   an older config or document.
-- Python may orchestrate config, data, jobs, artifacts, and API I/O, but must not
-  become a second result-changing backtester or metric calculator.
+- The Rust gateway schedules jobs and handles the API. The Rust engine
+  compiles configs, loads market data and computes results.
 - The Rust MDBv3 market-data kernel owns canonical normalization, quality,
-  calendar, availability, freshness, eligibility, and atomic sealing. Python
-  loaders hand off descriptors and must not create a competing alignment path.
+  calendar, availability, freshness, eligibility, and atomic sealing.
 - Every candidate must produce a canonical result, pass the mandatory Rust
   validator, and feed the Rust metrics/plot contract before frontend success.
 - Candidate identity is
@@ -90,19 +89,14 @@ guardrails selected by the host ProjectManager.
 - Large Parameter Matrix and WFA jobs run in bounded batches. Every candidate
   keeps its summary and rank; only the configured retained top candidates need
   heavyweight full artifacts.
-- Python dependencies and commands use the locked `uv` route:
-  `uv sync --locked` and `uv run --locked --exact`. Do not introduce a pip,
-  requirements-file, Poetry, or unlocked fallback.
-- The only supported app frontend is served on port `2424`.
+- Follow the [source instructions](../docs/INSTALL.md#building-from-source-path-b)
+  for locked Rust and frontend dependencies. The gateway defaults to loopback port `2424`.
 
 ## Result Deletion
 
-Resolve a user-visible selector to its full `run_id`, then use
-`uv run --locked --exact python scripts/cleanup_app_run.py <run_id>` for a dry
-run. Execute with `--yes`
-only after explicit approval. Cleanup must remove all registry, stage, snapshot,
-manifest, chart payload, AI-review, screenshot references, and
-`latest_runs.json` entries owned by that run.
+Resolve the exact `run_id`, check source dependencies and require explicit
+approval. Use only a supported cleanup operation that preserves the registry,
+manifests and saved composition dependencies. Do not delete folders manually.
 
 ## Product GitHub Boundary
 
@@ -110,7 +104,7 @@ manifest, chart payload, AI-review, screenshot references, and
   only product push source.
 - The approved GitHub repository is an explicit input for each release; verify
   both product `origin` URLs against it.
-- When nested in Company, the parent tracks only the product commit as a Git
+- When the project is a submodule, the parent tracks only the product commit as a Git
   submodule and has no product remote.
 - Require a clean product `main`, fetched non-diverged history, matching
   submodule pointer, and passing candidate/tracked release guards.

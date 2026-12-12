@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt
-description: Operate, teach, and troubleshoot the lo2cin4bt quantitative research/backtesting repo. Use when Codex needs to install or launch lo2cin4bt, create or review strategy run or WFA configs, run local backtests, Parameter Matrix, WFA or rolling validation, explain frontend metrics/artifacts/AI-readable packs, or recover beginner setup/runtime issues while respecting repo-only evidence and no-live-trading boundaries.
-version: 2.3.0
+description: Operate, teach, and troubleshoot the lo2cin4bt quantitative research/backtesting repo. Use when an assistant needs to install or launch lo2cin4bt, create or review strategy run or WFA configs, run local backtests, Parameter Matrix, WFA or rolling validation, explain frontend metrics/artifacts/AI-readable packs, or recover beginner setup/runtime issues while respecting repo-only evidence and no-live-trading boundaries.
+version: 2.4.0
 status: active
 category: workflow
 use_when:
@@ -11,7 +11,7 @@ use_when:
 
 # lo2cin4bt
 
-Current repository version: 2.3.0. Load only task-relevant references; do not
+Current repository version: 2.4.0. Load only task-relevant references; do not
 scan unrelated private data or generated caches.
 
 ## Purpose
@@ -79,7 +79,7 @@ This skill supports local research, education, and software operation only. It i
 - Metric and field dictionary: `references/metric-dictionary.md`
 - API, chart payload, artifact, and AI review pack map: `references/payload-contract-map.md`
 - Quant interpretation risks and evidence boundaries: `references/quant-interpretation-risks.md`
-- Current 2.0 troubleshooting: `references/troubleshooting.md`
+- Desktop troubleshooting: `references/troubleshooting.md`
 - Contracts and schema index: `references/contracts-index.md`
 - Workspace, GitHub upload, ignored output, and privacy boundary: `references/workspace-and-github-boundary.md`
 - Done definition for this skill and documentation coverage: `references/acceptance-criteria.md`
@@ -92,10 +92,11 @@ For project work or strategy authoring, load `agents/lo2cin4bt_PM.agent.md`, `ag
 
 ### New User Setup
 
-Read `references/first-run.md`. Walk the user from clone or ZIP download to
-`uv run --locked --exact python main.py`, `http://127.0.0.1:2424/`,
-`uv run --locked --exact python scripts/doctor.py`, and one completed local
-run. A clean public clone may have empty ignored `workspace/runs/` and
+Read `references/first-run.md`. Use the [portable ZIP](../../docs/INSTALL.md#windows-portable-zip-path-a)
+or [build from source](../../docs/INSTALL.md#building-from-source-path-b).
+Open `lo2cin4bt.exe` with its sibling `engine_service_cli.exe`, check
+`http://127.0.0.1:2424/api/app/health` and complete one local run.
+A clean public clone may have empty ignored `workspace/runs/` and
 `workspace/wfa/` folders. Run Center reads built-ins directly from
 `backtester/contracts/strategy/examples/`. Custom WFA configs declare an
 explicit repo-relative `strategy_run_path`.
@@ -123,7 +124,7 @@ Read `references/frontend-pages.md`, `references/metric-dictionary.md`, and `ref
 
 ### Troubleshooting
 
-Read `references/troubleshooting.md`. Check setup, `scripts/doctor.py`, frontend build, port `2424`, Run Center config discovery, app registry, current payload JSON, and then source artifacts. Do not judge from screenshots alone.
+Read `references/troubleshooting.md`. Check the extracted ZIP, gateway health, frontend build, port `2424`, Run Center config discovery, app registry, current payload JSON, and then source artifacts. Do not judge from screenshots alone.
 
 For external features, check the declared calendar window before provider
 access. With `XNYS`, `source.window.start` and the execution start cannot be
@@ -144,7 +145,7 @@ age, preserving source time/identity; it is not an execution-price fallback or
 publication proof.
 
 Rust bounded-as-of and explicit evaluation policy are bounded capabilities.
-On the supported sealed-v3 as-of route, Python ordinary and matrix consumers
+On the supported sealed-v3 as-of route, Rust backtest and matrix readers
 validate and retain effective_scoring_context.v1. WFA checks the supported IS
 comparison set and selected OOS result separately. Mixed supported and legacy
 sets, sets split across batches, and cash WFA as-of effective context are not
@@ -190,7 +191,7 @@ admits it; never substitute an unsupported account model or retention mode.
 ## Outputs
 
 - Implemented local change, runnable config, diagnosis, teaching response, or artifact-backed analysis.
-- Validation evidence and any required repo-local or Company report.
+- Validation evidence and any required repo-local or external report.
 
 ## Path Rules
 
@@ -202,9 +203,9 @@ admits it; never substitute an unsupported account model or retention mode.
 
 ## Validation
 
-```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_agent_skill_lecture_alignment.py tests/test_strategy_run_config.py tests/test_app_api_payloads.py -q
-```
+Use the [native and frontend checks](../../docs/QUALITY_GATES.md) for the affected
+components. For portable releases, run `.\scripts\verify_windows_portable.ps1`
+from the source checkout.
 
 Pass criteria: all selected tests pass, the current runtime architecture is cited, and no retired agent or runtime path is introduced.
 

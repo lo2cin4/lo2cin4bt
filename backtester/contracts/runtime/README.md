@@ -8,11 +8,10 @@ config and exported result bundles.
 - `canonical-result-bundle-v1.schema.json`
   - compact bundle contract consumed by metrics/payload readers
 - `engine-request-v2.schema.json`
-  - the only public Python runtime request accepted by the autorunner and each
-    WFA/rolling-validation window
+  - the Rust request contract for backtests, matrices and WFA or rolling-validation windows
   - includes a stable request hash, explicit workflow/window, resolved
     parameters, simulation policy, output policy, and lineage
-  - versioned Rust/Python contract for normalized market data transport
+  - versioned contract for normalized market data transport
   - the DataLoader seals provider/file frames into this content-addressed
     Parquet bundle before the shared Rust runtime
   - contains one typed external execution stream, an explicit execution
@@ -45,7 +44,7 @@ config and exported result bundles.
     quality capabilities
   - explicitly forbids provider and frequency fallback
 
-## 2.3.0 Current migration status
+## Native market data
 
 The new data path is deliberately split into two stages. First, each provider
 or file type has one thin connector which only reads and batches its source.
@@ -56,8 +55,8 @@ timestamp is acceptable.
 
 The shared ingress already has bounded batches, a 64 MiB live-memory budget,
 typed source identity, content hashes, progress, cancellation and atomic
-temporary-file cleanup. It is test-certified together with the CSV, Parquet,
-Python-provider and authority contracts.
+temporary-file cleanup. The Rust core handles CSV, Parquet, Yahoo Finance,
+Binance, Coinbase, Futu OpenD and IBKR TWS / IB Gateway.
 
 The production authority now accepts only MarketDataBundle v3. Public v2
 schema/example files and the direct computed-target action were retired in
@@ -66,10 +65,8 @@ Phase 9; no compatibility map or silent execution fallback remains.
 ## 2.3.0 Phase 0 target contracts
 
 The following contracts are frozen interfaces for the approved 2.3.0 phases.
-Their examples are schema-valid now, while
-`tests/test_v230_phase0_contracts.py` keeps unimplemented public behavior as
-strict expected failures. They do not activate a second runtime or a provider
-fallback.
+Use the native compiler, preflight and Rust tests to verify current support.
+A schema-valid example alone does not establish runtime support.
 
 - `market-data-ingress-batch-v1.schema.json`
   - one discriminated Arrow `RecordBatch` boundary for both execution OHLCV
@@ -180,6 +177,6 @@ syntaxes. See
 `docs/architecture/multi-timeframe-contract-migration.zh-Hant.md`.
 
 Supported strategy profiles compile into `EngineRequest.v2` and are validated
-against the same generated fixtures in Python and Rust. Derived decision bars
+against the Rust contract fixtures. Derived decision bars
 may only be produced by the shared Rust aggregation route; the DataLoader never
 aggregates a direct daily or intraday execution stream.

@@ -5,9 +5,9 @@
 
 ## 用途
 
-`computed_fields[]` 會按設定檔列出的先後次序計算。每個積木產生一個具名欄位，後面的積木、訊號、選股或配置規則可以引用該欄位。所有會改變回測結果的運算都由共享 Rust 引擎處理，Python 只負責驗證、編排與傳送設定。
+`computed_fields[]` 會按設定檔列出的先後次序計算。每個積木產生一個具名欄位，後面的積木、訊號、選股或配置規則可以引用該欄位。所有會改變回測結果的運算都由共享 Rust 引擎處理，桌面閘道亦由 Rust 負責驗證、排程與傳送設定。
 
-支援狀態的唯一機器來源是 `backtester/ops/registry.py`，匯出的前端契約是 `app/contracts/generated/op-registry-v1.json`。本文件用人話解釋用途，不可取代登記表或結構描述（schema）。
+請核對 `app/contracts/generated/op-registry-v1.json` 及 [Rust 編譯器](../../../rust/lo2cin4bt_core/src/strategy_compiler/)。自訂運算可使用[公式指標](../../../docs/rust-fast-path-coverage.md#formula-indicator-dsl)。本文件用人話解釋用途，不可取代登記表或結構描述（schema）。
 
 ## 指標積木
 
@@ -115,18 +115,17 @@
 Registry support alone does not make a new Strategy Building Block runnable. Its concrete usage
 site must also be accepted by
 `backtester/contracts/runtime/execution-capability-authority-v1.json`, and the compiled
-EngineRequest must pass `preflight_execution_capability`. A new operation or a known operation in a
+EngineRequest must pass [native preflight](../../../rust/lo2cin4bt_core/src/preflight.rs). A new operation or a known operation in a
 new usage site fails closed before data loading until implementation evidence, output/detail
 artifact contract, reader/writer evidence, and focused tests are present. This admission check must
-not add Python result semantics or duplicate Rust runtime route classification.
+not add a second calculation path or duplicate Rust runtime route classification.
 
-具體而言，`backtester/ops/registry.py` 的 `supported` 只代表積木 metadata/runtime support；
+具體而言，`app/contracts/generated/op-registry-v1.json` 的 `supported` 只代表積木 metadata/runtime support；
 同一 canonical op 仍須在中央 authority 以明確 `op` + `usage_site` 組合登記。新增 registry
 op 即使放在既有 usage site，未登記也必須由 preflight 拒絕，不能從 registry 自動推論為
 runnable。
 
-中央 authority 必須涵蓋 allowed runtime sites 的完整 current `build_registry()` supported
-pair set（目前 71 組），且 focused parity test 必須 exact-set 相等並拒絕重複宣告。這保留
+中央執行能力清單必須涵蓋允許的操作與使用位置，測試亦須拒絕重複宣告。這保留
 現有公開積木的可組合性，同時令未同步 authority/evidence 的未來 registry addition fail closed。
 
 

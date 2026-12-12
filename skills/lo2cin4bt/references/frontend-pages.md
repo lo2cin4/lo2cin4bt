@@ -108,7 +108,7 @@ Source:
 
 ## Strategy Allocation / 策略資金組合
 
-The unreleased 2.3.0 route `/compositions` selects committed backtests and exact
+The v2.4.0 route `/compositions` selects committed backtests and exact
 candidate parameters, including candidates outside the overview top 20.
 
 - Choose sources, enter positive percentages totaling 100%, then select initial
@@ -172,9 +172,9 @@ candidate parameters, including candidates outside the overview top 20.
 - Old results missing the required asset ledgers/actual holdings must fail
   admission. Do not modify configs or fabricate data to force them through.
 
-Source: `app/api/composition_routes.py`, `app/api/composition_queries.py`,
+Source: `desktop/src-tauri/src/scheduler/composition.rs`, `desktop/src-tauri/src/read_side/compositions.rs`,
 `plotter/web/src/pages/CompositionPage.tsx`, `CompositionResultView.tsx`.
-Acceptance: `tests/test_composition_api.py`, `tests/test_composition_saved_pipeline.py`,
+Acceptance: `rust/lo2cin4bt_core/src/composition_files/tests.rs`,
 `plotter/web/e2e/composition.spec.ts`. Picker-only UI scenarios use mocked source
 responses in `plotter/web/e2e/composition-picker.spec.ts`; these do not prove
 financial correctness. The integration tests use isolated Rust-produced evidence;
@@ -204,24 +204,6 @@ Source:
 - `GET /api/app/wfa/{run_id}/dashboard`
 - `plotter/web/src/pages/WFAPage.tsx`
 
-## Optional Statistical Analysis Output
-
-Look first:
-
-- Whether an optional statanalyser diagnostic artifact exists for this run.
-- Whether the user explicitly requested factor diagnostics in addition to the normal backtest.
-
-Can mislead:
-
-- Do not claim IC, Rank IC, Fama-MacBeth, VIF, or full risk model support unless the current artifact and tests prove it.
-
-Source:
-
-- `GET /api/app/statanalyser/{run_id}`
-- `statanalyser/`
-
-There is currently no dedicated React route or page for this output. The API is not part of the required `dataloader -> Rust backtester -> mandatory result validator -> Rust metrics/PlotBundle -> plotter/web` chain. Its absence must be reported as `not applicable` unless the optional diagnostic workflow was requested.
-
 ## Backtests Presentation Boundary
 
 - Use the existing dedicated charts, metrics, and portfolio/trade tables.
@@ -242,6 +224,6 @@ There is currently no dedicated React route or page for this output. The API is 
   as portfolio intervals, not closed-asset trade performance. This distinction
   must survive future UI redesigns.
 - Acceptance: `backtestDetailDelivery.test.ts` protects the UI boundary;
-  `tests/test_detail_records_paging.py` protects the retained section APIs.
+  see `desktop/src-tauri/src/read_side/backtests.rs` for native reads.
 
 The Metrics Overview picker consumes `candidate_count` and optional `single_candidate_parameters` from `GET /api/app/metrics/runs`. The selected Overview or navigation header supplies candidate detail.

@@ -35,6 +35,6 @@ financial series or replace source reservations, result packages, run history,
 the scheduler or Rust computation. Same-origin protection, source admission,
 execution-time source validation and result publication continue to apply.
 
-Verification: `tests/test_composition_submission.py`,
-`tests/test_composition_api.py`, `plotter/web/tests/compositionSubmission.test.ts`
+Check [the native submission handler](../../desktop/src-tauri/src/scheduler/composition.rs),
+`plotter/web/tests/compositionSubmission.test.ts`
 and `plotter/web/e2e/composition-submission.spec.ts`.

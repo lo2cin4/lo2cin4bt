@@ -1,17 +1,17 @@
 # Acceptance Criteria
 
-Use this as the收貨標準 for the lo2cin4bt AI manual and teaching skill.
+Use these acceptance criteria for the lo2cin4bt AI manual and teaching skill.
 
 ## AI Manual Skill Complete Enough
 
 Pass when:
 
-- `skills/lo2cin4bt/SKILL.md` exists with valid Codex frontmatter.
+- `skills/lo2cin4bt/SKILL.md` exists with valid skill frontmatter.
 - The skill body is concise and points to references instead of containing every detail.
-- A brand-new user can follow one path from clone/ZIP to `http://127.0.0.1:2424/`.
+- A brand-new user can follow one path from the extracted ZIP to Run Center.
 - The first-run path explains what to do if public GitHub has no local workspace configs.
 - It names expected success evidence: API health, completed run, Metrics page, run snapshot, AI review pack when generated.
-- It includes beginner troubleshooting for Python, Node, frontend build, port 2424, missing configs, missing artifacts, provider/gateway issues, and stale outputs.
+- It includes beginner troubleshooting for the portable ZIP, WebView2, Edge CDP, source builds, port 2424, missing configs, missing artifacts, provider/gateway issues, and stale outputs.
 - It separates local research and read-only market-data account setup from live trading, order placement, fund movement, position changes, and external account modification.
 
 ## Teaching Skill Complete Enough

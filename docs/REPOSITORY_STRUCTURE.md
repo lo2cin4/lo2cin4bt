@@ -1,70 +1,76 @@
-# Repository Structure Notes
+# Repository structure · 程式庫結構
 
-This document clarifies the repo layout boundaries that are easiest to confuse
-while preparing a public GitHub snapshot.
+The v2.4.0 checkout contains Rust source, the TypeScript/React frontend,
+contracts, fixtures, documentation and build tools. It tracks zero Python
+source files. This map covers the tracked tree. Local outputs and build
+caches vary by machine.
 
-## Dependency Profiles
+以下為版本控制中的主要目錄。免安裝版只包含執行所需的成品及資源。個人設定、回測結果與建置快取另行保存。
 
-- `pyproject.toml` is the only maintainer-edited Python dependency authority.
-- `uv.lock` is the reproducible resolution for runtime, development/CI, and
-  optional FUTU/IBKR data-adapter groups.
-- `.python-version` selects the supported Python 3.12 runtime.
-- JavaScript dependencies are managed independently by
-  `plotter/web/package-lock.json`.
+```text
+.github/workflows/ci.yml             Rust and frontend checks
+.cargo/config.toml                   Default external target directory
+rust-toolchain.toml                  Rust 1.96.0
+rust/lo2cin4bt_core/
+  src/bin/engine_service_cli.rs      Native engine entry point
+  src/strategy_compiler/             Config and formula normalization
+  src/formula_indicator.rs           Formula parser and evaluator
+  src/desktop_runner/                Ingress, backtests, WFA, replay, publication
+  src/engine_runtime/                Simulation and accounting
+  tests/                             Rust integration tests
+desktop/
+  splash/                            Tauri startup view
+  src-tauri/src/                     Rust gateway, scheduler and result readers
+  src-tauri/examples/verify_portable/ Clean-extraction verification
+plotter/web/                         React, TypeScript, Vite, tests and e2e
+app/contracts/                       App payload schemas and examples
+backtester/contracts/                Strategy and execution contracts
+  strategy/examples/                 11 strategies and 11 WFA wrappers
+dataloader/contracts/                Archived Binance instrument specifications
+runtime_contracts/                   Calendar registry
+workspace/indicators/custom/         Tracked formula example
+tests/                               Fixtures, Rust oracle and Node tests
+verification/                        Reference datasets and benchmark thresholds
+scripts/                             Packaging, verification and capture tools
+docs/                                Guides and reference material
+agents/                              Assistant role documentation
+skills/                              Project operating guides
+assets/readme/                       Reviewed images and provider logos
+```
 
-Source installs use the locked Python and frontend dependency files.
-The Windows x64 portable bundle contains the built frontend and Rust binaries.
+## Source and packaged files
 
-## App Boundary
+- [Desktop](../desktop/src-tauri/src/main.rs) serves the built
+  [frontend](../plotter/web/) on loopback. It opens the UI in WebView2.
+  [Browser discovery and CDP](../desktop/src-tauri/src/screenshots/)
+  handle one-click screenshots.
+- The [Rust engine](../rust/lo2cin4bt_core/src/bin/engine_service_cli.rs)
+  runs beside `lo2cin4bt.exe`. [Native ingress](../rust/lo2cin4bt_core/src/desktop_runner/market_data_ingress/)
+  includes Futu OpenD and IBKR adapters. [Formulas](../rust/lo2cin4bt_core/src/formula_indicator.rs)
+  can reference [dual_threshold.json](../workspace/indicators/custom/dual_threshold.json).
+- Each Rust crate has its own `Cargo.toml` and `Cargo.lock`. The frontend uses
+  `plotter/web/package.json` and `plotter/web/package-lock.json`.
+  See [source setup](INSTALL.md#building-from-source-path-b).
+- `autorunner/` retains a template and documentation. `metricstracker/`,
+  `validation_workflow/` and `statanalyser/` retain documentation only.
+  The legacy extension manifest in the workspace is metadata. The active
+  custom indicator format is a JSON formula.
+- [Build](../scripts/build_windows_portable.ps1) and
+  [verification](../scripts/verify_windows_portable.ps1) are PowerShell tools.
+  [The Node capture utility](../scripts/capture_screenshot_bundle.mjs) is for
+  development. See [scripts](../scripts/README.md) and [CI](../.github/workflows/ci.yml).
 
-- [`desktop/src-tauri/`](../desktop/src-tauri/) is the v2.4.0 Windows desktop
-  shell and native Rust gateway. The gateway handles Run Center scheduling,
-  result reads, Benchmark Catalog and import, and AI Copilot.
-- [`desktop/src-tauri/src/screenshots/`](../desktop/src-tauri/src/screenshots/)
-  contains browser discovery and native CDP report capture.
-- [`rust/lo2cin4bt_core/`](../rust/lo2cin4bt_core/) contains the shared engine.
-  The portable build ships its `engine_service_cli.exe` alongside
-  `lo2cin4bt.exe`. The core's
-  [`desktop_runner/`](../rust/lo2cin4bt_core/src/desktop_runner/) handles
-  native desktop backtest and WFA execution and publication.
-- `main.py` starts the source-based browser app on `127.0.0.1:2424`.
-  `app/api/` provides its FastAPI HTTP/WebSocket API and static frontend.
-  `app/runtime/` provides Python orchestration and filesystem registries
-  for the browser app and the desktop's optional worker.
-- `plotter/` is the visualization namespace.
-- `plotter/web/` is the shared React + Vite frontend source. Its generated
-  `dist/` output is ignored by Git and included in the portable ZIP.
-- [`backtester/contracts/strategy/examples/`](../backtester/contracts/strategy/examples/)
-  is the bundled Run Center catalogue. Custom runnable configs live in
-  `workspace/runs/` and `workspace/wfa/`.
+## Local files · 本機檔案
 
-See [Runtime Flow](runtime-flow.md) for the desktop startup and execution paths.
+Run Center reads the [catalogue](../backtester/contracts/strategy/examples/)
+directly. Keep custom configs in `workspace/runs/` and `workspace/wfa/`,
+private data in `workspace/datasets/` and personal formulas in
+`workspace/indicators/custom/`. The packager includes tracked formula JSON.
 
-## Scripts Boundary
+執行中心直接讀取內建範例。請將自訂設定與資料保留在工作區。封裝會納入 Git 追蹤的公式 JSON，請勿加入私人資料。
 
-Use `scripts/` for public setup, build, and local operation commands.
-
-Current scripts:
-
-- `scripts/setup.ps1`
-- `scripts/setup.sh`
-- `scripts/doctor.py`
-- [`scripts/build_windows_portable.ps1`](../scripts/build_windows_portable.ps1)
-- `scripts/start_lo2cin4bt.ps1`
-- `scripts/create_windows_shortcut.ps1`
-- `scripts/cleanup_app_run.py`
-- `scripts/capture_screenshot_bundle.mjs` for the Python browser app
-
-See the [scripts guide](../scripts/README.md) for packaging options and outputs.
-
-## Generated Artifacts
-
-Keep runtime outputs and local installation products out of Git:
-
-- `outputs/`
-- `logs/`
-- `plotter/web/dist/`
-- `plotter/web/node_modules/`
-- Python caches and test caches
-- `verification/baseline_old/`, `verification/candidate_new/`, and
-  `verification/results/` generated outputs
+Keep `outputs/`, `logs/`, `records/`, `plotter/web/dist/`,
+`plotter/web/node_modules/` and generated verification evidence out of Git.
+The packager uses `../.cache/rust-target/`, `../.cache/tauri-target/` and
+`../.cache/release/` outside the checkout. The verifier creates a fresh
+`../.cache/e2e-*/` folder for each run.

@@ -8,7 +8,7 @@ This folder is the local working area for runnable research inputs.
 - `datasets/`, `features/`, `indicators/`, `calendars/`, and `strategies/` are local inputs used by examples or custom research.
 - `reports/` is for local working notes and agent evidence.
 
-Keep public examples under `backtester/contracts/strategy/examples/` and copy them here only when they should appear in the local app.
+Run Center reads `backtester/contracts/strategy/examples/` directly. Keep custom `strategy_run` and `wfa_run` files at the top level of their respective folders. Give each wrapper a project-relative `strategy_run_path`. Define indicators inline or use JSON files such as [dual_threshold.json](indicators/custom/dual_threshold.json).
 
 App-managed backtest results live under `outputs/app/`. Use the application's
 shared result-cleanup operation so reserved or saved composition dependencies

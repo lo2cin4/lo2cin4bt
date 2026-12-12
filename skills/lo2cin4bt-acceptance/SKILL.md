@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-acceptance
 description: Repo-local acceptance skill for lo2cin4bt. Use when checking whether a deliverable satisfies the user request, repo contracts, skills, public/GitHub boundary, tests, stale docs, forbidden paths, and no-trading-advice disclaimers.
-version: 2.3.0
+version: 2.4.0
 status: active
 category: auditor
 use_when:
@@ -62,14 +62,14 @@ Acceptance review checks deliverable quality only. It does not endorse any strat
 - new strategy configs use the canonical three-part `platform.display_label` (`assets | strategy concept | provider`) with no `Backtest`, workflow, date, run type, or run id prefix
 - result-selector and strategy-logic previews are derived from the executable config, not copied from user prose or `metadata.notes`
 - app-managed run identity and Strategy Logic agree with the saved `strategy_run.json` snapshot
-- Python remains control-plane only and all result-changing calculations use the shared Rust engine, mandatory Rust validator, Rust metrics, and PlotBundle contract
-- WFA and rolling validation remain explicit `validation_workflow/` workflows; Parameter Matrix is not mislabeled as validation
+- the native Rust gateway handles orchestration and all result-changing calculations use the shared Rust engine, mandatory Rust validator, Rust metrics, and PlotBundle contract
+- WFA and rolling validation remain explicit [Rust workflows](../../rust/lo2cin4bt_core/src/desktop_runner/wfa.rs); Parameter Matrix is not mislabeled as validation
 - `plotter/web` is the only frontend and the app serves it on port `2424`
 - the resolved Git root is the product `Repo` directory itself
 - product `origin` fetch/push URLs exactly match the approved GitHub repository
 - product `main` is clean, contains the fetched remote history, and is neither
   behind nor diverged from `origin/main`
-- when nested in Company, the parent tracks only the product commit as a Git
+- when the project is a submodule, the parent tracks only the product commit as a Git
   submodule, has no product remote, and never pushes product code
 - candidate and tracked-index release guards pass; otherwise publishing is
   blocked without exceptions
@@ -100,14 +100,13 @@ not_trading_advice_notice:
 ## Path Rules
 
 - Inspect product evidence under the current `<repo-root>`.
-- Write acceptance evidence to the PM-assigned repo-local or Company report root.
+- Write acceptance evidence to the PM-assigned repo-local or external report root.
 - Do not move ignored runtime outputs into Git-tracked source paths.
 
 ## Validation
 
-```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_agent_skill_lecture_alignment.py tests/test_strategy_run_config.py tests/test_app_api_payloads.py -q
-```
+Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+components. Cite the specific checks run and their results.
 
 Pass criteria: user requirements and current architecture agree, selected tests pass, and no unsupported claim or retired path remains.
 

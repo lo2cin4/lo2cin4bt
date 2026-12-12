@@ -1,23 +1,13 @@
-# Validation Workflow
+# 前向分析與滾動驗證 · Walk-forward analysis
 
-此資料夾負責回測後的驗證工作流程，不是另一套回測引擎。
+v2.4.0 由 [Rust 桌面排程器](../desktop/src-tauri/src/scheduler/wfa.rs)接收設定，
+再由[共用 Rust 核心](../rust/lo2cin4bt_core/src/desktop_runner/wfa.rs)執行及發布結果。
 
-## 正式流程
+1. 直接在執行中心選擇內建設定，或將自訂 `wfa_run` 放在 `workspace/wfa/`。
+2. 以 `strategy_run_path` 指定相對於專案根目錄的策略設定路徑。
+3. 前向分析（WFA）可在滾動或錨定視窗內進行網格搜尋。只用樣本內資料選參，再將固定的參數套用至配對的樣本外視窗。
+4. 固定規則的滾動驗證不會重新選參。參數矩陣僅展開候選組合，須另行執行驗證。
 
-1. `ConfigLoader_validation_workflow.py` 載入 canonical `wfa_run` 設定。
-2. `ConfigValidator_validation_workflow.py` 驗證設定及時間窗口。
-3. `UnifiedPortfolioWFARunner_validation_workflow.py` 建立 train/OOS
-   EngineRequest，並交由同一個 persistent Rust service 執行。
-4. `OptunaSearchEngine_validation_workflow.py` 負責可選的參數搜尋。
-5. `RobustSelector_validation_workflow.py` 只使用訓練期結果挑選候選者。
-6. `WFAAcceptanceEvaluator_validation_workflow.py` 評估 OOS 接受條件。
-7. `ResultsExporter_validation_workflow.py` 輸出驗證 artifacts。
-
-## 邊界
-
-- WFA 與 rolling validation 都是 workflow，不是獨立 backtester path。
-- 所有 train/OOS 回測經 canonical EngineRequest、MarketDataBundle 及 Rust engine。
-- Parameter Matrix 由 strategy-run parameter domains 及 Rust grouped batch 執行。
-- 已退役的 `condition_pairs`、`indicator_params` 及 Python indicator optimizer
-  不可重新加入 compatibility mapping。
-- Metrics 由 Rust metrics service 計算；Python 只負責 transport 及 artifact 寫入。
+Native WFA supports rolling and anchored grid search. Use rolling validation
+for a fixed policy. See [native coverage](../docs/rust-fast-path-coverage.md)
+for migration limits and [testing](../docs/BACKTEST_TESTING.md) for checks.

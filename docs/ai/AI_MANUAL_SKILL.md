@@ -1,6 +1,6 @@
 # lo2cin4bt AI Manual Skill
 
-> Canonical repo-local Codex skill: `skills/lo2cin4bt/SKILL.md`.
+> Canonical repo-local skill: `skills/lo2cin4bt/SKILL.md`.
 > Use that skill first, then load only the required files under
 > `skills/lo2cin4bt/references/`.
 
@@ -18,9 +18,8 @@ unchanged. A checked example does not certify every default config.
 
 User-facing runnable configs use:
 
-- `strategy_run` for backtests, parameter matrices, rolling validation, and
-  strategy examples.
-- `wfa_run` for walk-forward analysis configs that reference an explicit
+- `strategy_run` for single backtests, parameter matrices and strategy examples.
+- `wfa_run` for walk-forward analysis or rolling validation with an explicit
   `strategy_run_path`.
 
 Teach only these current public schema names. Do not introduce version-suffixed
@@ -48,10 +47,13 @@ AI to reinterpret the user's original sentence.
 New strategy timing should be explained as:
 
 ```text
-Strategy Config DSL
+lo2cin4bt.exe (Rust/Tauri gateway) + TypeScript/React interface
+-> strategy_run or wfa_run from Run Center
+-> engine_service_cli.exe (sibling Rust service)
 -> schema + Strategy Building Block support validation
 -> normalized Machine IR and EngineRequest
--> persistent shared Rust engine
+-> native market data and formula evaluation
+-> shared Rust simulation and accounting
 -> CanonicalResultBundle
 -> mandatory Rust result validator
 -> Rust metricstracker and PlotBundle
@@ -70,8 +72,12 @@ The current mental model is simple:
    equity, trades, holdings, rebalance, risk, and audit evidence.
 5. The mandatory Rust validator checks the bundle before Rust metricstracker and
    PlotBundle generation.
-6. Python remains the orchestration, config/schema validation, data-loading, and
-   app-service layer. It is not a fallback strategy or metrics calculator.
+6. Rust handles config validation, scheduling, market data, publishing and
+   result reads. The desktop calls the sibling Rust service. Unsupported
+   requests must report the native diagnostic.
+7. For custom indicators, use a `computed_fields` item with `type: "formula"`
+   and exactly one of `expression` or `definition`. The latter names a JSON
+   file in `workspace/indicators/custom/`. See [formula examples](../../Troubleshooting.md#formula-indicators).
 
 ## Time And Data Contract
 
@@ -89,11 +95,11 @@ The current mental model is simple:
   stage, latest progress/heartbeat, and estimate/budget when available, with
   neutral copy such as “運行較久但仍正常”.
 - Direct daily input remains daily input. A declared higher-timeframe decision
-  stream is derived by the shared Rust runtime from the execution stream; it is
-  not a second Python aggregation route.
+  stream is derived by the shared Rust runtime from the execution stream.
 - `yfinance` supports daily requests only. Intraday provider requests must
   match the declared Binance, Coinbase, FUTU, or IBKR capabilities. FUTU and
-  IBKR still require a working user gateway and data permission.
+  IBKR use native Rust TCP clients. They require an authorized Futu OpenD or
+  IBKR TWS / IB Gateway session and permission to read historical market data.
 - Missing, duplicated, or out-of-order rows fail the run with structured
   failure evidence. The loader does not invent, reorder, backfill, or silently
   switch provider data.
@@ -151,7 +157,7 @@ carry only within the causal cutoff and max age, preserving source identity/time
 it must never invent an execution price or publication evidence.
 
 Rust bounded-as-of and explicit evaluation policy are bounded capabilities.
-On the supported sealed-v3 as-of route, Python ordinary and matrix consumers
+On the supported sealed-v3 as-of route, Rust backtest and matrix readers
 validate and retain `effective_scoring_context.v1`; WFA validates the supported
 IS comparison set and selected OOS result separately. This is not full
 strategy-family or end-to-end UI support. WFA rejects mixed supported and legacy
@@ -161,11 +167,9 @@ as-of effective context is not supported. Missing score-grid observations and
 unverified. Unknown publication expectations cannot be upgraded to strict
 certification or rejected only because they are unknown.
 
-Teach the boundary explicitly:
-
-- Supported production integration is subprocess/CLI based through
-  `runtime_transport/rust_core_bridge.py`.
-- Do not describe the current runtime as a PyO3 or maturin extension wheel.
+See the [desktop gateway](../../desktop/src-tauri/src/gateway.rs) and
+[engine service](../../rust/lo2cin4bt_core/src/bin/engine_service_cli.rs)
+for the local process boundary.
 
 ## Shared Rust Compute Boundary
 
@@ -181,8 +185,8 @@ Teach the compute boundary this way:
   tests a fixed policy without parameter ranking. Each window starts its own
   configured account; IS holdings are not carried into OOS. Warmup history is
   available for signals but is excluded from scoring.
-- Metricstracker core math and result validation are Rust-backed. Python must
-  not be described as a canonical strategy or performance fallback.
+- Rust owns metric calculations, result validation and chart projection.
+  WFA supports native grid search and fixed-rule rolling validation.
 - Public teaching describes one validated route from EngineRequest to
   CanonicalResultBundle, metrics, PlotBundle, and app payloads.
 
@@ -222,12 +226,19 @@ measures the largest peak-to-trough decline inside sessions.
   uses full artifacts, while supported perpetual training can use summaries.
   Explain missing historical evidence as unrecorded, not as a zero count.
 
-## Python Dependency Route
+## Launch and verification
 
-Use `uv sync --locked` for installation and
-`uv run --locked --exact ...` for Python commands. Do not teach pip,
-requirements-file, Poetry, direct virtual-environment activation, or unlocked
-fallback routes.
+Use the [Windows portable ZIP](../INSTALL.md#windows-portable-zip-path-a).
+Extract it to a writable folder, run `.\lo2cin4bt.exe` and check
+`Invoke-RestMethod http://127.0.0.1:2424/api/app/health`. Expect version
+`2.4.0`, status `ok` and runtime `rust`. Verify that Run Center lists
+11 bundled strategies and 11 WFA wrappers before diagnosing a missing custom file.
+
+For a source checkout, use [Rust 1.96.0 and Node.js](../INSTALL.md#building-from-source-path-b).
+Follow [the CI checks](../QUALITY_GATES.md) and run
+`.\scripts\verify_windows_portable.ps1` against a packaged archive.
+Desktop screenshots use Edge CDP or Chrome. See [troubleshooting](../../Troubleshooting.md)
+for browser overrides and live Copilot model discovery.
 
 ## Result Page Semantics
 

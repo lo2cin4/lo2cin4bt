@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-performance-analysis
 description: Repo-local performance analysis skill for lo2cin4bt. Use when explaining generated metrics, equity curves, drawdowns, trades, rebalances, costs, slippage, benchmarks, Parameter Matrix, WFA, missing fields, and claims that require independent quantitative risk review.
-version: 2.3.0
+version: 2.4.0
 status: active
 category: reference-backed
 use_when:
@@ -92,7 +92,6 @@ Frontend payloads to check when present:
 - `parameter_matrix_payload.json`
 - `backtest_detail_*.json`
 - `wfa_dashboard_payload.json`
-- `statanalyser_summary_payload.json` only when the optional diagnostic workflow generated it
 
 AI review pack sections to check when present:
 
@@ -119,7 +118,6 @@ If a frontend page cannot be fully analyzed because its payload is missing, say 
 - `Backtests Detail`: required for complete single-run drilldown; generate/read it on demand when `backtest_result_index.json` has a `backtest_id`
 - `Parameter Matrix`: required only when the run has parameter domains or matrix workflow
 - `WFA`: required only for WFA/rolling runs or when discussing WFA, robustness, rolling validation, or OOS behavior; for `single_backtest`, mark it `not applicable`
-- `Optional statistical analysis output`: not applicable unless a statanalyser payload exists; there is no dedicated public React page for it
 
 Do not call a requested report complete when required payloads are missing. Use `partial analysis` and list exactly what must be generated, regenerated, or run through a separate workflow.
 
@@ -165,7 +163,7 @@ Performance analysis can cover these artifact-backed categories:
 
 
 ## Repo-Local Report Output
-When ProjectManager asks for a durable repo-local report, write Markdown under `workspace/reports/agents/<agent_name>/YYYY-MM-DD_<short-topic>.md` and return `repo_agent_report_path` in the output packet. Use this for WorkAgent and private snapshot reports; keep Company-level closeout separate unless ProjectManager explicitly asks for it.
+When ProjectManager asks for a durable repo-local report, write Markdown under `workspace/reports/agents/<agent_name>/YYYY-MM-DD_<short-topic>.md` and return `repo_agent_report_path` in the output packet. Use this for WorkAgent and private snapshot reports; keep external reporting separate unless ProjectManager explicitly asks for it.
 
 ## Independent Quantitative Risk Review Triggers
 Require quant review before final wording when public docs or user conclusions mention strategy performance, WFA, robustness, overfitting, alpha, tradability, data lineage, cost/slippage impact, or look-ahead risk.
@@ -215,14 +213,13 @@ claims_blocked:
 ## Path Rules
 
 - Read managed results only from `Repo\outputs\app\` roots for the selected run.
-- Reports belong under the assigned repo-local and Company report roots.
+- Reports belong under the assigned repo-local and external report roots.
 - Screenshots are supporting evidence only and never replace payload/artifact checks.
 
 ## Validation
 
-```powershell
-uv run --locked --exact --group dev python -m pytest tests/test_app_api_payloads.py tests/test_ai_readable_output.py tests/test_agent_skill_lecture_alignment.py -q
-```
+Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+components. Cite the specific checks run and their results.
 
 Pass criteria: values trace to canonical generated evidence, missing fields are not converted to zero, and matrix/WFA claims retain their correct boundaries.
 

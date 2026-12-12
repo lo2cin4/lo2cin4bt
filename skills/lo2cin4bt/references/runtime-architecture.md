@@ -5,8 +5,8 @@ This file is the runtime truth that every lo2cin4bt agent and skill must follow.
 ## Current Runtime Checkpoints
 
 - **Run Center catalogue.** `backtester/contracts/strategy/examples/` is the authoritative catalogue. Its top level contains 11 `strategy_run` examples and 11 matching `wfa_run` wrappers. Subdirectory support files are referenced inputs. Workspace folders contain custom configs.
-- **Native accounts.** Python calls Rust prepare and bind for request admission and sealed evidence. New runs require an admitted cash, margin, or perpetual contract. `cash_ledger_only` carries ledger evidence without performance claims. Cash performance uses `cash_valuation_result.v1`. `rust_perpetual_account` uses the unified signed V2 timeline. `normalized_equity` remains a historical compatibility read.
-- **Binance USD-M evidence.** `dataloader/contracts/binance-usdm-archived-contract-spec.v1.json` captures 522 contract specifications. `scripts/refresh_binance_contract_spec.py` is the explicit refresh tool. These instrument and order constraints do not establish historical funding, prices, or live readiness.
+- **Native accounts.** The Rust service uses prepare and bind for request admission and sealed evidence. New runs require an admitted cash, margin, or perpetual contract. `cash_ledger_only` carries ledger evidence without performance claims. Cash performance uses `cash_valuation_result.v1`. `rust_perpetual_account` uses the unified signed V2 timeline. `normalized_equity` remains a historical compatibility read.
+- **Binance USD-M evidence.** `dataloader/contracts/binance-usdm-archived-contract-spec.v1.json` captures 522 contract specifications. These instrument and order constraints do not establish historical funding, prices, or live readiness.
 - **WFA submission.** The loader uses an explicit `repo_root` and reads the wrapper and strategy once to freeze source bytes and normalized content. The parent checks the frozen inputs at the submission boundary. A mismatch fails as `wfa_frozen_config_mismatch`.
 - **Native benchmark.** `account-benchmark-report` reads a separately verified benchmark account. Admitted multi-asset cash benchmarks share the native account ledger for weight switching and supported `reset_timer` scheduling. The market-price reference uses a separate read contract.
 - **Metrics selector.** `GET /api/app/metrics/runs` returns a compact `candidate_count` and `single_candidate_parameters` for a single result. Its process-local index checks registry state and filesystem generations, including NTFS change time. Changed evidence returns to the original validation readers. Selected headers and financial detail keep their separate verified paths.
@@ -15,14 +15,15 @@ This file is the runtime truth that every lo2cin4bt agent and skill must follow.
 
 ```text
 strategy_run / wfa_run
--> Python control plane validates config and loads market data
+-> Rust/Tauri gateway validates configs and schedules the run
+-> engine_service_cli loads and seals native market data
 -> NormalizedStrategyPlan + EngineRequest + MarketDataBundle
 -> persistent Rust engine service
 -> CanonicalResultBundle.v1
 -> mandatory Rust result validator
 -> Rust metricstracker + PlotBundle.v1
 -> app-managed manifests and content-addressed chart payload indexes
--> FastAPI on port 2424
+-> Rust HTTP gateway on loopback (default port 2424)
 -> React plotter frontend
 ```
 
@@ -43,8 +44,7 @@ backtest path.
 
 ### Strategy composition research boundary
 
-The new `rust/lo2cin4bt_core/src/composition/` module is an in-memory research
-core in the unreleased 2.3.0 draft, not a second backtest route. Initial allocation
+The `rust/lo2cin4bt_core/src/composition/` module evaluates compatible saved candidates in Rust. Initial allocation
 and periodic NAV-sleeve rebalancing are both implemented in the core. Ordinary
 backtests and composition share `metrics::nav_performance`; composition does not
 invent benchmark curves or market OHLC. `composition_files` now connects verified
@@ -52,9 +52,9 @@ committed sources to the existing service, complete Parquet publication and the
 existing single FIFO lane. Per-valuation asset P&L now supports actual sleeve-unit
 trade attribution, separate boundary/open-cycle reconciliation and capital-weighted
 profit factor. These amounts are unconverted research-index units, not FX-converted
-cash. The draft app exposes `/compositions` and the dedicated
+cash. The desktop exposes `/compositions` and the dedicated
 `/api/app/compositions` adapter. It queues through the same FIFO, never an HTTP
-calculation loop or a new worker pool. `composition_queries.py` verifies saved
+calculation loop or a new worker pool. `desktop/src-tauri/src/read_side/compositions.rs` verifies saved
 artifacts and serves bounded views; it does not calculate financial values.
 The saved result starts at 100 as an unconverted research index. Initial-only
 weights drift after allocation; this is not a shared-cash account or a joint
@@ -108,20 +108,17 @@ Rust owns result-changing calculations:
 - canonical result validation
 - canonical performance metrics and PlotBundle projection
 
-Python remains an active control plane, not a second backtester:
-
-- public config validation and normalization
-- provider/file connector orchestration and raw-ingress handoff
-- scheduler and persistent Rust service transport
-- artifact, manifest, registry, API, and payload-index I/O
-- WFA window orchestration and optional statistical-analysis orchestration
+The [Rust gateway and engine](../../../docs/runtime-flow.md) also handle
+configuration, scheduling, provider and file ingress, WFA windows, publication,
+registry access and API responses. Read-only broker sockets, JSON formula
+indicators and browser capture run natively. See [coverage](../../../docs/rust-fast-path-coverage.md).
 
 The shared Rust market-data kernel owns timestamp normalization, session and
 calendar binding, cross-market eligibility, availability cutoffs, freshness,
 reference alignment, quality validation, and MDBv3 atomic sealing. Its replay
 validator streams each accepted Arrow batch directly into the in-memory runtime
 view; production never validates a Parquet table and then reopens that file for
-execution. Python must not project or carry external-feature values onto the
+execution. The UI must not project or carry external-feature values onto the
 execution timeline.
 
 Runtime route selection is exact and fail-closed. A request must match one
@@ -144,15 +141,9 @@ replay, atomic ingress, sealing, recovery, manifest validation and table
 validation. These are internal boundaries; callers use the existing public
 facades only.
 
-Production integration is a persistent process/JSON/parquet boundary through
-`runtime_transport/rust_core_bridge.py` and `engine_service_cli`. It is not a
-PyO3 or maturin extension path. Do not teach one-shot per-strategy CLI programs
-as public execution routes.
-
-Return calculations have one implementation. Python must not recalculate return
-columns, provide a no-op fallback, or add Numba/llvmlite as runtime dependencies.
-Research and strategy extensions must call the shared Rust return functions
-rather than maintain independent formulas.
+The desktop gateway uses the [native compiler client](../../../desktop/src-tauri/src/strategy_compiler.rs)
+and sibling `engine_service_cli`. Keep result-changing calculations in the
+shared core, including returns. Do not add a second calculation path.
 
 ## Workflow Boundaries
 
@@ -160,14 +151,12 @@ rather than maintain independent formulas.
 - `parameter_matrix` expands declared `parameter_domains`; it is optional and
   is not validation.
 - `walk_forward_analysis` performs in-sample parameter selection and paired
-  out-of-sample testing through `validation_workflow/`.
+  out-of-sample testing through `rust/lo2cin4bt_core/src/desktop_runner/wfa.rs`.
 - `rolling_validation` tests a fixed policy across rolling windows and does not
   imply parameter optimization.
 - The mandatory result validator runs after every backtest candidate. WFA and
   rolling validation remain explicit workflows and do not run automatically for
   every backtest.
-- `statanalyser/` is an optional diagnostic overlay. It is not between the
-  backtester and metricstracker in the required pipeline.
 
 ## Artifact Boundary
 
@@ -218,17 +207,17 @@ the atomic directory switch, and cancellation removes the unpublished stage.
 ## Frontend Boundary
 
 There is one supported frontend: the React app under `plotter/web`, built by
-Vite and served by the Python app server at `http://127.0.0.1:2424/`. Vite is a
+Vite and served by the Rust desktop gateway at `http://127.0.0.1:2424/`. Vite is a
 build tool, not a second product frontend or the production server port.
 
 ### Saved result detail projection
 
 - Fixed and matrix candidates consume the same formal candidate table roles.
-  `app/runtime/detail_sources.py` reads `candidate_detail_index.v1`, checks
+  The native result reader reads `candidate_detail_index.v1`, checks
   candidate identity, index hash, managed paths and selected row counts, and
   verifies committed artifacts when reading saved runs. File names and strategy
   profiles must not decide whether holdings, events or contributions exist.
-- Python performs verified I/O and lossless alignment only. Rust receives the
+- The Rust projection receives the
   complete execution series plus separately indexed session-close asset weights
   and contributions. Do not sample before calculating metrics, broadcast daily
   asset data onto minute rows, fill absent values with zero, or drop unmatched rows.
@@ -247,31 +236,27 @@ build tool, not a second product frontend or the production server port.
   rerunning a strategy. Publication uses a versioned file and candidate-scoped
   atomic manifest replacement; original data and other candidates remain intact.
   In-process locks serialize this local-server mutation, not distributed writers.
-- New blocks/output roles need round-trip and missing-data regression evidence:
-  `tests/test_indexed_detail_projection.py`, Rust `detail::tests`, and
-  `plotter/web/e2e/live-result-acceptance.spec.ts`. The opt-in read-only
-  `tests/test_saved_indexed_detail_acceptance.py` checks a saved minute result
-  against independent Parquet arithmetic. Default CI uses synthetic fixtures;
-  saved local runs are additional acceptance evidence, not CI dependencies.
+- New blocks and output roles need round-trip and missing-data regression
+  evidence. Use [the testing guide](../../../docs/BACKTEST_TESTING.md) and
+  isolated fixtures. Keep local saved results out of CI.
 
 ## Forbidden New Design
 
 - no strategy-family or per-variant engine branches
-- no new Python implementation of result-changing backtest or metric math
+- no second implementation of result-changing backtest or metric math
 - no compatibility mapping for new configs
 - no workflow name stored as strategy mode
 - no direct consumer dependency on old module-specific output folders
 - no silent fallback when canonical result, validator, metric, or PlotBundle
   contracts are missing
+
 ## Execution capability admission
 
-`backtester/contracts/runtime/execution-capability-authority-v1.json` is the machine-readable,
-fail-closed admission and artifact-contract authority. Every app, DataLoader, autorunner and shared
-runner entry reuses
-`backtester.ExecutionCapabilityPreflight_backtester.preflight_execution_capability` before market
-data/network access or Rust submission. A config is not runnable until this gate passes.
-
-Python forwards the canonical request and maps native diagnostics. The Rust service accepts
+Use the [Rust preflight checks](../../../rust/lo2cin4bt_core/src/preflight/),
+the [native compiler](../../../rust/lo2cin4bt_core/src/strategy_compiler/)
+and `backtester/contracts/runtime/execution-capability-authority-v1.json`
+to inspect the requested capability and required evidence.
+The Rust service accepts
 `prepare` with `request` and `rules_version` before acquisition. It returns the route,
 request digest, required evidence, capability summary and a deterministic plan hash.
 `rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` owns route selection.
@@ -293,7 +278,5 @@ profile/workflow/materialization tuple must match exactly one `output_capabiliti
 the producer, canonical index writer/reader, and focused round-trip test. These are admission and
 artifact-evidence declarations, not route classification.
 
-For the authority's allowed runtime sites, a focused parity test requires the declared pair set to
-equal the complete current `build_registry()` supported set (currently 71 pairs), with no
-duplicates. A future registry addition therefore fails CI and remains rejected by runtime
-preflight until its explicit authority declaration and evidence are added.
+Verify support against the checked-in operation registry, the native compiler
+and focused tests before documenting a new operation or usage site.

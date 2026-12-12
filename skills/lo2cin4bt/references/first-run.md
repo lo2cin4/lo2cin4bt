@@ -1,130 +1,38 @@
-# First Run For Beginners
+# First run for beginners
 
-Use this when the user is new, has only Codex or an AI coding assistant, and wants to get lo2cin4bt running.
+Use [the install guide](../../../docs/INSTALL.md) for v2.4.0. Most users need
+only the Windows x64 portable ZIP. Use the source instructions for development.
 
-## What The User Needs
+## Windows desktop
 
-- Windows 10/11, macOS, or Linux.
-- Python 3.12 or newer.
-- uv 0.13.6.
-- Node.js 24 LTS recommended. Minimum supported frontend runtime is Node.js
-  20.19.0 or 22.12.0.
-- Rust 1.96.0 through rustup for the Rust backtester/metricstracker core.
-- Git, or the ability to download a GitHub ZIP.
-- No broker account is required for beginner local backtests. FUTU, IBKR, or exchange accounts may be used later for read-only market data only.
+1. Verify the release checksum and extract the entire ZIP to a writable folder.
+2. Double-click `lo2cin4bt.exe` with `engine_service_cli.exe` beside it.
+   The window uses WebView2. No development tools are needed.
+3. Check `http://127.0.0.1:2424/api/app/health` for version `2.4.0`, status
+   `ok` and runtime `rust`. Use the configured port if it differs.
+4. Open Run Center → Built-in. Select the QQQ Daily SMA Cross example
+   and run the backtest batch. It needs network access to Yahoo Finance.
+5. Check the completed run in Metrics Overview. Select a candidate and
+   inspect data coverage, drawdown, trades and costs. Check the matching
+   `outputs/app/run_snapshots/<run_id>/` and saved evidence.
 
-## Host Tools Model
+Empty custom folders are normal. Run Center reads 11 strategies and 11 WFA
+wrappers from `backtester/contracts/strategy/examples/` directly. Use
+`workspace/runs/` and `workspace/wfa/` for custom configurations only.
+Give each custom WFA wrapper an explicit project-relative `strategy_run_path`.
 
-The GitHub repo does not bundle Python, Node.js, Rust, `.venv/`,
-`node_modules/`, Cargo registry caches, or Rust `target/` output. These are
-machine-level tools or rebuildable local artifacts.
+## Source checkout
 
-For Windows users, prefer host tool locations outside the repo:
+Follow [Path B](../../../docs/INSTALL.md#building-from-source-path-b) for
+Rust 1.96.0, MSVC, Node.js and locked dependencies. Keep both Cargo targets
+outside the checkout. Use the [portable verifier](../../../scripts/README.md#verify-the-portable-zip)
+for a clean-directory test.
 
-```text
-C:\dev-tools\python
-C:\dev-tools\nodejs
-C:\dev-tools\rust
-```
+## First request
 
-AI assistants should run
-`uv run --locked --exact python scripts/doctor.py` to detect what is already
-available. If a tool is missing, install or point the user to a host location,
-then rerun doctor. Do not copy runtimes or build caches into the repo to make a
-local run work.
+“Help me launch the portable desktop, run the bundled QQQ daily SMA example
+and explain the result using its saved config and artifacts. Report any
+missing data or failed verification.”
 
-## Download
-
-Preferred:
-
-```bash
-git clone <repository-url> lo2cin4bt
-cd lo2cin4bt
-```
-
-ZIP fallback:
-
-1. Download the repository ZIP from GitHub.
-2. Extract it to a simple path such as `D:\lo2cin4bt` or `~/lo2cin4bt`.
-3. Open Codex or the terminal with that folder as the working directory.
-
-Run Center reads built-in configs directly from `backtester/contracts/strategy/examples/`. Use the ignored `workspace/runs/` and `workspace/wfa/` folders for custom configs. Custom WFA configs use explicit repository-relative paths such as `workspace/runs/my-strategy.json`.
-
-For other examples, use the current bundled examples, add configs from the owner/community channel, or ask Codex to create a supported `strategy_run` config using `indicator-recipes.md`.
-
-## Windows Setup
-
-```powershell
-cd lo2cin4bt
-.\scripts\setup.ps1
-uv run --locked --exact python main.py
-```
-
-Open:
-
-```text
-http://127.0.0.1:2424/
-```
-
-## macOS / Linux Setup
-
-```bash
-cd lo2cin4bt
-bash scripts/setup.sh
-uv run --locked --exact python main.py
-```
-
-Open:
-
-```text
-http://127.0.0.1:2424/
-```
-
-## Manual Setup
-
-Use this when setup scripts fail or the user wants to see every step.
-
-```bash
-uv sync --locked
-cd plotter/web
-npm ci
-npm run build
-cd ../..
-uv run --locked --exact python scripts/doctor.py
-uv run --locked --exact python main.py
-```
-
-## First Successful Run
-
-1. Open Run Center.
-2. Pick a built-in Backtest config in Run Center or use a custom config from `workspace/runs/`.
-3. Click the run button for Backtests.
-4. Wait until the batch completes.
-5. Open Metrics Overview from the result.
-6. Confirm at least one row appears in Strategy Table.
-7. Open Backtests and inspect equity, drawdown, rebalance/trade rows, costs, and data health.
-
-Good evidence:
-
-- `GET http://127.0.0.1:2424/api/app/health` returns `{"status":"ok"}`.
-- Run Center shows the completed run.
-- Metrics Overview loads without page error.
-- `outputs/app/run_snapshots/{run_id}/` exists locally.
-- `outputs/app/ai_review/{run_id}/ai_review_pack.json` exists after payload export.
-
-## First Prompt For Codex
-
-```text
-Use $lo2cin4bt. Read AGENTS.md, README.md, README.en.md,
-skills/lo2cin4bt/SKILL.md, and skills/lo2cin4bt/references/first-run.md.
-Help me run the built-in QQQ daily SMA backtest, then explain
-the result using only repo files and generated artifacts. If workspace configs are
-missing, create one supported beginner config first and tell me where you saved it.
-```
-
-## Common Beginner Choices
-
-- Backtest first, WFA later.
-- Use yfinance ETF examples before broker/gateway providers.
-- Use one small config before a large Parameter Matrix.
-- Keep external broker packages and FUTU/IBKR out of the first run unless the user is explicitly setting up read-only market data.
+Consult [troubleshooting](../../../Troubleshooting.md) before changing settings.
+Broker connections are only needed when reading data from the selected gateway.

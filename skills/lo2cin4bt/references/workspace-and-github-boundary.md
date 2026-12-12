@@ -14,7 +14,7 @@ source:
   unstaged changes, and a passing release guard before pushing.
 - Fetch before push and stop when local `main` is behind or has diverged from
   `origin/main`; do not force push or create an alternate publication route.
-- When nested inside a Company workspace, the parent tracks only the product
+- For a submodule checkout, the parent repository tracks only the product
   commit as a Git submodule. The parent has no product remote and must never be
   used to push product code.
 - Remote drift, source-root drift, dirty state, release-guard failure, or an
@@ -32,7 +32,7 @@ to GitHub:
 - Public documentation.
 - Setup scripts.
 - `workspace/README.md`.
-- Indicator extension source under `workspace/indicators/extensions/`.
+- The public formula example `workspace/indicators/custom/dual_threshold.json`.
 - The repo-local skill under `skills/lo2cin4bt/`.
 - Stable public test and verification fixtures under `tests/fixtures/` and
   `verification/fixtures/`.
@@ -48,18 +48,16 @@ external archive if the owner wants Git history for them.
 - `logs/`
 - `plotter/web/dist/`
 - `plotter/web/node_modules/`
-- `.venv/`
-- Python/TypeScript caches.
+- Rust and TypeScript build caches.
 - `.env`, broker keys, private certs, sqlite/db files.
 - `workspace/runs/**`
 - `workspace/wfa/**`
 - `workspace/compositions/**` (saved allocation configs bind private source runs)
 - `workspace/datasets/**`
 - `workspace/calendars/**`
-- `workspace/indicators/**`
+- Private `workspace/indicators/custom/*.json` definitions
 - generated feature-contract workspace files
 - `workspace/strategies/*.json`
-- `workspace/statanalyser/**`
 - release-excluded planning or archive documentation folders
 - planning notes such as
   `docs/phase6-factor-strategy-development-plan.md` unless explicitly promoted

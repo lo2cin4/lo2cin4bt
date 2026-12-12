@@ -13,7 +13,7 @@ and annual risk-free rate; consumers must not infer them from bar frequency.
 
 ## Core Performance Metrics
 
-The unreleased 2.3.0 strategy-composition research core uses the same NAV performance
+The v2.4.0 strategy-composition research core uses the same NAV performance
 formulas but declares a separate, coarsest-period UTC observation grid. It must
 not silently borrow a component's 252/365 session annualization. Its unconverted
 return-index mode is not an FX-converted capital portfolio. Cross-strategy win
@@ -131,7 +131,7 @@ reported as complete observations. See `rust/lo2cin4bt_core/src/composition/READ
 | `cluster_id` | id | Cluster of similar candidates. | Clusters help stability, not OOS proof. |
 | `cluster_size` | count | Number of candidates in cluster. | Large cluster can still be poor. |
 | `accepted_candidate_count` | count | Candidates passing pre-review gates. | Not a live-trading approval. |
-| `parameter_importance` | score | Search/Optuna-style relative importance. | Only valid for that search/run. |
+| `parameter_importance` | score | Relative importance recorded by a historical search. | Only valid for that search/run. |
 
 ## WFA Fields
 
