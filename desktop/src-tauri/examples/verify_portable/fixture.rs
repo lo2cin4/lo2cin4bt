@@ -1,0 +1,104 @@
+//! Only the external providers are fixtures. The installed Rust binaries handle
+//! market data ingress, simulation, publication, reads and screenshot capture.
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use chrono::DateTime;
+use serde_json::{json, Value};
+
+pub const SINGLE: &str = "workspace/runs/single.json";
+pub const MATRIX: &str = "workspace/runs/matrix.json";
+pub const WFA: &str = "workspace/wfa/grid.json";
+
+pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
+    let result = Command::new(root.join("engine_service_cli.exe"))
+        .current_dir(cwd)
+        .args(["static-calendar", "XNYS", "2025-01-02", "2025-05-31"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let calendar: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let sessions = &calendar["sessions"].as_array().unwrap()[..86];
+    let times: Vec<_> = sessions[..85]
+        .iter()
+        .map(|s| {
+            DateTime::parse_from_rfc3339(s["open_utc"].as_str().unwrap())
+                .unwrap()
+                .timestamp()
+        })
+        .collect();
+    let prices: Vec<_> = (0..85).map(|i| 100 + (i % 20 - 10_i32).abs()).collect();
+    let chart = json!({"chart":{"error":null,"result":[{
+        "meta":{"symbol":"QQQ","currency":"USD","exchangeTimezoneName":"America/New_York"},
+        "timestamp":times,"indicators":{"quote":[{"open":prices,"close":prices,
+        "low":vec![99;85],"high":vec![111;85],"volume":vec![1000000;85]}],
+        "adjclose":[{"adjclose":prices}]}
+    }]}})
+    .to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            let request = lines.next().unwrap().unwrap();
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = if request.starts_with("GET /api/tags ") {
+                r#"{"models":[{"name":"fixture-chat:latest"}]}"#
+            } else {
+                assert!(
+                    request.starts_with("GET /v8/finance/chart/QQQ?")
+                        && request.contains("interval=1d"),
+                    "{request}"
+                );
+                &chart
+            };
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    (origin, sessions[85]["date"].clone())
+}
+
+pub fn configs(root: &Path, end: Value) {
+    let mut strategy = super::read(&root.join("backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"));
+    let data = &mut strategy["data"];
+    data.as_object_mut().unwrap().remove("benchmark");
+    data.as_object_mut().unwrap().remove("tradable_benchmark");
+    data["start_date"] = json!("2025-01-02");
+    data["end_date"] = end;
+    strategy["metadata"] = json!({"strategy_id":"portable_matrix","local_research_only":true,
+        "notes":["Synthetic OHLCV for offline release testing."]});
+    strategy["platform"]["display_label"] = json!("QQQ | Synthetic SMA grid | yfinance");
+    strategy["platform"]["run_type"] = json!("test");
+    strategy["simulation"] =
+        json!({"account":{"starting_balance":10000.0,"balance_mode":"normalized_equity"}});
+    strategy["combo_limits"] = json!({});
+    strategy["parameter_domains"] = json!({"short_ma":{"type":"set","values":[2,5]}});
+    strategy["computed_fields"][1]["period"] = json!(9);
+    let save = |path: &str, value: &Value| fs::write(root.join(path), value.to_string()).unwrap();
+    save(MATRIX, &strategy);
+    strategy["platform"]["workflow_id"] = json!("single_backtest");
+    strategy["platform"]["display_label"] = json!("QQQ | Synthetic SMA cross | yfinance");
+    strategy["metadata"]["strategy_id"] = json!("portable_single");
+    strategy["computed_fields"][0]["period"] = json!(3);
+    strategy["parameter_domains"] = json!({});
+    save(SINGLE, &strategy);
+    save(
+        WFA,
+        &json!({"schema_version":"wfa_run","strategy_run_path":MATRIX,
+        "platform":{"workflow_id":"walk_forward_analysis","display_label":"QQQ | Rolling SMA grid | yfinance"},
+        "optimizer":{"type":"grid","objectives":["total_return"]},
+        "windowing":{"mode":"rolling","size_mode":"fixed","train_size":45,"test_size":20}}),
+    );
+}

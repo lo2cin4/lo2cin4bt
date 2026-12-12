@@ -110,12 +110,11 @@ legacy/
 # Source helper scripts belong in this repo even if a parent workspace ignore
 # file has a broad scripts/ rule.
 !scripts/
-!scripts/*.py
 !scripts/*.ps1
 !scripts/*.sh
 !scripts/README.md
 
-# Workspace docs and indicator extension code stay in the repo. Runtime configs,
+# Workspace docs and bundled formula templates stay in the repo. Runtime configs,
 # datasets, strategy/indicator examples, legacy feature-contract examples, and
 # owner-specific examples are local or distributed outside GitHub.
 !workspace/
@@ -123,8 +122,9 @@ legacy/
 !workspace/indicators/
 !workspace/indicators/extensions/
 !workspace/indicators/extensions/**/
-!workspace/indicators/extensions/**/*.py
 !workspace/indicators/extensions/**/manifest.json
+!workspace/indicators/custom/
+!workspace/indicators/custom/dual_threshold.json
 workspace/indicators/**/__pycache__/
 workspace/indicators/**/*.py[cod]
 workspace/calendars/**

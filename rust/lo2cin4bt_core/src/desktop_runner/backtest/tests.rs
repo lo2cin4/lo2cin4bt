@@ -1,4 +1,5 @@
 use super::*;
+use approx::assert_abs_diff_eq;
 
 const PERPETUAL: &str =
     include_str!("../../../../../tests/fixtures/perpetual/strategy-run-config-binding.json");
@@ -28,6 +29,28 @@ fn candidate_ids(content: &str) -> Vec<String> {
             candidate["request_id"].as_str().unwrap().to_owned()
         })
         .collect()
+}
+
+#[test]
+fn all_bundled_strategies_admit_unique_native_candidates() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../backtester/contracts/strategy/examples");
+    let mut ids = std::collections::BTreeSet::new();
+    let mut count = 0;
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.starts_with("strategy-run-") || !name.ends_with(".json") {
+            continue;
+        }
+        let candidates = candidate_ids(&std::fs::read_to_string(&path).unwrap());
+        assert!(!candidates.is_empty(), "{name}");
+        for id in candidates {
+            assert!(ids.insert(id.clone()), "{name}: duplicate {id}");
+        }
+        count += 1;
+    }
+    assert_eq!(count, 11);
 }
 
 #[test]
@@ -287,6 +310,30 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
                 );
                 assert_eq!(manifest["tables"]["execution_rows"]["row_count"], 1440);
                 assert_eq!(package["status"], "committed");
+                // Both holding periods round-trip at the same price. After fees
+                // and slippage the single and matrix routes must agree.
+                let summary = read(&app.join(format!(
+                    "run_snapshots/{run_id}/portfolio_matrix_summary.json"
+                )))
+                .unwrap();
+                let rows = summary["rows"].as_array().unwrap();
+                assert_eq!(rows.len(), if single { 1 } else { 2 });
+                for row in rows {
+                    assert_eq!(row["execution_backend"], "rust_perpetual_account");
+                    assert_eq!(row["fill_count"], 2);
+                    assert_abs_diff_eq!(
+                        row["final_equity"].as_f64().unwrap(),
+                        996_938.8,
+                        epsilon = 1e-8
+                    );
+                    for metric in ["total_return", "max_drawdown"] {
+                        assert_abs_diff_eq!(
+                            row[metric].as_f64().unwrap(),
+                            -0.0030612,
+                            epsilon = 1e-12
+                        );
+                    }
+                }
                 for kind in [
                     "perpetual_account_journal.v1",
                     "perpetual_fills.v1",

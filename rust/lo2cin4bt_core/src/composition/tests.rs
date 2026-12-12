@@ -327,6 +327,16 @@ fn fees_are_on_gross_transfers_and_target_net_capital() {
     assert_abs_diff_eq!(result.rows[2].equity, 112.275, epsilon = 1e-10);
     assert_abs_diff_eq!(result.total_rebalance_fees, 0.2, epsilon = 1e-10);
     assert_abs_diff_eq!(
+        result.metrics["total_return"].value.unwrap(),
+        0.12275,
+        epsilon = 1e-12
+    );
+    assert_abs_diff_eq!(
+        result.metrics["max_drawdown"].value.unwrap(),
+        -0.002,
+        epsilon = 1e-12
+    );
+    assert_abs_diff_eq!(
         100.0 + result.cumulative_sleeve_pnl.iter().sum::<f64>() - result.total_rebalance_fees,
         result.rows[2].equity,
         epsilon = 1e-10

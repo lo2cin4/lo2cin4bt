@@ -1,1 +1,0 @@
-"""Verification scripts package."""

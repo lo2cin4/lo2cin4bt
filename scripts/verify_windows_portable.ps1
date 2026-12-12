@@ -1,0 +1,48 @@
+[CmdletBinding()]
+param([string]$Archive)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$cache = Join-Path (Split-Path -Parent $repo) '.cache'
+$version = (Get-Content -LiteralPath "$repo/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+$name = "lo2cin4bt-v$version-windows-x64"
+if (!$Archive) { $Archive = Join-Path $cache "release/$name.zip" }
+$Archive = (Resolve-Path -LiteralPath $Archive).Path
+$hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ((Get-Content -LiteralPath "$Archive.sha256" -Raw).Trim() -cne "$hash  $name.zip") {
+    throw "Invalid checksum or archive name for $Archive"
+}
+
+# Keep extracted evidence outside the source tree, including the original PNGs.
+$scratch = Join-Path $cache ("e2e-" + [Guid]::NewGuid().ToString('N').Substring(0, 12))
+New-Item -ItemType Directory -Path $scratch | Out-Null
+Write-Host "Clean extraction: $scratch"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory($Archive, $scratch)
+$root = Join-Path $scratch $name
+$files = @(Get-ChildItem -LiteralPath $scratch -Recurse -Force -File)
+foreach ($file in $files) {
+    if (!$file.FullName.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) -or
+        $file.FullName.Substring($scratch.Length) -match '[\\/](\.git|\.venv|__pycache__|node_modules|outputs|records)[\\/]' -or
+        $file.Extension -match '^\.(py[icodw]?|ipynb|whl)$' -or
+        $file.Name -match '^(python(w|[\d.]*)?\.exe|node\.exe|\.env.*|pyproject\.toml|uv\.lock|\.python-version|pytest\.ini|\.pylintrc|requirements.*\.txt)$') {
+        throw "Unexpected archive member $file"
+    }
+}
+foreach ($required in @('lo2cin4bt.exe', 'engine_service_cli.exe', 'plotter/web/dist/index.html',
+        'LICENSE', 'README.txt', 'app/contracts/screenshot-bundle-v1.contract.json',
+        'backtester/contracts/runtime/execution-capability-authority-v1.json',
+        'runtime_contracts/calendar_registry.json', 'workspace/indicators/custom/dual_threshold.json')) {
+    if (!(Test-Path -LiteralPath (Join-Path $root $required) -PathType Leaf)) { throw "Missing $required" }
+}
+$bytes = ($files | Measure-Object -Property Length -Sum).Sum
+Write-Host "SHA-256 $hash | $($files.Count) files | $bytes bytes unpacked"
+
+$previousTarget = $env:CARGO_TARGET_DIR
+try {
+    $env:CARGO_TARGET_DIR = Join-Path $cache 'tauri-target'
+    & cargo +1.96.0 run --manifest-path "$repo/desktop/src-tauri/Cargo.toml" --example verify_portable --offline --locked -- $root
+    if ($LASTEXITCODE -ne 0) { throw "Portable verification failed ($LASTEXITCODE). Evidence in $scratch" }
+} finally {
+    $env:CARGO_TARGET_DIR = $previousTarget
+}

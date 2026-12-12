@@ -1882,6 +1882,18 @@ fn v3_r02_partial_ioc_commits_fill_cancel_and_marked_nav_oracle() {
         }
     }
     assert_eq!(series_count, 3);
+
+    // Nine shares marked at 120 plus 10 cash, from a 1,000 opening balance.
+    // Verify performance on the validated NAV projection.
+    let metrics = &result["cash_performance"]["metrics"];
+    assert_eq!(metrics["Metrics_kernel"], "rust_cash_nav_performance.v1");
+    assert_eq!(metrics["Fill_count"], 1);
+    approx::assert_abs_diff_eq!(
+        metrics["Total_return"].as_f64().unwrap(),
+        0.09,
+        epsilon = 1e-12
+    );
+    assert_eq!(metrics["Max_drawdown"].as_f64().unwrap(), 0.0);
 }
 
 #[test]

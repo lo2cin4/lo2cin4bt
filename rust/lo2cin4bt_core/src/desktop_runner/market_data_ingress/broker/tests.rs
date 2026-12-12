@@ -3,6 +3,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
+use approx::assert_abs_diff_eq;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::{json, Value};
 
@@ -172,6 +173,25 @@ pub(in crate::desktop_runner) fn backtest(provider: &str, port: u16, matrix: boo
     assert_eq!(package["status"], "committed");
     let candidates = package["candidates"].as_array().unwrap();
     assert_eq!(candidates.len(), if matrix { 2 } else { 1 });
+    // On these bars both fast periods cross on the same dates. The file and
+    // inline formula pair must produce the same returns on both connectors.
+    let summary =
+        read(&app.join("run_snapshots/broker-test/portfolio_matrix_summary.json")).unwrap();
+    let rows = summary["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), candidates.len());
+    for row in rows {
+        assert_eq!(row["trade_count"], 3);
+        assert_abs_diff_eq!(
+            row["total_return"].as_f64().unwrap(),
+            -0.25336994003125,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            row["max_drawdown"].as_f64().unwrap(),
+            -0.33433333333333337,
+            epsilon = 1e-12
+        );
+    }
     if matrix {
         for (candidate, fast) in candidates.iter().zip([1, 2]) {
             assert!(candidate["candidate_id"]
@@ -194,8 +214,8 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
     let config = json!({
         "schema_version":"wfa_run","strategy_run_path":"workspace/runs/test.json",
         "platform":{"workflow_id":"walk_forward_analysis"},
-        "windowing":{"mode":"rolling","size_mode":"fixed","train_size":4,"test_size":2},
-        "optimizer":{"type":"grid","objectives":["sharpe"]}
+        "windowing":{"mode":"rolling","size_mode":"fixed","train_size":3,"test_size":3},
+        "optimizer":{"type":"grid","objectives":["total_return","sharpe"]}
     });
     let path = root.path().join("workspace/wfa/test.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -207,6 +227,40 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
     let snapshot = root.path().join("outputs/app/run_snapshots/broker-test");
     let read = super::super::super::selected_replay::read_json;
     let bundle = read(&snapshot.join("market_data_bundle_ref.json")).unwrap();
+    let dashboard = read(
+        &root
+            .path()
+            .join("outputs/app/chart_payloads/broker-test/wfa_dashboard_payload.json"),
+    )
+    .unwrap();
+    let rows = dashboard["rows"].as_array().unwrap();
+    assert_eq!(dashboard["batch_metadata"]["search_candidate_count"], 2);
+    assert_eq!(rows.len(), 2);
+    // The tied IS candidates select the first fast period. The first OOS
+    // account enters at 12 and marks at 8. The second only incurs entry costs.
+    for (row, (window, expected)) in rows.iter().zip([(1, -0.33433333333333337), (2, -0.0015)]) {
+        assert_eq!(row["window_id"], window);
+        assert_eq!(row["objective"], "total_return");
+        assert_eq!(
+            row["candidate_id"],
+            "qqq_daily_sma_cross_yfinance_example:walk_forward_analysis:fast_1"
+        );
+        assert_abs_diff_eq!(
+            row["oos_total_return"].as_f64().unwrap(),
+            expected,
+            epsilon = 1e-12
+        );
+    }
+    let stitched = &dashboard["stitched_oos"];
+    assert_eq!(stitched["sharpe"]["window_count"], 1);
+    assert_eq!(stitched["total_return"]["window_count"], 2);
+    assert_abs_diff_eq!(
+        stitched["total_return"]["metrics"]["total_return"]
+            .as_f64()
+            .unwrap(),
+        -0.3353318333333334,
+        epsilon = 1e-12
+    );
     let manifest = read(Path::new(bundle["manifest_path"].as_str().unwrap())).unwrap();
     assert_eq!(
         manifest["execution_stream"]["connector_id"],

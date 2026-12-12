@@ -7,9 +7,8 @@ $cache = Join-Path (Split-Path -Parent $repo) '.cache'
 $release = Join-Path $cache 'release'
 $coreTarget = Join-Path $cache 'rust-target'
 $desktopTarget = Join-Path $cache 'tauri-target'
-$target = 'x86_64-pc-windows-msvc'
 $engine = Join-Path $coreTarget 'release/engine_service_cli.exe'
-$desktop = Join-Path $desktopTarget "$target/release/lo2cin4bt-desktop.exe"
+$desktop = Join-Path $desktopTarget 'release/lo2cin4bt-desktop.exe'
 $dist = Join-Path $repo 'plotter/web/dist'
 $version = (Get-Content -LiteralPath (Join-Path $repo 'desktop/src-tauri/tauri.conf.json') -Raw |
     ConvertFrom-Json).version
@@ -41,7 +40,7 @@ if (!$SkipBuild) {
             Move-Item -LiteralPath $desktop -Destination (Join-Path (Split-Path $desktop) 'lo2cin4bt-desktop.running-backup.exe') -Force
         }
         Invoke-Build 'cargo' @('+1.96.0', 'build', '--manifest-path', 'desktop/src-tauri/Cargo.toml',
-            '--target', $target, '--release', '--offline', '--locked')
+            '--release', '--offline', '--locked')
     } finally {
         $env:CARGO_TARGET_DIR = $previousTarget
         $env:npm_config_offline = $previousOffline
@@ -49,10 +48,22 @@ if (!$SkipBuild) {
     }
 }
 
-foreach ($path in @($engine, $desktop, (Join-Path $dist 'index.html'))) {
+foreach ($path in @($engine, $desktop, (Join-Path $dist 'index.html'), (Join-Path $repo 'LICENSE'))) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Missing release artifact '$path'."
     }
+}
+
+# Check the PE machine type even when packaging with -SkipBuild.
+foreach ($path in @($engine, $desktop)) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+            throw "Expected a Windows x64 executable at '$path'."
+        }
+    } finally { $reader.Dispose() }
 }
 
 $scratch = Join-Path $release ([Guid]::NewGuid().ToString('N'))
@@ -61,39 +72,49 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     Copy-Item -LiteralPath $desktop -Destination (Join-Path $stage 'lo2cin4bt.exe')
     Copy-Item -LiteralPath $engine -Destination $stage
-    $trees = @(
-        'plotter/web/dist',
-        'app/contracts',
-        'backtester/contracts/strategy/examples'
-    )
-    foreach ($relative in $trees) {
-        $source = Join-Path $repo $relative
+    New-Item -ItemType Directory -Path (Join-Path $stage 'plotter/web') | Out-Null
+    Copy-Item -LiteralPath $dist -Destination (Join-Path $stage 'plotter/web') -Recurse
+    # Local bytecode caches and private workspace indicators must never ship.
+    $resources = git -C $repo -c core.quotePath=false ls-files -- app/contracts backtester/contracts runtime_contracts workspace/indicators/custom
+    if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate tracked portable resources.' }
+    foreach ($relative in $resources) {
+        if ($relative -notmatch '\.(json|ya?ml|md)$') { continue }
+        if ($relative -like 'workspace/*' -and $relative -notlike '*.json') { continue }
         $dest = Join-Path $stage $relative
         New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
-        Copy-Item -LiteralPath $source -Destination $dest -Recurse
+        Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $dest
     }
-    $license = Join-Path $repo 'LICENSE'
-    if (Test-Path -LiteralPath $license -PathType Leaf) {
-        Copy-Item -LiteralPath $license -Destination $stage
+    foreach ($required in @('app/contracts/screenshot-bundle-v1.contract.json',
+            'backtester/contracts/strategy/examples', 'runtime_contracts/calendar_registry.json',
+            'workspace/indicators/custom/dual_threshold.json')) {
+        if (!(Test-Path -LiteralPath (Join-Path $stage $required))) { throw "Missing $required" }
     }
+    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $stage
     @"
 lo2cin4bt v$version for Windows x64
 
 Extract the entire ZIP to a writable folder and double-click lo2cin4bt.exe.
 Use Run Center to select a bundled backtest or walk-forward example.
 Windows uses Microsoft Edge WebView2 for the desktop window and Microsoft Edge for screenshots.
-Python is optional for Futu/IBKR broker SDKs, custom Python indicators, and StatAnalyser.
+The desktop gateway and engine are 100% Rust. No Python or Node.js is bundled or required.
+Rust connects directly to Futu OpenD and IBKR TWS/Gateway for read-only market data.
+These optional connections need a running gateway and market data permissions.
+For custom formula indicators, see workspace/indicators/custom/dual_threshold.json.
 
 請將 ZIP 完整解壓縮至可寫入的資料夾，再按兩下 lo2cin4bt.exe。
 在執行中心選擇內建回測或向前分析範例。
 桌面視窗使用 Microsoft Edge WebView2，螢幕截圖使用 Microsoft Edge。
-僅在使用 Futu／IBKR 券商 SDK、自訂 Python 指標或 StatAnalyser 時需要 Python。
+桌面閘道與引擎完全由 Rust 實作，毋須安裝 Python 或 Node.js，壓縮檔亦不含兩者。
+Rust 可直接連接 Futu OpenD 和 IBKR TWS/Gateway，僅供讀取市場資料。
+使用上述連線時，請先啟動相應閘道並確認市場資料權限。
+自訂公式指標範例請參閱 workspace/indicators/custom/dual_threshold.json。
 "@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding UTF8
 
     $files = @(Get-ChildItem -LiteralPath $stage -Recurse -Force -File)
     $excluded = $files | Where-Object {
-        $_.FullName.Substring($stage.Length) -match '[\\/](\.git|\.venv|node_modules|outputs|records)[\\/]' -or
-        $_.Extension -eq '.py' -or $_.Name -in @('node.exe', '.env')
+        $_.FullName.Substring($stage.Length) -match '[\\/](\.git|\.venv|__pycache__|node_modules|outputs|records)[\\/]' -or
+        $_.Extension -match '^\.(py[icodw]?|ipynb|whl)$' -or
+        $_.Name -match '^(python(w|[\d.]*)?\.exe|node\.exe|\.env.*|pyproject\.toml|uv\.lock|\.python-version|pytest\.ini|\.pylintrc|requirements.*\.txt)$'
     }
     if ($excluded) { throw "Unexpected portable runtime content: $excluded" }
 

@@ -1,0 +1,345 @@
+//! Run via scripts/verify_windows_portable.ps1 against a freshly extracted ZIP.
+mod fixture;
+#[cfg(windows)]
+mod process_tree;
+
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use reqwest::Client;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::time::sleep;
+
+fn read(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"))).unwrap()
+}
+
+struct Desktop(Child);
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Api {
+    client: Client,
+    base: String,
+    app: PathBuf,
+}
+
+impl Api {
+    async fn request(&self, path: &str, body: Option<Value>) -> Value {
+        let url = format!("{}/api/app/{path}", self.base);
+        let request = match body {
+            None => self.client.get(url),
+            Some(value) => self
+                .client
+                .post(url)
+                .header("Idempotency-Key", uuid::Uuid::new_v4().simple().to_string())
+                .json(&value),
+        };
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let bytes = response.bytes().await.unwrap();
+        assert_eq!(status, 200, "{path}: {}", String::from_utf8_lossy(&bytes));
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        self.request(path, None).await
+    }
+
+    async fn run(&self, path: &str, payload: Value) -> String {
+        let batch = self.request(path, Some(payload)).await;
+        let id = batch["batch_id"].as_str().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let batch = self.get(&format!("batches/{id}")).await;
+            if !batch["completed_at"].is_null() {
+                let job = &batch["jobs"][0];
+                assert_eq!(batch["status"], "completed", "{job}");
+                assert_eq!(job["status"], "completed", "{job}");
+                let run = job["run_id"].as_str().unwrap();
+                let package = read(&self.app.join(format!("result_packages/{run}.json")));
+                assert_eq!(package["status"], "committed");
+                assert_eq!(package["run_id"], run);
+                println!("{} committed {run}", package["workflow"]);
+                return run.to_owned();
+            }
+            assert!(Instant::now() < deadline, "Timeout: {batch}");
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn backtest(&self, config: &str, count: usize) -> Value {
+        let run = self
+            .run(
+                "batches",
+                json!({"module":"autorunner","config_paths":[config]}),
+            )
+            .await;
+        let rows = self
+            .get(&format!("compositions/sources/{run}/candidates"))
+            .await;
+        assert_eq!(rows["rows"].as_array().unwrap().len(), count);
+        let id = rows["rows"][0]["candidate_id"].as_str().unwrap();
+        let metrics = self
+            .get(&format!("metrics/{run}/overview?projection=header"))
+            .await;
+        assert_eq!(metrics["candidates"].as_array().unwrap().len(), count);
+        let encoded = id.replace(':', "%3A");
+        let detail = self
+            .get(&format!("backtests/{run}/{encoded}?projection=summary"))
+            .await;
+        assert_eq!(detail["backtest_id"], id);
+        let summary = read(
+            &self
+                .app
+                .join(format!("run_snapshots/{run}/portfolio_matrix_summary.json")),
+        );
+        let trades: Vec<_> = summary["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["trade_count"].as_u64().unwrap())
+            .collect();
+        assert_eq!(
+            trades,
+            if config == fixture::SINGLE {
+                vec![7]
+            } else {
+                vec![8, 7]
+            }
+        );
+
+        // Derive the identity independently from the committed artifacts. The
+        // composition endpoint validates each digest against the saved source.
+        let registry = self.get(&format!("ai-readable/{run}")).await;
+        let bundle = read(
+            &self
+                .app
+                .join(format!("run_snapshots/{run}/canonical_result_bundle.json")),
+        );
+        let candidate = bundle["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["strategy_id"] == id)
+            .unwrap();
+        let mut config = candidate["config"].clone();
+        config.sort_all_objects();
+        let parameter_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&config).unwrap()));
+        let result_hash = candidate["run_validation"]["result_validation"]["result_hash"]
+            .as_str()
+            .unwrap();
+        json!({"identity":{"run_id":run,"candidate_id":id,"parameter_hash":parameter_hash,
+            "data_version":registry["run_registry"]["market_data_bundle_id"],
+            "result_hash":result_hash.trim_start_matches("sha256:")},"weight_bps":5000})
+    }
+
+    async fn workflows(&self) {
+        let single = self.backtest(fixture::SINGLE, 1).await;
+        let matrix = self.backtest(fixture::MATRIX, 2).await;
+        let run = self
+            .run(
+                "batches",
+                json!({"module":"wfa","config_paths":[fixture::WFA]}),
+            )
+            .await;
+        let dashboard = self.get(&format!("wfa/{run}/dashboard")).await;
+        assert_eq!(dashboard["rows"].as_array().unwrap().len(), 2);
+        let oos = &dashboard["stitched_oos"]["total_return"];
+        assert!(
+            (oos["metrics"]["total_return"].as_f64().unwrap() - 0.03261238298547342).abs() < 1e-12
+        );
+        assert_eq!(oos["equity_curve"].as_array().unwrap().len(), 40);
+        let run = self
+            .run(
+                "compositions",
+                json!({
+                    "schema_version":"strategy_composition_job.v1","name":"Equal weight SMA",
+                    "sources":[single,matrix],"config":{"schema_version":"strategy_composition.v1",
+                        "mode":"initial_only","rebalance_schedule":null,"rebalance_fee_bps":0,
+                        "risk_free_rate_annual":0.04,"rolling_window":5,"rolling_pairs":[[0,1]],
+                        "valuation_mode":"unconverted_return_index"}
+                }),
+            )
+            .await;
+        let result = self.get(&format!("compositions/{run}")).await;
+        assert_eq!(result["weights_bps"], json!([5000, 5000]));
+        let identity = &single["identity"];
+        let capture = self
+            .request(
+                "screenshots",
+                Some(json!({
+                    "run_id":identity["run_id"], "backtest_id":identity["candidate_id"]
+                })),
+            )
+            .await;
+        let files = capture["files"].as_array().unwrap();
+        let mut names = HashSet::new();
+        let mut size = 0;
+        let dir = self
+            .app
+            .join("screenshots")
+            .join(identity["run_id"].as_str().unwrap());
+        for file in files {
+            let path = Path::new(file.as_str().unwrap());
+            assert!(path
+                .canonicalize()
+                .unwrap()
+                .starts_with(dir.canonicalize().unwrap()));
+            assert!(names.insert(path.file_name().unwrap()));
+            let bytes = fs::read(path).unwrap();
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    && bytes.len() > 1024
+                    && bytes.ends_with(b"IEND\xae\x42\x60\x82")
+            );
+            size += bytes.len();
+        }
+        assert_eq!(files.len(), 10);
+        println!(
+            "Edge CDP: {} PNGs, {size} bytes in {}",
+            files.len(),
+            capture["output_dir"]
+        );
+    }
+}
+
+async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut desktop = Command::new(root.join("lo2cin4bt.exe"));
+    desktop.current_dir(cwd).arg("--headless");
+    for (name, _) in env::vars_os() {
+        if name.to_string_lossy().starts_with("LO2CIN4BT_") {
+            desktop.env_remove(name);
+        }
+    }
+    desktop
+        .env_remove("CARGO_TARGET_DIR")
+        .env(
+            "PATH",
+            Path::new(&env::var_os("SystemRoot").unwrap()).join("System32"),
+        )
+        .env("LO2CIN4BT_COPILOT_CONFIG_DIR", cwd.join("copilot"))
+        .env("LO2CIN4BT_PORT", port.to_string())
+        .env("LO2CIN4BT_BROWSER_EXE", edge)
+        .env("LO2CIN4BT_YAHOO_BASE_URL", origin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        desktop.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let mut desktop = Desktop(desktop.spawn().unwrap());
+    let api = Api {
+        client: Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(180))
+            .build()
+            .unwrap(),
+        base: format!("http://127.0.0.1:{port}"),
+        app: root.join("outputs/app"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_err()
+    {
+        assert!(
+            desktop.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "Desktop failed to start"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    let health = api.get("health").await;
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(health["runtime"], "rust");
+    let html = api.client.get(&api.base).send().await.unwrap();
+    assert_eq!(html.status(), 200);
+    assert!(html.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    assert_eq!(
+        html.bytes().await.unwrap(),
+        fs::read(root.join("plotter/web/dist/index.html")).unwrap()
+    );
+    let catalogue = api.get("run-center/configs").await;
+    let mut paths = HashSet::new();
+    let examples = root
+        .join("backtester/contracts/strategy/examples")
+        .canonicalize()
+        .unwrap();
+    for (module, schema) in [("autorunner", "strategy_run"), ("wfa", "wfa_run")] {
+        let rows = catalogue[module].as_array().unwrap();
+        assert_eq!(rows.len(), 11);
+        for row in rows {
+            assert_eq!(row["catalog_kind"], "builtin");
+            assert_eq!(row["raw_config"]["schema_version"], schema);
+            let file = Path::new(row["value"].as_str().unwrap())
+                .canonicalize()
+                .unwrap();
+            assert_eq!(file.parent(), Some(examples.as_path()));
+            assert_eq!(read(&file), row["raw_config"]);
+            assert!(paths.insert(file));
+        }
+    }
+    println!(
+        "Health {} ok rust, frontend HTML, 11 strategies and 11 WFA wrappers",
+        health["version"]
+    );
+    let settings = api.get("copilot/config").await;
+    assert_eq!(settings["has_api_key"], false);
+    assert!(!settings["presets"].as_array().unwrap().is_empty());
+    let models = api
+        .request(
+            "copilot/models",
+            Some(json!({"provider_id":"ollama","base_url":format!("{origin}/v1")})),
+        )
+        .await;
+    assert_eq!(models["ok"], true, "{models}");
+    assert_eq!(models["models"][0]["id"], "fixture-chat:latest");
+    println!("Copilot clean settings and loopback model discovery passed");
+    fixture::configs(root, end);
+    api.workflows().await;
+    assert_eq!(api.get("health").await, health);
+}
+
+fn main() {
+    let root = PathBuf::from(env::args_os().nth(1).expect("extracted product path"));
+    assert!(root.is_absolute() && !root.join("outputs").exists());
+    let cwd = root.parent().unwrap().join("launch");
+    fs::create_dir(&cwd).unwrap();
+    let edge = ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|dir| PathBuf::from(dir).join("Microsoft/Edge/Application/msedge.exe"))
+        .find(|path| path.is_file())
+        .expect("Microsoft Edge required");
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let run = || {
+        let (origin, end) = fixture::providers(&root, &cwd);
+        runtime.block_on(verify(&root, &edge, &cwd, &origin, end));
+    };
+    #[cfg(windows)]
+    process_tree::audit(&root, &edge, run);
+    #[cfg(not(windows))]
+    run();
+}
