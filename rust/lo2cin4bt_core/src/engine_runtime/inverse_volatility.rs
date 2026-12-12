@@ -87,7 +87,7 @@ pub fn allocate(
         );
     }
     // Sum in canonical symbol order so column permutations are bit-stable.
-    let total = result.values().map(|score| score.weight).sum::<f64>();
+    let total = compensated_weight_sum(result.values().map(|score| score.weight));
     if !total.is_finite() || total <= 0.0 {
         return Err("invalid reciprocal volatility sum".into());
     }
@@ -98,6 +98,22 @@ pub fn allocate(
         }
     }
     Ok(result)
+}
+
+// Keep low-order terms of a finite reduction, including carry-in weights.
+pub fn compensated_weight_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let mut sum: f64 = 0.;
+    let mut error = 0.;
+    for x in values {
+        let next = sum + x;
+        error += if sum.abs() >= x.abs() {
+            (sum - next) + x
+        } else {
+            (x - next) + sum
+        };
+        sum = next;
+    }
+    sum + error
 }
 
 #[cfg(test)]
@@ -119,6 +135,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn positive_reduction_keeps_two_half_ulps() {
+        assert_eq!(
+            compensated_weight_sum([1., f64::EPSILON / 2., f64::EPSILON / 2.].into_iter()),
+            1. + f64::EPSILON
+        );
+    }
     #[test]
     fn sample_std_and_inverse_scores_are_order_independent() {
         // Adjacent simple returns [-r, 0, r] give sample std r (ddof=1).
