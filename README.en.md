@@ -16,7 +16,7 @@ The v2.4.0 engine and desktop gateway are 100% Rust. The interface uses TypeScri
 
 lo2cin4bt does not provide investment advice.
 
-undefined
+https://github.com/user-attachments/assets/1e16559e-0ee9-4964-b7a8-c1941e7bb109
 
 ## ✨ Why Choose lo2cin4bt
 
