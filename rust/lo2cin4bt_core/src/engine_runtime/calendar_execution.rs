@@ -864,7 +864,8 @@ pub(super) fn execute_calendar_overlay(
             actions.push(row);
         }
         let result = crate::signal_timeline::run_scheduled_overlay(config, bundle.symbols.clone(), dates,
-            &open, &close, actions, request.strategy.strategy_id.clone(), input.artifact_output_dir, input.artifact_run_id)
+            &open, &close, actions, request.strategy.strategy_id.clone(), input.artifact_output_dir, input.artifact_run_id,
+            event_window::opening_anchor(request,&labels)?)
             .map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
         let mut response = serde_json::to_value(result).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
         response["event_window_snapshots"] = serde_json::json!(audit);

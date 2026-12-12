@@ -69,8 +69,12 @@ impl CandidateFinancialResult {
     }
     pub fn compact(&self,candidate_id:String,resolved_params:BTreeMap<String,String>,config:&TimelineAccountingConfig,inline_full:bool)
         ->Result<SingleAssetSignalCompactResult,SignalTimelineError> {
+        self.compact_with_anchor(candidate_id,resolved_params,config,inline_full,None)
+    }
+    pub fn compact_with_anchor(&self,candidate_id:String,resolved_params:BTreeMap<String,String>,config:&TimelineAccountingConfig,inline_full:bool,anchor:Option<&str>)
+        ->Result<SingleAssetSignalCompactResult,SignalTimelineError> {
         let daily=self.daily_events();
-        let metrics=metrics_from_daily_events(&candidate_id,daily,config)?;
+        let metrics=metrics_from_daily_events(&candidate_id,daily,config,anchor)?;
         let (final_equity,intraday_max_drawdown,active_rebalances,average_turnover,average_gross_exposure,validation,timeline)=match self {
             Self::Inline(result)=>(result.final_equity,result.intraday_max_drawdown,result.active_rebalances,
                 result.average_turnover,result.average_gross_exposure,&result.result_validation,
@@ -85,7 +89,8 @@ impl CandidateFinancialResult {
             cagr:finite_or_zero(metrics.annualized_return),sharpe:finite_or_zero(metrics.sharpe),max_drawdown:metrics.max_drawdown,
             intraday_max_drawdown,days:daily.len(),active_rebalances,average_turnover,average_gross_exposure,
             exposure_ratio:if daily.is_empty() {0.0} else {daily.iter().filter(|event|event.gross_exposure>1e-12).count() as f64/daily.len() as f64},
-            nonzero_return_days:daily.windows(2).filter(|events|simple_return(events[1].equity_after_trade,events[0].equity_after_trade).abs()>1e-12).count(),
+            nonzero_return_days:daily.windows(2).filter(|events|simple_return(events[1].equity_after_trade,events[0].equity_after_trade).abs()>1e-12).count()
+                +usize::from(anchor.is_some() && daily.first().is_some_and(|d|simple_return(d.equity_after_trade,config.starting_equity).abs()>1e-12)),
             result_validation:validation.clone(),timeline})
     }
     pub fn append(&self,writer:&mut StreamingArtifactWriter,index:usize,id:&str,canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize))

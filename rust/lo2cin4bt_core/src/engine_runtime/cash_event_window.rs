@@ -327,6 +327,22 @@ fn offset(action: &Value) -> Result<usize, EngineRuntimeError> {
         .ok_or_else(|| error("event window action.offset_bars must be a nonnegative integer"))
 }
 
+// An opening allocation has a first-session return. The prior label is a
+// metric baseline only and does not supply a price, signal or execution bar.
+pub(in crate::engine_runtime) fn opening_anchor(request:&EngineRequestV2, labels:&[String]) -> Result<Option<String>,EngineRuntimeError>{
+    if request.strategy.decision_plan.rebalance["event_window"]["restore"]["version"] != 1 {
+        return Ok(None);
+    }
+    let calendars=crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).map_err(error)?;
+    let cal=calendars.first().ok_or_else(||error("missing opening calendar"))?;
+    let first=labels.first().ok_or_else(||error("missing opening session"))?;
+    let mut day=NaiveDate::parse_from_str(first,"%Y-%m-%d").map_err(error)?;
+    loop {
+        day=day.pred_opt().ok_or_else(||error("opening calendar underflow"))?;
+        if cal.is_trading_day(day){return Ok(Some(day.to_string()))}
+    }
+}
+
 fn month_end(cal: &ExchangeCalendar, label: &str) -> Result<String, EngineRuntimeError> {
     let mut day = NaiveDate::parse_from_str(label, "%Y-%m-%d").map_err(error)?;
     while !cal.is_month_end_trading_day(day) {

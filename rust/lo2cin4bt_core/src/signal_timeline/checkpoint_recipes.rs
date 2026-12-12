@@ -89,8 +89,24 @@ impl MultiAssetCheckpointContext {
         })}
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn scheduled(&self, config: Arc<TimelineAccountingConfig>, actions: Vec<[Vec<TimelineActionInput>;2]>) -> Result<TimelineExecutionInput,SignalTimelineError> {
+    pub fn scheduled(mut self, config: Arc<TimelineAccountingConfig>, actions: Vec<[Vec<TimelineActionInput>;2]>,
+        daily_close:Option<&BTreeMap<String,Vec<f64>>>) -> Result<TimelineExecutionInput,SignalTimelineError> {
         if actions.len() != self.dates.len() { return Err(SignalTimelineError::InvalidLength); }
+        // The daily opening-allocation contract splits a session only when
+        // an opening auction changes quantities. Otherwise mark close to close.
+        if let Some(close)=daily_close {
+            if actions.first().is_none_or(|a|a[0].is_empty()) {return Err(SignalTimelineError::InvalidLength)}
+            Arc::make_mut(&mut self.order).retain(|&i|i%2==1 || !actions[i/2][0].is_empty());
+            for (asset,series) in Arc::make_mut(&mut self.returns) {
+                let prices=close.get(asset).ok_or(SignalTimelineError::MissingAsset)?;
+                if prices.len()!=actions.len(){return Err(SignalTimelineError::InvalidLength)}
+                for row in 1..prices.len(){
+                    if actions[row][0].is_empty(){
+                        series.intraday[row]=simple_return(prices[row],prices[row-1]);
+                    }
+                }
+            }
+        }
         Ok(self.input(config,PortfolioRecipe::Scheduled(actions)))
     }
     #[allow(clippy::too_many_arguments)]

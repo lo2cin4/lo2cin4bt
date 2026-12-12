@@ -1312,16 +1312,17 @@ pub(crate) fn run_scheduled_overlay(
     open: &BTreeMap<String, Vec<f64>>, close: &BTreeMap<String, Vec<f64>>,
     actions: Vec<[Vec<TimelineActionInput>;2]>, candidate_id: String,
     directory: Option<String>, run_id: Option<String>,
+    opening_anchor: Option<String>,
 ) -> Result<SingleAssetSignalBatchSummary, SignalTimelineError> {
     let returns = session_returns_by_asset(&assets, open, close)?;
     let context = checkpoint_recipes::MultiAssetCheckpointContext::new(assets, dates, returns);
     let config = std::sync::Arc::new(config);
-    let input = context.scheduled(config.clone(), actions)?;
+    let input = context.scheduled(config.clone(), actions, opening_anchor.as_ref().map(|_|close))?;
     let mut writer = directory.as_deref().map(|dir| StreamingArtifactWriter::new(dir,
         run_id.as_deref().unwrap_or(&candidate_id), 1)).transpose()?;
     let spool = writer.as_ref().map(|w| w.candidate_spool_path(0)).transpose()?;
     let result = financial_result::CandidateFinancialResult::run(input, spool.as_deref(), &||false, &|_,_|{})?;
-    let compact = result.compact(candidate_id, BTreeMap::new(), &config, writer.is_none())?;
+    let compact = result.compact_with_anchor(candidate_id, BTreeMap::new(), &config, writer.is_none(),opening_anchor.as_deref())?;
     if let Some(w) = writer.as_mut() { result.append(w, 0, &compact.candidate_id, &||false, &|_,_|{})?; }
     result.release(&|_,_|{})?;
     let artifact_bundle = writer.map(|w|w.finish_with_progress(&||false,&|_,_|{})).transpose()?;
@@ -1806,12 +1807,12 @@ fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-fn metrics_from_daily_events(candidate_id:&str,daily_events:&[crate::timeline::TimelineDailyEvent],config:&TimelineAccountingConfig)->Result<EquityMetricRow,SignalTimelineError> {
-    let equity = daily_events
+fn metrics_from_daily_events(candidate_id:&str,daily_events:&[crate::timeline::TimelineDailyEvent],config:&TimelineAccountingConfig,opening_anchor:Option<&str>)->Result<EquityMetricRow,SignalTimelineError> {
+    let mut equity = daily_events
         .iter()
         .map(|event| event.equity_after_trade)
         .collect::<Vec<_>>();
-    let session_labels = daily_events
+    let mut session_labels = daily_events
         .iter()
         .map(|event| {
             event
@@ -1821,6 +1822,12 @@ fn metrics_from_daily_events(candidate_id:&str,daily_events:&[crate::timeline::T
                 .to_string()
         })
         .collect::<Vec<_>>();
+    if let Some(label)=opening_anchor {
+        if session_labels.first().is_none_or(|first|label>=first.as_str()){return Err(SignalTimelineError::InvalidLength)}
+        equity.insert(0,config.starting_equity);
+        session_labels.insert(0,label.to_owned());
+    }
+    let count=equity.len();
     let summary = run_metrics_batch(MetricsBatchInput {
         time_unit: config.metric_time_unit,
         risk_free_rate: config.metric_risk_free_rate,
@@ -1833,7 +1840,7 @@ fn metrics_from_daily_events(candidate_id:&str,daily_events:&[crate::timeline::T
         trade_returns: vec![],
         position_size: vec![],
         group_start: vec![0],
-        group_end: vec![daily_events.len()],
+        group_end: vec![count],
     })?;
     summary
         .metrics
