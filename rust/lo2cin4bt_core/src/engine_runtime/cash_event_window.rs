@@ -1,4 +1,4 @@
-//! A decision produces one immutable target for a later auction and one flat target.
+//! A decision schedules an entry and a flat or explicitly restored exit target.
 use super::*;
 use crate::exchange_calendar::ExchangeCalendar;
 use chrono::NaiveDate;
@@ -61,10 +61,18 @@ struct Window {
     #[serde(rename = "op")]
     _operation: WindowOperation,
     target: Allocation,
+    restore: Option<Restore>,
     exit_anchor: ExitAnchor,
     #[serde(default)]
     announcements: Vec<Announcement>,
     missing: MissingPolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restore {
+    version: u32,
+    weights: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +233,7 @@ impl Predicate {
 }
 
 impl Allocation {
-    fn validate(&self, symbols: &[String]) -> Result<(), EngineRuntimeError> {
+    fn validate(&self, symbols: &[String], fully_invested: bool) -> Result<(), EngineRuntimeError> {
         let branches = match self {
             Self::Fixed { weights } => vec![weights],
             Self::Conditional {
@@ -267,6 +275,9 @@ impl Allocation {
                 if total > scale {
                     return Err(error("event window gross target exceeds one"));
                 }
+            }
+            if fully_invested && (total != scale || weights.len() != symbols.len()) {
+                return Err(error("restore weights must cover all assets and sum to one"));
             }
         }
         Ok(())
@@ -330,7 +341,7 @@ fn window_contract(request:&EngineRequestV2)->Result<WindowContract,EngineRuntim
     let decision = &request.strategy.decision_plan;
     let rule: Window =
         serde_json::from_value(decision.rebalance["event_window"].clone()).map_err(error)?;
-    rule.target.validate(&request.data_requirements.symbols)?;
+    rule.target.validate(&request.data_requirements.symbols, false)?;
     let raw = &decision.rebalance["event_window"];
     if request.workflow.workflow_id != crate::config::WorkflowId::SingleBacktest
         || request.simulation.perpetual_execution_spec.is_some()
@@ -353,9 +364,22 @@ fn window_contract(request:&EngineRequestV2)->Result<WindowContract,EngineRuntim
     let exit = named("exit")?;
     let (ep, xp) = (phase(entry)?, phase(exit)?);
     let (ed, xd) = (offset(entry)?, offset(exit)?);
+    let exit_action = if let Some(restore) = &rule.restore {
+        if restore.version != 1 || !matches!(rule.exit_anchor, ExitAnchor::MonthEnd)
+            || decision.rebalance["trigger"]["op"] != "calendar.month_nth_trading_day"
+            || ep != Phase::Open || xp != Phase::Close || ed != 1 {
+            return Err(error("restore v1 requires monthly signal, next open and month-end close"));
+        }
+        Allocation::Fixed { weights: restore.weights.clone() }
+            .validate(&request.data_requirements.symbols, true)?;
+        "set_target_weights"
+    } else {
+        if raw.get("restore").is_some() { return Err(error("invalid restore contract")); }
+        "flatten"
+    };
     if actions.len() != 2
         || entry["action"] != "set_target_weights"
-        || exit["action"] != "flatten"
+        || exit["action"] != exit_action
         || entry.get("weights").is_some()
         || exit.get("weights").is_some()
         || ed == 0
@@ -448,6 +472,15 @@ pub(in crate::engine_runtime) fn compile(
         .collect();
     let symbols = &bundle.symbols;
     let mut result = vec![Vec::new(); labels.len()];
+    if let (Some(restore), Some(first)) = (&rule.restore, labels.first()) {
+        check_session_sequence(labels, cal)?;
+        let opening = sessions.get(first.as_str()).ok_or_else(|| error("missing initial auction"))?;
+        let initial = json!({"status":"initial_allocation","entry_session":first,
+            "entry_timestamp":opening.open_timestamp,"target_weights":restore.weights});
+        result[0].push(cash_intent(Phase::Open, true, restore.weights.clone(),
+            "event_window_initial", initial.clone()));
+        audit.push(initial);
+    }
     if !rule.announcements.is_empty() { check_session_sequence(labels, cal)?; }
     let schedules = published_windows(&rule.announcements, cal)?;
     if matches!(rule.exit_anchor, ExitAnchor::AnnouncedEnd) == schedules.is_empty() {
@@ -461,6 +494,10 @@ pub(in crate::engine_runtime) fn compile(
             audit.push(json!({"decision_session":signal,"status":"entry_outside_window"}));
             continue;
         };
+        if rule.restore.is_some() && labels[e].get(..7) != signal.get(..7) {
+            audit.push(json!({"decision_session":signal,"status":"no_entry_in_month"}));
+            continue;
+        }
         let mut publication = None;
         let x = match rule.exit_anchor {
             ExitAnchor::AnnouncedEnd => {
@@ -554,7 +591,9 @@ pub(in crate::engine_runtime) fn compile(
                 )
             };
             let cutoff_ns = parse_utc_nanos(cutoff).map_err(error)?;
-            let usable = clock["available_time_ns"].as_i64().is_some_and(|available| available < cutoff_ns);
+            let close_ns = parse_utc_nanos(decision_close).map_err(error)?;
+            let usable = clock["available_time_ns"].as_i64().is_some_and(|available|
+                available < cutoff_ns && (rule.restore.is_none() || available <= close_ns));
             Ok(Observation {
                 value: value.filter(|v| usable && v.is_finite()),
                 evidence: clock,
@@ -594,7 +633,13 @@ pub(in crate::engine_runtime) fn compile(
         });
         result[e].push(cash_intent(ep, ep == Phase::Open, weights.clone(), "event_window_entry", snapshot.clone()));
         if let Some(x) = x {
-            result[x].push(cash_intent(xp, xp == Phase::Open, symbols.iter().map(|s| (s.clone(), json!(0))).collect(), "event_window_exit", snapshot.clone()));
+            let exit_weights = if let Some(restore) = &rule.restore {
+                snapshot["exit_target_weights"] = json!(restore.weights);
+                restore.weights.clone()
+            } else {
+                symbols.iter().map(|s| (s.clone(), json!(0))).collect()
+            };
+            result[x].push(cash_intent(xp, xp == Phase::Open, exit_weights, "event_window_exit", snapshot.clone()));
         }
         audit.push(snapshot);
     }

@@ -67,6 +67,34 @@ fn window() -> Value {
 fn p018_flat_control() {
     accepted(window(), 1);
 }
+
+fn restore() -> Value {
+    let mut c = window();
+    c["rebalance"]["event_window"]["restore"] =
+        json!({"version":1,"weights":{"VOO":0.6,"GLD":0.4}});
+    c["fill_model"]["actions"][1]["action"] = json!("set_target_weights");
+    c
+}
+
+#[test]
+fn restore_month_end_v1() {
+    accepted(restore(), 1);
+}
+
+#[test]
+fn restore_rejects_incomplete_unknown_or_negative_targets() {
+    for target in [
+        json!({"version":2,"weights":{"VOO":0.6,"GLD":0.4}}),
+        json!({"version":1,"weights":{"VOO":0.6}}),
+        json!({"version":1,"weights":{"VOO":0.5,"GLD":0.4}}),
+        json!({"version":1,"weights":{"VOO":1.1,"GLD":-0.1}}),
+        json!({"version":1,"weights":{"VOO":0.6,"ZZZ":0.4}}),
+    ] {
+        let mut c = restore();
+        c["rebalance"]["event_window"]["restore"] = target;
+        assert!(compile(c).error.is_some());
+    }
+}
 #[test]
 fn p018_legacy_exit_restore_60_40() {
     let mut c = window();

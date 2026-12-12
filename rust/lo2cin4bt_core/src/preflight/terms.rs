@@ -395,7 +395,7 @@ fn validate_actions(raw: &Value) -> Result<(), Diagnostic> {
                 "offset_bars conflicts with anchor",
             ));
         }
-        let expected = if window.is_some() && signal == "exit" {
+        let expected = if window.is_some_and(|w| w.get("restore").is_none()) && signal == "exit" {
             "flatten"
         } else {
             "set_target_weights"
