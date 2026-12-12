@@ -52,8 +52,6 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 ![QQQ 前向分析的五個視窗，灰色為訓練期，金色為測試期](assets/readme/zh-Hant/07-wfa-dashboard.png)
 
-*圖中的五個視窗示範如何劃分訓練期和測試期，並不代表策略已通過驗證。*
-
 ### 策略資金組合
 
 選擇已儲存的策略，設定各自的資金比例和再平衡方式，比較組合與單一策略的回報和風險。

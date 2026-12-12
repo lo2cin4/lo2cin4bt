@@ -52,8 +52,6 @@ Select parameters on one period of historical data and test them on the next, un
 
 ![Five QQQ walk-forward windows with training periods in gray and test periods in gold](assets/readme/en/07-wfa-dashboard.png)
 
-*These five windows illustrate the training and test periods. The example does not establish that the strategy passed validation.*
-
 ### Strategy Allocation
 
 Combine saved strategies, assign portfolio weights and choose when to rebalance. Compare the portfolio's risk and return with each strategy on its own.
