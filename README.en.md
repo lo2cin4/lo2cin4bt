@@ -16,6 +16,10 @@ The v2.4.0 engine and desktop gateway are 100% Rust. The interface uses TypeScri
 
 lo2cin4bt does not provide investment advice.
 
+[![A 30-second tour of lo2cin4bt, from describing a strategy with AI to reviewing backtests and combining strategies](assets/readme/lo2cin4bt-v2.4.0.webp)](https://raw.githubusercontent.com/lo2cin4/lo2cin4bt/main/assets/readme/lo2cin4bt-v2.4.0.mp4)
+
+[▶ Watch the 30-second demo with sound (Traditional Chinese, 1080p)](https://raw.githubusercontent.com/lo2cin4/lo2cin4bt/main/assets/readme/lo2cin4bt-v2.4.0.mp4)
+
 ## ✨ Why Choose lo2cin4bt
 
 - **Open source**: users can inspect how the framework handles data, signals, and backtest results.

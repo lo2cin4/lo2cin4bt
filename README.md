@@ -16,6 +16,10 @@ v2.4.0 的回測核心及桌面閘道均以純 Rust 實作，介面使用 TypeSc
 
 lo2cin4bt 不涉及任何投資建議。
 
+[![30 秒認識 lo2cin4bt，從用 AI 描述策略到查看回測結果與配置多個策略](assets/readme/lo2cin4bt-v2.4.0.webp)](https://raw.githubusercontent.com/lo2cin4/lo2cin4bt/main/assets/readme/lo2cin4bt-v2.4.0.mp4)
+
+[▶ 觀看 30 秒有聲示範（繁體中文・1080p）](https://raw.githubusercontent.com/lo2cin4/lo2cin4bt/main/assets/readme/lo2cin4bt-v2.4.0.mp4)
+
 ## ✨ 為何使用 lo2cin4bt
 
 - **開源可檢查**：用戶可以檢查框架怎樣處理資料、訊號與回測結果。

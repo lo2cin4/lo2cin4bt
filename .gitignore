@@ -210,6 +210,8 @@ reference/
 # reviewed still images instead.
 assets/readme/**/*.mp4
 assets/readme/**/*.mov
+# Published 30-second demo linked from both READMEs.
+!/assets/readme/lo2cin4bt-v2.4.0.mp4
 .project_runtime.json
 .project_context.json
 
