@@ -148,6 +148,43 @@ impl Pool {
         self.0.last_ms
     }
 
+    /// Next UTC month boundary after the last consumed tick. During deferral
+    /// an earlier mandatory flat-account edge takes precedence.
+    pub fn next_monthly_edge(&self) -> Result<Option<i64>, String> {
+        let Some(previous) = self.last_ms() else {
+            return Ok(None);
+        };
+        let due = next_utc_month(previous)?;
+        Ok(Some(
+            self.next_transfer_ms().map_or(due, |flat| flat.min(due)),
+        ))
+    }
+
+    fn monthly_due(&self, at_ms: i64) -> Result<bool, String> {
+        // The initial allocation has already been performed by new(). The
+        // first call establishes the start instant, even at a month boundary.
+        next_utc_month(at_ms)?;
+        let Some(previous) = self.last_ms() else {
+            return Ok(false);
+        };
+        let due = next_utc_month(previous)?;
+        if at_ms > due {
+            return Err("missed UTC month boundary".into());
+        }
+        Ok(at_ms == due)
+    }
+
+    /// Sizing and settlement must use the same pre-entry distribution.
+    pub fn preview_monthly(&self, at_ms: i64) -> Result<Option<Transfer>, String> {
+        self.preview(at_ms, self.monthly_due(at_ms)?)
+    }
+
+    /// Submit the initial clock tick, each mandatory edge and every complete
+    /// timestamp of child updates. Missing edges fail without mutating state.
+    pub fn apply_monthly(&mut self, at_ms: i64, updates: &[Update]) -> Result<Report, String> {
+        self.apply(at_ms, self.monthly_due(at_ms)?, updates)
+    }
+
     /// A deferred transfer runs exactly 1 ms after the last exit. A sparse
     /// event driver must insert this clock edge even when it has no fills.
     pub fn next_transfer_ms(&self) -> Option<i64> {
@@ -319,6 +356,16 @@ impl State {
     }
 }
 
+fn next_utc_month(ms: i64) -> Result<i64, String> {
+    use chrono::{DateTime, Datelike, Months, Utc};
+    DateTime::<Utc>::from_timestamp_millis(ms)
+        .and_then(|t| t.date_naive().with_day(1))
+        .and_then(|day| day.checked_add_months(Months::new(1)))
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .map(|time| time.and_utc().timestamp_millis())
+        .ok_or_else(|| "invalid UTC pool clock".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,6 +380,86 @@ mod tests {
     }
     fn resume(p: &Pool) -> Pool {
         Pool::restore(&p.checkpoint().unwrap()).unwrap()
+    }
+
+    fn midnight(iso: &str) -> i64 {
+        chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d")
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn utc_monthly_boundaries_cannot_be_skipped_or_repeated() {
+        let mut pool = Pool::new(200, &[2]).unwrap();
+        let jan = midnight("2024-01-01");
+        let feb = midnight("2024-02-01");
+        let mar = midnight("2024-03-01");
+        assert!(pool.apply_monthly(jan - 1, &[]).unwrap().transfer.is_none());
+        assert_eq!(pool.next_monthly_edge().unwrap(), Some(jan));
+        assert!(pool.apply_monthly(jan + 1, &[]).is_err());
+        assert_eq!(pool.last_ms(), Some(jan - 1));
+        assert_eq!(
+            pool.apply_monthly(jan, &[])
+                .unwrap()
+                .transfer
+                .unwrap()
+                .due_ms,
+            jan
+        );
+        assert!(pool.apply_monthly(jan, &[]).is_err());
+        assert_eq!(pool.next_monthly_edge().unwrap(), Some(feb));
+        pool.apply_monthly(feb, &[]).unwrap();
+        assert_eq!(resume(&pool).next_monthly_edge().unwrap(), Some(mar));
+        assert!(pool.apply_monthly(mar - 1, &[]).unwrap().transfer.is_none());
+    }
+
+    #[test]
+    fn monthly_exit_resumes_before_the_next_entry() {
+        let mut pool = Pool::new(200, &[2]).unwrap();
+        let due = midnight("2025-06-01");
+        pool.apply_monthly(due - 60000, &[event(0, Enter, -1, 80)])
+            .unwrap();
+        assert!(pool
+            .apply_monthly(due, &[event(0, Exit, 21, 0)])
+            .unwrap()
+            .transfer
+            .is_none());
+        let mut pool = resume(&pool);
+        assert_eq!(pool.next_monthly_edge().unwrap(), Some(due + 1));
+        assert!(pool.apply_monthly(due + 2, &[]).is_err());
+        let preview = pool.preview_monthly(due + 1).unwrap().unwrap();
+        assert_eq!(preview.after, [110, 110]);
+        let report = pool
+            .apply_monthly(due + 1, &[event(1, Enter, -1, 90)])
+            .unwrap();
+        assert_eq!(report.transfer, Some(preview));
+        assert_eq!(pool.balances(), [110, 109]);
+    }
+
+    #[test]
+    fn eleven_sleeves_cover_the_entire_flat_calendar_and_restarts() {
+        let mut pool = Pool::new(100_000 * ATOMS_PER_UNIT, &[2, 3, 3, 3]).unwrap();
+        assert!(pool.apply_monthly(i64::MAX, &[]).is_err());
+        assert!(pool
+            .apply_monthly(midnight("2020-09-14"), &[])
+            .unwrap()
+            .transfer
+            .is_none());
+        let mut count = 0;
+        while let Some(edge) = pool.next_monthly_edge().unwrap() {
+            if edge >= midnight("2026-12-01") {
+                break;
+            }
+            let mut restarted = resume(&pool);
+            let actual = pool.apply_monthly(edge, &[]).unwrap();
+            assert_eq!(actual, restarted.apply_monthly(edge, &[]).unwrap());
+            assert_eq!(actual.transfer.unwrap().delta, [0; 11]);
+            count += 1;
+        }
+        assert_eq!(count, 74);
     }
 
     #[test]
