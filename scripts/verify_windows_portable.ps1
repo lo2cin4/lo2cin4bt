@@ -16,10 +16,11 @@ if ((Get-Content -LiteralPath "$Archive.sha256" -Raw).Trim() -cne "$hash  $name.
 # Keep extracted evidence outside the source tree, including the original PNGs.
 $scratch = Join-Path $cache ("e2e-" + [Guid]::NewGuid().ToString('N').Substring(0, 12))
 New-Item -ItemType Directory -Path $scratch | Out-Null
-Write-Host "Clean extraction: $scratch"
+# The verifier creates a sibling launch directory for each extraction.
+$root = Join-Path $scratch 'extracted'
+Write-Host "Clean extraction: $root"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::ExtractToDirectory($Archive, $scratch)
-$root = $scratch
+[IO.Compression.ZipFile]::ExtractToDirectory($Archive, $root)
 if (!(Test-Path -LiteralPath (Join-Path $root 'lo2cin4bt.exe') -PathType Leaf)) {
     throw 'lo2cin4bt.exe must be at the ZIP root, without a wrapper directory.'
 }
