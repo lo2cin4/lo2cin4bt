@@ -45,6 +45,17 @@ impl Point {
         {
             return Err("proxy session clock differs".into());
         }
+        let sample = NaiveDate::parse_from_str(&rate.sample_session, "%Y-%m-%d")
+            .map_err(|e| e.to_string())?;
+        let range =
+            static_sessions_in_range(rate.calendar, sample, session).map_err(|e| e.to_string())?;
+        if range.len().checked_sub(1) != Some(rate.research_delay_sessions)
+            || range.first().is_none_or(|s| {
+                s.date != sample || s.open_utc.timestamp_nanos_opt() != Some(rate.sample_ns)
+            })
+        {
+            return Err("proxy sample or delay differs from official session grid".into());
+        }
         let hit = &rate.selection;
         self.next(
             session,
