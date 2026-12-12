@@ -69,9 +69,76 @@ pub fn evaluate(
     }))
 }
 
+/// Inclusive simple-return decline over an exact number of uniform bars.
+/// A threshold of 0.03 means a three percent loss. The position scheduler
+/// decides whether another qualifying bar may open a new position.
+pub fn lagged_drop(
+    prefix: &[Observation],
+    lag: usize,
+    interval_ns: i64,
+    threshold: f64,
+    decision_ns: i64,
+) -> Result<Option<bool>, String> {
+    let n = lag
+        .checked_add(1)
+        .filter(|_| lag > 0)
+        .ok_or("invalid drop lag")?;
+    if interval_ns <= 0
+        || !threshold.is_finite()
+        || threshold <= 8. * f64::EPSILON
+        || threshold >= 1.
+    {
+        return Err("invalid bar interval or decline threshold".into());
+    }
+    let rows = &prefix[prefix.len().saturating_sub(n)..];
+    for (i, o) in rows.iter().enumerate() {
+        if !o.value.is_some_and(|x| x.is_finite() && x > 0.)
+            || o.observed_ns > o.available_ns
+            || o.available_ns > decision_ns
+        {
+            return Err(format!("invalid or unavailable drop input at {}", o.bar));
+        }
+        if i > 0
+            && (rows[i - 1].bar.checked_add(1) != Some(o.bar)
+                || rows[i - 1].observed_ns.checked_add(interval_ns) != Some(o.observed_ns))
+        {
+            return Err(format!("missing fixed interval at {}", o.bar));
+        }
+    }
+    if rows.len() < n {
+        return Ok(None);
+    }
+    let ratio = rows[lag].value.unwrap() / rows[0].value.unwrap();
+    if !ratio.is_finite() || ratio <= 0. {
+        return Err("unrepresentable price ratio".into());
+    }
+    Ok(Some(ratio - 1. <= -threshold + 8. * f64::EPSILON))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_interval_drawdown_includes_the_threshold_without_edge_filtering() {
+        let mut obs = samples(&[100., 97., 94.09]);
+        assert_eq!(lagged_drop(&obs[..1], 1, 1, 0.03, 0).unwrap(), None);
+        assert_eq!(lagged_drop(&obs[..2], 1, 1, 0.03, 1).unwrap(), Some(true));
+        assert_eq!(lagged_drop(&obs, 1, 1, 0.03, 2).unwrap(), Some(true));
+        assert_eq!(lagged_drop(&obs, 2, 1, 0.06, 2).unwrap(), Some(false));
+        obs[2].available_ns = 3;
+        assert!(lagged_drop(&obs, 2, 1, 0.03, 2).is_err());
+        obs[2].observed_ns = 3;
+        assert!(lagged_drop(&obs, 2, 1, 0.03, 3).is_err());
+    }
+    #[test]
+    fn fixed_interval_drawdown_refuses_invalid_prices_and_windows() {
+        let obs = samples(&[100., 0., 97.]);
+        assert!(lagged_drop(&obs, 2, 1, 0.03, 2).is_err());
+        assert!(lagged_drop(&obs, 0, 1, 0.03, 2).is_err());
+        assert!(lagged_drop(&obs, 2, 0, 0.03, 2).is_err());
+        assert!(lagged_drop(&obs, usize::MAX, 1, 0.03, 2).is_err());
+        assert!(lagged_drop(&obs, 2, 1, f64::NAN, 2).is_err());
+    }
     fn samples(values: &[f64]) -> Vec<Observation> {
         values
             .iter()
