@@ -12,11 +12,19 @@ fn index(path: &Path) -> Result<BTreeMap<String, Value>> {
     let report: Value = serde_json::from_slice(&fs::read(path)?)?;
     let root = report.get("result").unwrap_or(&report);
     let mut rows = BTreeMap::new();
-    for row in root["results"].as_array().ok_or("no matrix")? {
+    let items = if root.get("perpetual_backtest_result").is_some() {
+        std::slice::from_ref(root)
+    } else {
+        root["results"].as_array().ok_or("no matrix")?.as_slice()
+    };
+    for row in items {
         if row["result_validation"]["status"] != "valid" {
             return Err("invalid result".into());
         }
         let r = &row["perpetual_backtest_result"];
+        if r["status"] != "complete" {
+            return Err("incomplete candidate".into());
+        }
         let id = r["candidate_id"].as_str().ok_or("missing candidate")?;
         if rows.insert(id.to_owned(), r.clone()).is_some() {
             return Err("duplicate candidate".into());
@@ -29,7 +37,13 @@ fn index(path: &Path) -> Result<BTreeMap<String, Value>> {
 }
 fn read(root: &Path, spec: &Value) -> Result<SerializedFileReader<fs::File>> {
     let path = Path::new(spec["path"].as_str().ok_or("no path")?).canonicalize()?;
-    if !path.starts_with(root.parent().unwrap().join("managed").canonicalize()?) {
+    let base = root.canonicalize()?;
+    let managed = base
+        .ancestors()
+        .find(|p| p.ends_with("managed"))
+        .map(Path::to_owned)
+        .unwrap_or_else(|| base.parent().unwrap().join("managed"));
+    if !path.starts_with(managed.canonicalize()?) {
         return Err("artifact outside managed root".into());
     }
     let digest = format!("sha256:{:x}", Sha256::digest(fs::read(&path)?));
@@ -53,6 +67,18 @@ fn main() -> Result<()> {
     let mut totals = BTreeMap::new();
     for (id, now) in &current {
         let old = baseline.get(id).ok_or("unexpected candidate")?;
+        let mut identity_errors = Vec::new();
+        for key in [
+            "request_hash",
+            "request_id",
+            "source_content_hash",
+            "source_bundle_id",
+        ] {
+            if now[key].as_str().is_none_or(str::is_empty) || now[key] != old[key] {
+                identity_errors.push(key);
+            }
+        }
+        valid &= identity_errors.is_empty();
         let mut delta = BTreeMap::new();
         for key in ["Annualized_return (CAGR)", "Sharpe", "Max_drawdown"] {
             let metric = |v: &Value| v["summary"]["performance"][key].as_f64().ok_or("no metric");
@@ -94,7 +120,7 @@ fn main() -> Result<()> {
         valid &= first.is_none();
         println!(
             "{}",
-            json!({"candidate":id,"first_difference":first,"columns":columns,"metric_abs_delta":delta})
+            json!({"candidate":id,"identity_errors":identity_errors,"first_difference":first,"columns":columns,"metric_abs_delta":delta})
         );
     }
     println!(

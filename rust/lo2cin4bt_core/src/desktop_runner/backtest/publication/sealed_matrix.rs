@@ -117,32 +117,41 @@ fn sealed_perpetual_matrix() {
         .collect();
     assert!(requests.iter().all(super::super::binance_perpetual));
     perpetual::bind_scoring_window(root, &manifest, &mut requests, &|| false).unwrap();
-    let storage = perpetual::storage_id(
-        requests[0]["strategy"]["base_strategy_id"]
-            .as_str()
-            .unwrap(),
-    );
     fs::create_dir(&out).unwrap();
     let managed = out.join("managed");
     fs::create_dir(&managed).unwrap();
-    let answer=handle_engine_service_request(serde_json::from_value(json!({
-        "protocol_version":"engine_service.v1","request_id":"matrix","command":"execute_engine_request_batch",
-        "resource_budget":{"max_operation_ms":120000},
-        "payload":{"engine_requests":requests,"market_data_bundle":manifest,
-          "market_data_bundle_root":root,"artifact_output_dir":managed,"artifact_run_id":storage,
-          "result_materialization":"full","workload_plan":{"recommended_chunk_size":1}}
-    })).unwrap());
-    assert!(answer.error.is_none(), "{:?}", answer.error);
-    let result = answer.result.unwrap();
-    let rows = result["results"].as_array().unwrap();
-    assert_eq!(rows.len(), requests.len());
     let mut seen = BTreeSet::new();
-    for (child, r) in rows.iter().zip(&requests) {
+    let mut children = Vec::new();
+    for (i, r) in requests.iter().enumerate() {
+        let id = r["strategy"]["strategy_id"].as_str().unwrap();
+        assert!(seen.insert(id));
+        let storage = perpetual::storage_id(id);
+        let start = Instant::now();
+        let message = json!({
+            "protocol_version":"engine_service.v1","request_id":"matrix","command":"execute_engine_request_batch",
+            "resource_budget":{"max_operation_ms":120000},
+            "payload":{"engine_requests":[r],"market_data_bundle":manifest,
+              "market_data_bundle_root":root,"artifact_output_dir":managed,"artifact_run_id":storage,
+              "result_materialization":"full","workload_plan":{"recommended_chunk_size":1}}
+        });
+        let answer = handle_engine_service_request(serde_json::from_value(message).unwrap());
+        eprintln!("segment {i} {:?} {:?}", start.elapsed(), answer.error);
+        assert!(answer.error.is_none(), "{:?}", answer.error);
+        let result = answer.result.unwrap();
+        let rows = result["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let child = &rows[0];
         assert_eq!(child["result_validation"]["status"], "valid");
-        let id = &child["perpetual_backtest_result"]["candidate_id"];
-        assert_eq!(id, &r["strategy"]["strategy_id"]);
-        assert!(seen.insert(id.as_str().unwrap()));
+        assert_eq!(child["perpetual_backtest_result"]["candidate_id"], id);
+        let receipt = json!({"id":id,"storage_id":storage,"request_hash":r["request_hash"],
+            "source":manifest["seal"]["content_hash"],"result":result});
+        fs::File::create_new(out.join(format!("segment_{i}.json")))
+            .unwrap()
+            .write_all(&serde_json::to_vec(&receipt).unwrap())
+            .unwrap();
+        children.push(child.clone());
     }
+    let result = json!({"candidate_count": requests.len(), "results":children});
     fs::File::create_new(out.join("result.json"))
         .unwrap()
         .write_all(&serde_json::to_vec(&result).unwrap())
