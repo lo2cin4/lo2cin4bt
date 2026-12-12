@@ -344,9 +344,18 @@ pub(in crate::desktop_runner) fn plan(
         let availability_model = ["model", "lag", "identity_component"]
             .map(|key| availability[key].as_str().unwrap())
             .join(":");
+        let (reference_source, reference_connector) = if feature["source"]["kind"] == "local_file" {
+            let relative = super::super::market_data_ingress::dataset_path(
+                feature["source"]["path"].as_str().ok_or("Missing CSV path")?)?;
+            let file = super::super::selected_replay::fenced(&submission.repo_root, relative)?;
+            if !file.is_file() { return Err(format!("Missing reference CSV for {id}")); }
+            (feature["source"].clone(), "csv_rust_v1")
+        } else {
+            (json!({"kind":"provider_bars","provider_id":provider,"symbol":feature["source"]["symbol"]}),connector.as_str())
+        };
         reference_streams.push(json!({
-            "feature_id":id,"feature_identity":identity,"source":{"kind":"provider_bars","provider_id":provider,"symbol":feature["source"]["symbol"]},
-            "connector_id":connector,"availability_identity":availability,"calendar_id":reference_calendar,"timezone":feature["timezone"],
+            "feature_id":id,"feature_identity":identity,"source":reference_source,
+            "connector_id":reference_connector,"availability_identity":availability,"calendar_id":reference_calendar,"timezone":feature["timezone"],
             "bar_spec":feature["bar_spec"],"event_time_field":"event_timestamp","available_time_field":"available_timestamp",
             "source_row_id_field":"source_row_id","table":id,"session_window_table":reference_calendar
         }));
@@ -359,7 +368,7 @@ pub(in crate::desktop_runner) fn plan(
         eligibility["row_count"] = json!(0);
         manifest["tables"]["reference_rows"][id] = table;
         manifest["tables"]["eligibility_mapping"] = eligibility.clone();
-        manifest["lineage"]["references"][id] = json!({"source_hash":zero,"connector_id":connector,"availability_model":availability_model});
+        manifest["lineage"]["references"][id] = json!({"source_hash":zero,"connector_id":reference_connector,"availability_model":availability_model});
         manifest["lineage"]["source_units"][&table_id] =
             json!([{"kind":"source_page","unit_id":table_id,"ordinal":1,"logical_rows_hash":zero}]);
         manifest["lineage"]["source_units"]["eligibility_mapping"] = json!([{"kind":"derived_table","unit_id":"cross_market_session_eligibility.v1","ordinal":1,"logical_rows_hash":zero}]);
@@ -384,6 +393,7 @@ pub(in crate::desktop_runner) fn plan(
     Ok(Plan {
         payload: json!({
             "schema_version":"desktop_market_data_ingress.v1","run_id":submission.run_id,"module":"autorunner",
+            "dataset_root":submission.repo_root,
             "draft_manifest":manifest,"session_window_authority":authority,"batch_rows":8192,
             "source":source,
             "cash":cash.as_object().map(|_| json!({"capability":cash,"instrument_terms":request["simulation"]["instrument_terms"]}))
@@ -473,7 +483,7 @@ fn provider_date(requirements: &Value, key: &str) -> Result<chrono::DateTime<chr
     crate::strategy_compiler::instant(value).map_err(super::publication::error)
 }
 
-fn provider_window(request: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
+pub(in crate::desktop_runner) fn provider_window(request: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
     let requirements = &request["data_requirements"];
     let mut start = provider_date(requirements, "start_date")?;
     let end = provider_date(requirements, "end_date")?;

@@ -136,6 +136,15 @@ fn sidecar_boundary(plan: &Value, request: &Value) -> Option<Value> {
     } else {
         (cash || matches!(provider, Some("futu" | "ibkr"))) && references.is_some_and(|features| {
             features.iter().all(|feature| {
+                if provider == Some("yfinance") && feature["source"]["kind"] == "local_file" {
+                    return feature["calendar_id"] == data["bar_time"]["session_model"]["calendar_id"]
+                        && feature["calendar_id"] == "XNYS"
+                        && feature["availability"]["model"] == "explicit_column"
+                        && feature["bar_spec"]["unit"] == "day"
+                        && feature["bar_spec"]["step"] == 1
+                        && feature["source"]["path"].as_str().is_some_and(|s|
+                            super::market_data_ingress::dataset_path(s).is_ok());
+                }
                 feature["source"]["kind"] == "provider_bars"
                     && feature["source"]["provider_id"] == data["provider"]
                     && (matches!(provider, Some("futu" | "ibkr"))

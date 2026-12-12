@@ -46,6 +46,8 @@ mod ibkr;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IngressPlan {
+    #[serde(default)]
+    dataset_root: Option<PathBuf>,
     schema_version: String,
     run_id: String,
     module: String,
@@ -135,6 +137,9 @@ fn yahoo_window(start: &str, end: &str) -> Result<YahooChartWindow, String> {
         end_exclusive: crate::strategy_compiler::instant(end).map_err(err)?,
     })
 }
+
+mod local_reference;
+pub(super) use local_reference::dataset_path;
 
 fn yahoo_reference(
     reference: &ReferenceStream,
@@ -851,6 +856,14 @@ fn execute(
                     .reference_rows
                     .get_mut(&reference.feature_id)
                     .ok_or("Missing Yahoo reference table")?;
+                if matches!(&reference.source, ReferenceSource::LocalFile { .. }) {
+                    table.row_count = local_reference::ingest(
+                        plan.dataset_root.as_deref().ok_or("Missing dataset root")?,
+                        reference, &plan_path(&ingress, &table.path)?,
+                        &yahoo_window(start, end_exclusive)?, canceled,
+                    )?;
+                    continue;
+                }
                 table.row_count = yahoo_reference(
                     reference,
                     &calendars[&reference.calendar_id],
@@ -925,6 +938,8 @@ fn write_app_evidence(
         } = &reference.source
         {
             sources.push(json!({"source_id":reference.feature_id,"uri":format!("{provider_id}:{symbol}"),"join_mode":"sealed_reference"}));
+        } else if let ReferenceSource::LocalFile { path, .. } = &reference.source {
+            sources.push(json!({"source_id":reference.feature_id,"uri":path,"join_mode":"sealed_reference"}));
         }
     }
     let health = json!({

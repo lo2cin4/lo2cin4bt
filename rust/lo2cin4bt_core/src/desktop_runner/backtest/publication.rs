@@ -18,6 +18,8 @@ mod charts;
 mod cash;
 mod detail_index;
 mod matrix;
+#[cfg(test)]
+mod sealed_matrix;
 mod benchmark;
 mod perpetual;
 pub(in crate::desktop_runner) use benchmark::{comparison_terms, ACCOUNT_FILE};

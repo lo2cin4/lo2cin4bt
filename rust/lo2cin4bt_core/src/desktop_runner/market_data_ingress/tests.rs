@@ -43,6 +43,7 @@ fn plan(root: &Path, source: Source) -> IngressPlan {
             .canonicalize().unwrap().to_string_lossy().into_owned(),
     };
     IngressPlan {
+        dataset_root: None,
         schema_version: "desktop_market_data_ingress.v1".into(),
         run_id: "ingress-test".into(),
         module: "autorunner".into(),
