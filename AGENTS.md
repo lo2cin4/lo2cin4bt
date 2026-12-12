@@ -25,6 +25,12 @@ is helping with this repository.
 
 ## Useful Entry Points
 
+- For Windows research from the extracted ZIP, read its own `AGENTS.md` and
+  `docs/ai/AI_MANUAL_SKILL.md`. Run `.\lo2cin4bt.exe --research workspace/runs/NAME.json`
+  directly, then the corresponding `workspace/wfa/NAME.json`. No desktop or server is needed.
+  For Yahoo daily bars add `--through YYYY-MM-DD` with the requested inclusive last day.
+  Set `data.end_date` to the following calendar day. Verify actual dates before submitting WFA.
+
 - Launch the extracted v2.4.0 Windows x64 ZIP with `.\lo2cin4bt.exe`.
   Keep `engine_service_cli.exe` beside it. Both the gateway and the engine
   are pure Rust. The interface uses TypeScript and React.

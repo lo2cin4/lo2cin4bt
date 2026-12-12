@@ -6,6 +6,7 @@ mod copilot;
 mod gateway;
 mod http_server;
 mod read_side;
+mod research;
 mod scheduler;
 mod screenshots;
 mod strategy_compiler;
@@ -279,6 +280,15 @@ async fn start_gateway(settings: &Settings, attach: bool) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     };
+    let gateway = workspace_gateway()?;
+    let scheduler = gateway.scheduler();
+    let root = gateway.root().to_owned();
+    tokio::spawn(gateway.serve(listener));
+    scheduler.prewarm_compiler(&root);
+    Ok(())
+}
+
+fn workspace_gateway() -> io::Result<gateway::Gateway> {
     let product = locate_repo_root().ok_or_else(|| {
         io::Error::other("Unable to find the repository. Set LO2CIN4BT_REPO_ROOT.")
     })?;
@@ -297,11 +307,7 @@ async fn start_gateway(settings: &Settings, attach: bool) -> io::Result<()> {
         fs::create_dir_all(root.join(relative))?;
     }
     let root = catalog::display_path(&root)?;
-    let gateway = gateway::Gateway::new(root.clone(), product);
-    let scheduler = gateway.scheduler();
-    tokio::spawn(gateway.serve(listener));
-    scheduler.prewarm_compiler(&root);
-    Ok(())
+    Ok(gateway::Gateway::new(root, product))
 }
 
 fn main() {
@@ -312,6 +318,15 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", research::HELP);
+        return Ok(());
+    }
+    if args.first().is_some_and(|a| a == "--research") {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(research::run(&args[1..]));
+    }
     let headless = std::env::args_os().any(|argument| argument == "--headless")
         || std::env::var("LO2CIN4BT_HEADLESS").as_deref() == Ok("1");
     #[cfg(windows)]

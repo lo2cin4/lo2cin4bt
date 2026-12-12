@@ -5,6 +5,8 @@ description: 把交易想法寫成 strategy_run 設定，建立參數矩陣或 w
 
 # 編寫策略
 
+Yahoo 日線的開始日包含當日，結束日不包含當日。將使用者指定的最後日加一個曆日寫入 `data.end_date`。例如 2010 至 2025 全年使用 `2010-01-01` 到 `2026-01-01`，指令傳 `--through 2025-12-31`。核對閏年、跨年及交易日，其他資料來源依其規格。將日期、參數、成本和訊號同步至策略摘要，使用唯一的名稱和識別碼。
+
 讀取[欄位說明](../lo2cin4bt/references/strategy-config-fields.md)與[策略命名](../lo2cin4bt/references/strategy-identity-and-summary.md)。以根目錄 [策略範例](../../backtester/contracts/strategy/examples) 內最接近的 JSON 為起點。
 
 - 寫出資料來源、標的、頻率、期間、進出場、倉位、成交時點、費用與滑點。當日收市才知道的訊號不可假定能在更早時點成交。

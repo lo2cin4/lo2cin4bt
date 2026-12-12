@@ -11,6 +11,8 @@ use_when:
 
 # lo2cin4bt Performance Analysis Skill
 
+Use the --research JSON summary. For raw files with case-variant keys use PowerShell 7 ConvertFrom-Json -AsHashtable. Audit eligible candidates and windows separately, then report stitched_oos over the actual covered dates. Missing trade counts are unknown. Do not substitute fill counts.
+
 ## Purpose
 
 Explain only generated, canonical result evidence and distinguish absent, not-applicable, matrix, WFA, benchmark, cost, and risk claims.

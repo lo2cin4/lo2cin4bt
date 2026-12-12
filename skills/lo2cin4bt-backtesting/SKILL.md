@@ -11,6 +11,8 @@ use_when:
 
 # lo2cin4bt Backtesting Skill
 
+In the Windows ZIP invoke .\lo2cin4bt.exe --research workspace/runs/NAME.json directly. For Yahoo daily data add --through YYYY-MM-DD with the inclusive end date. Wait for a committed result and verify every date range before submitting the corresponding workspace/wfa/NAME.json. Keep stderr separate from JSON stdout.
+
 ## Purpose
 
 Operate and diagnose the one app-managed backtest route from normalized config through the persistent Rust engine to validated canonical artifacts and port 2424.

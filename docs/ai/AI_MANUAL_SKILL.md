@@ -8,6 +8,25 @@ For a task, follow the named entrypoints and load relevant references rather
 than scanning generated outputs, caches or unrelated private workspace data.
 The current repository version is 2.4.0.
 
+## Windows portable research
+
+Use the extracted folder as the working directory. Run one command at a time in PowerShell.
+No GUI, HTTP listener or separate background process is required.
+
+```powershell
+.\lo2cin4bt.exe --research workspace/runs/qqq-study.json --through 2025-12-31
+.\lo2cin4bt.exe --research workspace/wfa/qqq-study.json --through 2025-12-31
+```
+
+Create these files first. Use the next calendar day as the exclusive Yahoo daily
+`data.end_date` (here `2026-01-01`). Check exit status, the committed package and
+each row's actual session range before starting WFA. Read JSON from stdout only.
+For legacy files containing case variants use PowerShell 7 `ConvertFrom-Json -AsHashtable`.
+Use `windows`, `candidates` and `stitched_oos` to audit the selected training parameters,
+the acceptance criteria and actual test coverage. The optional `--headless` mode serves
+`GET /api/app/wfa/<run_id>/dashboard` for an existing result. See the
+[portable guide](../../scripts/portable-ai/docs/ai/AI_MANUAL_SKILL.md.in) for the full procedure.
+
 Saved strategy composition is a separate research-index workflow: select
 compatible committed candidates, allocate, confirm, run and reopen the saved
 result. Initial-only weights drift. The index starts at 100 and does not model

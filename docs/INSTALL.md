@@ -76,9 +76,10 @@ a running, authorized local gateway only when you choose those data sources.
 
 **IDE assistant** — Open the extracted folder containing `lo2cin4bt.exe` in your IDE.
 Ask your assistant to read `AGENTS.md` and `docs/ai/AI_MANUAL_SKILL.md`.
-The ZIP includes the four research skills. Start the app before requesting a backtest.
+The ZIP includes four research skills. Assistants with local command access can run
+the entire study with `--research` without starting the desktop app.
 
-**IDE 助手**　以 IDE 開啟解壓後包含 `lo2cin4bt.exe` 的資料夾，請 AI 先讀取 `AGENTS.md` 和 `docs/ai/AI_MANUAL_SKILL.md`。免安裝版已包含四份研究 Skills。請先開啟程式，再請 AI 執行回測。
+**IDE 助手**　以 IDE 開啟解壓後包含 `lo2cin4bt.exe` 的資料夾，請 AI 先讀取 `AGENTS.md` 和 `docs/ai/AI_MANUAL_SKILL.md`。免安裝版已包含四份研究 Skills。具備本機指令權限的助手可直接用 `--research` 執行回測及向前分析。
 
 **AI Copilot**
 

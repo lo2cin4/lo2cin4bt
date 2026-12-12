@@ -11,6 +11,8 @@ use_when:
 
 # lo2cin4bt
 
+On Windows use the extracted ZIP and its four research skills. The foreground --research command runs in the local workspace without a GUI or server. Check the portable manual before launching a job.
+
 Current repository version: 2.4.0. Load only task-relevant references; do not
 scan unrelated private data or generated caches.
 

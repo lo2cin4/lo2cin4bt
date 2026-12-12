@@ -319,6 +319,43 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
     assert_eq!(api.get("health").await, health);
 }
 
+fn verify_research(root: &Path, cwd: &Path, origin: &str) {
+    let invoke = |args: &[&str]| {
+        let mut cmd = Command::new(root.join("lo2cin4bt.exe"));
+        for (key, _) in env::vars_os() {
+            if key.to_string_lossy().starts_with("LO2CIN4BT_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.current_dir(cwd)
+            .env("LO2CIN4BT_YAHOO_BASE_URL", origin)
+            .env("LO2CIN4BT_COPILOT_CONFIG_DIR", cwd.join("copilot"))
+            .args(args).output().unwrap()
+    };
+    let help = invoke(&["--help"]);
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("--research"));
+    let wrong = invoke(&["--research", fixture::MATRIX, "--through", "2025-01-02"]);
+    assert!(!wrong.status.success() && String::from_utf8_lossy(&wrong.stderr).contains("2025-01-03"));
+    let end = read(&root.join(fixture::MATRIX))["data"]["end_date"]
+        .as_str().unwrap().parse::<chrono::NaiveDate>().unwrap().pred_opt().unwrap().to_string();
+    for (path, field) in [(fixture::MATRIX, "rows"), (fixture::WFA, "windows")] {
+        let result = invoke(&["--research", path, "--through", &end]);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["status"], "committed");
+        assert_eq!(report[field].as_array().unwrap().len(), 2);
+        assert_eq!(read(&root.join(report["package"].as_str().unwrap()))["run_id"], report["run_id"]);
+        if field == "windows" {
+            assert_eq!(report["candidates"].as_array().unwrap().len(), 4);
+            assert!((report["stitched_oos"]["total_return"].as_f64().unwrap() - 0.03261238298547342).abs() < 1e-12);
+        } else {
+            assert!(report["rows"][0]["total_return"].is_number());
+            assert!(report["rows"][0].get("Total_return").is_none());
+        }
+    }
+    println!("Research CLI help, inclusive date guard, matrix and WFA passed");
+}
+
 fn main() {
     let root = PathBuf::from(env::args_os().nth(1).expect("extracted product path"));
     assert!(root.is_absolute() && !root.join("outputs").exists());
@@ -337,6 +374,7 @@ fn main() {
     let run = || {
         let (origin, end) = fixture::providers(&root, &cwd);
         runtime.block_on(verify(&root, &edge, &cwd, &origin, end));
+        verify_research(&root, &cwd, &origin);
     };
     #[cfg(windows)]
     process_tree::audit(&root, &edge, run);

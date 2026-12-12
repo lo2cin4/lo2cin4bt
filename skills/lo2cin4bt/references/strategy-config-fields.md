@@ -4,6 +4,10 @@ Preferred user-editable backtest configs use `strategy_run`. Validation workflow
 
 ## Required Thinking Before Writing Config
 
+For Yahoo daily data, `start_date` is inclusive and `end_date` is exclusive.
+For all of 2025 use `2025-01-01` and `2026-01-01`. Check actual sessions in
+the matrix before starting WFA. Do not infer other providers' boundaries from Yahoo.
+
 Collect:
 
 - Asset/universe.

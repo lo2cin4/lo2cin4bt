@@ -11,6 +11,8 @@ use_when:
 
 # lo2cin4bt Strategy Builder Skill
 
+For Yahoo daily bars set data.end_date to one calendar day after the requested inclusive last day. Check the first and last actual sessions after running the matrix. Pass the same strategy_run_path to WFA.
+
 ## Purpose
 
 Translate strategy concepts into precise executable config semantics that compile into the shared Rust engine without family-specific runtime code.

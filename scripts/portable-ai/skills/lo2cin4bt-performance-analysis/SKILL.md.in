@@ -5,6 +5,10 @@ description: 比較策略、持有基準、參數穩定度及 WFA 樣本外表�
 
 # 解讀結果
 
+優先讀取 `--research` 的 JSON。原始結果可能同時有 `Total_return` 及 `total_return`，需要直接讀取時用 PowerShell 7 的 `ConvertFrom-Json -AsHashtable`。報酬和回撤由小數轉為百分比一次。
+
+WFA 用 `windows` 逐窗對照 `candidates`，只比較合資格的訓練期候選。核對 `accepted` 及 `acceptance_reasons`。報告 `stitched_oos` 的複合回報、最大回撤及 Sharpe，列明首末測試日及未涵蓋日期。缺少交易次數保留 null，成交筆數與完整交易次數分開列示。
+
 先讀[量化解讀風險](../lo2cin4bt/references/quant-interpretation-risks.md)。由指定 run_id 的結果和實際設定核對策略、參數、期間、幣別、費用及資料完整性。
 
 - 在相同期間與成本口徑下比較累積回報、最大回撤、風險調整後表現及交易次數。標示百分比、年化方式及基準。沒有基準數據時標示缺失。

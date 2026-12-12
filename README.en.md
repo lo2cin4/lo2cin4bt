@@ -26,7 +26,7 @@ Ask your assistant to read `AGENTS.md` and the AI manual at `docs/ai/AI_MANUAL_S
 
 > Read AGENTS.md first. Create a new configuration based on the built-in QQQ daily moving average crossover example. Use 20, 30, 40 and 50 days for the short average and 120, 150, 180, 210 and 240 days for the long average. Test all 20 pairs using the original fees and slippage. Compare returns and maximum drawdown against buying and holding QQQ.
 
-Double-click `lo2cin4bt.exe`. If your assistant can run local commands, ask it to run the backtest. You can also have it save the strategy in `workspace/runs/` and select it in **Run Center**.
+If your assistant can run local commands, it can run backtests and walk-forward analysis directly without opening the desktop app. You can also have it save the strategy in `workspace/runs/` and select it in **Run Center**.
 
 ### Use AI Copilot in the desktop app
 

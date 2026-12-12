@@ -12,49 +12,50 @@
 
 ## 執行及比較
 
-雙擊 `lo2cin4bt.exe`，在「執行中心」選擇工作區內的新設定並執行。若助手有本機指令權限，也可在程式開啟後請它代為操作。
+請 IDE 助手在解壓根目錄執行命令。免安裝版可直接在前景工作，毋須預先開啟視窗。手動操作則雙擊 `lo2cin4bt.exe`，在「執行中心」選取工作區設定。
 
-> 執行剛才的設定，列出成功及失敗的組合。比較各組與一直持有 QQQ 的回報和最大回撤，指出結果對哪些參數最敏感。請附上 run_id。
+> 執行剛才的設定，逐組比較回報、最大回撤及買入持有基準。核對日期後，用同一策略建立五個滾動視窗的 WFA，以訓練期 Sharpe 選參，列出各窗選擇、樣本外表現及結果檔位置。
 
-> 沿用內置 WFA 範例的視窗和選參方式，引用 workspace/runs/qqq-study.json，另存為 workspace/wfa/qqq-study.json。執行後逐窗比較樣本外表現。
+## 給助手的操作流程
 
-## 給 IDE 助手的本機操作步驟
+### 先核對日期和設定
 
-在解壓根目錄使用 PowerShell。先核對程式和設定屬於目前資料夾。下例只提交一份設定。WFA 請把 `$module` 改為 `'wfa'`，`$path` 改為 `'workspace/wfa/qqq-study.json'`。如果無法連線或找不到檔案，檢查程式是否已開啟、設定是否已儲存，再到執行中心核對。不要把要求轉送至其他主機。
+讀取[策略編寫](../../skills/lo2cin4bt-strategy-builder/SKILL.md)。每個設定使用獨立檔名。Yahoo 日線的 `data.end_date` 不包含當日。例子要求 2010 至 2025 年，使用 `start_date` 為 `2010-01-01`、`end_date` 為 `2026-01-01`。兩個指令均傳入 `--through 2025-12-31`。程式若發現不一致會在提交前停止。其他來源請依資料規格處理，省略 Yahoo 專用參數。
 
-```powershell
-$ErrorActionPreference = 'Stop'
-$api = 'http://127.0.0.1:2424/api/app'
-$module = 'autorunner'
-$path = 'workspace/runs/qqq-study.json'
-$full = (Resolve-Path -LiteralPath $path).Path
-if ((Invoke-RestMethod "$api/health" -TimeoutSec 5).status -ne 'ok') { throw 'App unavailable' }
-$catalog = Invoke-RestMethod "$api/run-center/configs" -TimeoutSec 15
-$entry = @($catalog.$module | Where-Object { $_.value -eq $full })
-if ($entry.Count -ne 1) { throw 'Check the open folder and configuration' }
-$entry[0].raw_config | ConvertTo-Json -Depth 100
-```
+將 WFA 設定存入 `workspace/wfa/qqq-study.json`，`strategy_run_path` 設為 `workspace/runs/qqq-study.json`。保留相同訊號、行情及交易成本。檢查訓練和測試安排、候選組數、`optimizer.primary_objective` 及 `optimizer.objectives`。
 
-確認設定符合使用者要求且獲准執行後，才在同一工作階段提交。保留批次編號，逾時後查詢原批次。
+### 先跑回測
+
+使用[回測指引](../../skills/lo2cin4bt-backtesting/SKILL.md)。以下為 PowerShell 範例。把路徑和日期換成實際值。直接呼叫程式並等待完成，長任務請預留至少 20 分鐘的命令逾時。進度送往標準錯誤，請勿合併到標準輸出。每次呼叫會建立新批次，不要重複提交。
 
 ```powershell
-$headers = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString('N') }
-$json = @{ module = $module; config_paths = @($path) } | ConvertTo-Json
-$batch = Invoke-RestMethod "$api/batches" -Method Post -Headers $headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30
-$id = $batch.batch_id
-if (!$id) { throw 'Missing batch ID' }
-Write-Output "Batch $id"
-$until = (Get-Date).AddMinutes(5)
-do {
-    Start-Sleep -Seconds 2
-    $state = Invoke-RestMethod "$api/batches/$id" -TimeoutSec 20
-} until ($state.completed_at -or (Get-Date) -ge $until)
-$job = $state.jobs[0]
-if ($state.status -ne 'completed' -or $job.status -ne 'completed') { $state; throw "Check batch $id" }
-$run = $job.run_id
-$result = Get-Content -LiteralPath "outputs/app/result_packages/$run.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-if (!$run -or $result.run_id -ne $run -or $result.status -ne 'committed') { throw 'Unverified result' }
-Write-Output "Verified run $run"
+$json = & .\lo2cin4bt.exe --research workspace/runs/qqq-study.json --through 2025-12-31
+if ($LASTEXITCODE -ne 0) { throw 'Backtest failed. Check stderr.' }
+$bt = $json | ConvertFrom-Json
+if ($bt.status -ne 'committed' -or !$bt.run_id) { throw 'Unverified backtest' }
+$bt.run_id
+$bt.rows | Select-Object semantic_combo,date_range_start,date_range_end,total_return,max_drawdown,sharpe,benchmark_return
 ```
 
-從 `outputs/app/run_snapshots/<run_id>/` 核對實際設定。一般回測可讀取 `GET /api/app/metrics/<run_id>/overview?projection=header` 核對候選組合。WFA 使用對應的樣本外結果。依[績效分析](../../skills/lo2cin4bt-performance-analysis/SKILL.md)解讀，缺少資料時列明限制。
+逐組核對日期、交易規則和組數。核對 `package` 所指檔案的 `status` 和 `run_id`。以 `outputs/app/run_snapshots/<run_id>/strategy_run.json` 追溯實際設定。若少了交易日，先排查休市、時區或資料缺口，暫停 WFA。
+
+### 再跑向前分析
+
+```powershell
+$json = & .\lo2cin4bt.exe --research workspace/wfa/qqq-study.json --through 2025-12-31
+if ($LASTEXITCODE -ne 0) { throw 'WFA failed. Check stderr.' }
+$wf = $json | ConvertFrom-Json
+if ($wf.status -ne 'committed' -or !$wf.run_id) { throw 'Unverified WFA' }
+$wf.run_id
+$wf.windows | Select-Object window_id,train_end,test_start,test_end,semantic_combo,is_sharpe,oos_total_return,oos_max_drawdown,accepted,acceptance_reasons
+$wf.candidates
+$wf.stitched_oos
+```
+
+按[績效分析](../../skills/lo2cin4bt-performance-analysis/SKILL.md)核對每個視窗的訓練期排名、樣本外結果及驗收原因。先按 `window_id` 分組，排除 `candidate_viability_pass` 為 false 的候選。報酬以小數表示。以首末測試日為樣本外期間，等長視窗可能未覆蓋最後幾個交易日。零回報可以伴隨無法計算的 Sharpe。缺失值不能填零。
+
+### 遇到問題
+
+- `.\lo2cin4bt.exe --help` 只列出用法。`--research` 不需 WebView2、背景程序或本機連接埠。沒有執行權限時交付設定並說明手動執行方式。不要掃描二進位檔案或嘗試變更系統權限。
+- 只讀原始 JSON 時，PowerShell 7 可用 `Get-Content -Raw -Encoding UTF8 -LiteralPath $path | ConvertFrom-Json -AsHashtable`。PowerShell 7.5 以上可加 `-DateKind String` 保留日期原文。舊版 PowerShell 請使用指令輸出的摘要，原始結果可能同時有大小寫不同的同名欄位。
+- 執行中斷時先查結果包、批次編號和進度，保留原始錯誤。已有結果可由開啟的同一份程式查閱。需要本機 HTTP 介面時才在另一終端執行 `.\lo2cin4bt.exe --headless`。先以 `GET http://127.0.0.1:2424/api/app/health` 及 `GET /api/app/run-center/configs` 核對狀態與設定絕對路徑。以 `GET /api/app/wfa/<run_id>/dashboard` 查閱 `rows`、`diagnostic_rows` 和 `stitched_oos` 下對應目標的 `metrics`。不要連接其他資料夾的服務。
