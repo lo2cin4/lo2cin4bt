@@ -4,6 +4,10 @@ use crate::exchange_calendar::ExchangeCalendar;
 use chrono::NaiveDate;
 use serde::Deserialize;
 
+#[cfg(test)]
+#[path = "window_checks.rs"]
+mod window_checks;
+
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Operand {
