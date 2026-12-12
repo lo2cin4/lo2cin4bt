@@ -42,22 +42,23 @@ Simulate trades with fees and slippage. Compare the strategy's equity curve with
 
 ### Parameter Matrix
 
-Test many parameter combinations in one run. Use the heatmap to see how much returns and drawdowns change when you adjust one setting, such as the short moving average from 20 to 30 days.
+Test many parameter combinations in one run. In this QQQ example, columns show the long moving average in days and rows show the short one. Each cell is a pair, colored by its Sharpe ratio.
+
+![Sharpe ratio heatmap for 20 QQQ moving average pairs in the Traditional Chinese interface](assets/readme/parameter-matrix.png)
 
 ### Walk-forward analysis (WFA)
 
 Select parameters on one period of historical data and test them on the next, unseen period. Repeat across successive windows to see how the strategy performs under different market conditions.
 
+![Five QQQ walk-forward windows with training periods in gray and test periods in gold](assets/readme/en/07-wfa-dashboard.png)
+
+*These five windows illustrate the training and test periods. The example does not establish that the strategy passed validation.*
+
 ### Strategy Allocation
 
 Combine saved strategies, assign portfolio weights and choose when to rebalance. Compare the portfolio's risk and return with each strategy on its own.
 
-<details>
-<summary>View Strategy Allocation</summary>
-
 ![Strategy weights and portfolio performance](assets/readme/en/06-compositions.png)
-
-</details>
 
 ## Market data
 
