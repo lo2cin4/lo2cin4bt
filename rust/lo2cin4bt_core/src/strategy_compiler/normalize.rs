@@ -43,6 +43,9 @@ pub(super) fn normalize(mut c: Value, new_account: bool) -> Result<Value, Compil
         ));
     }
     super::schema::validate(&c)?;
+    if c["data"]["provider"].is_null() && matches!(c["data"]["source"].as_str(), Some("futu" | "ibkr")) {
+        c["data"]["provider"] = c["data"]["source"].clone();
+    }
     for key in [
         "factor_pipeline",
         "signals",

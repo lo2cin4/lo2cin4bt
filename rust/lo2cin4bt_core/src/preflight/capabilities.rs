@@ -89,6 +89,9 @@ fn collect(
         observed.insert(op.into());
         observed.insert(canonical.as_str().unwrap_or(op).into());
         found.push(json!({"op":canonical,"usage_site":site,"path":path}));
+        if op == "indicator.formula" {
+            return Ok(());
+        }
     }
     if let Some(entries) = value.as_object() {
         for (key, child) in entries {

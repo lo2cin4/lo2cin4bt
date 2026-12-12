@@ -207,6 +207,7 @@
         "indicator.calendar_return",
         "return.period_to_date",
         "indicator.ema",
+        "indicator.formula",
         "indicator.macd",
         "indicator.momentum",
         "indicator.percentile",

@@ -557,6 +557,31 @@ fn network_source(
         .as_str()
         .ok_or("Missing provider")?;
     let settings = &requirements["provider_config"]["provider_options"];
+    let date =
+        |instant: DateTime<Utc>| instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+    let start = date(start);
+    let end = date(end);
+    if matches!(provider, "futu" | "ibkr") {
+        let config = &requirements["provider_config"];
+        let mut options = serde_json::Map::new();
+        let fields: &[&str] = if provider == "futu" {
+            &["host", "port", "market", "symbol_map", "adjustment_policy"]
+        } else {
+            &["host", "port", "client_id", "exchange", "currency", "primary_exchange",
+                "primaryExch", "sec_type", "secType", "use_rth", "what_to_show", "adjustment_policy"]
+        };
+        for key in fields {
+            if let Some(value) = config.get(*key) {
+                options.insert((*key).into(), value.clone());
+            }
+        }
+        if let Some(settings) = settings.as_object() {
+            options.extend(settings.clone());
+        } else if !settings.is_null() {
+            return Err("Broker provider_options must be an object".into());
+        }
+        return Ok(json!({"provider":provider,"start":start,"end_exclusive":end,"options":options}));
+    }
     let market = settings["market_type"].as_str().unwrap_or("spot");
     let perpetual = provider == "binance" && market == "usdt_perpetual";
     if settings.as_object().is_some_and(|settings| {
@@ -572,10 +597,6 @@ fn network_source(
     {
         return Err("Network options require unsupported provider evidence".into());
     }
-    let date =
-        |instant: DateTime<Utc>| instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
-    let start = date(start);
-    let end = date(end);
     let spec = &stream["bar_spec"];
     let step = spec["step"]
         .as_u64()

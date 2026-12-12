@@ -2779,6 +2779,8 @@ pub enum OperationId {
     IndicatorCalendarReturn,
     #[serde(rename = "indicator.ema")]
     IndicatorEma,
+    #[serde(rename = "indicator.formula")]
+    IndicatorFormula,
     #[serde(rename = "indicator.macd")]
     IndicatorMacd,
     #[serde(rename = "indicator.momentum")]

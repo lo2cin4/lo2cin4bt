@@ -3,7 +3,7 @@ mod history_storage;
 pub(crate) use history_storage::{NumericHistory, RowHistory, StoredField};
 mod cross_section;
 pub(crate) mod dependency_plan;
-mod indicators;
+pub(crate) mod indicators;
 mod math;
 pub mod research_sma;
 pub mod returns;
@@ -12,7 +12,7 @@ mod transforms;
 use crate::exchange_calendar::ExchangeCalendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,9 +91,23 @@ pub struct ComputedFieldSpec {
     pub false_value: Option<f64>,
     #[serde(default)]
     pub evaluation_domain: Option<ComputedFieldEvaluationDomain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub formula_parameters: BTreeMap<String, f64>,
 }
 
 impl ComputedFieldSpec {
+    fn formula_inputs(&self) -> Result<BTreeSet<&'static str>, ComputedFieldError> {
+        let expression = self.expression.as_deref().ok_or_else(|| {
+            ComputedFieldError::InvalidParameter("formula expression is required".into())
+        })?;
+        crate::formula_indicator::validate(expression, |name| {
+            self.formula_parameters.get(name).copied().filter(|v| v.is_finite())
+                .map(|v| vec![v]).ok_or_else(|| format!("missing formula parameter: {name}"))
+        }).map_err(ComputedFieldError::InvalidParameter)
+    }
+
     pub(crate) fn required_period(&self) -> Result<usize, ComputedFieldError> {
         self.period.filter(|period| *period > 0).ok_or_else(|| {
             ComputedFieldError::InvalidParameter(format!("{} requires a positive period", self.op))
@@ -144,7 +158,7 @@ pub(crate) fn materialize_computed_field_specs(
             } else {
                 (resolved_usize_field(value, "period", parameters, true)?, string_field(value, "sampling")?)
             };
-            Ok(ComputedFieldSpec {
+            let mut spec = ComputedFieldSpec {
                 name,
                 op,
                 source: string_field(value, "source")?,
@@ -176,7 +190,26 @@ pub(crate) fn materialize_computed_field_specs(
                 false_source: string_field(value, "false_source")?,
                 false_value: resolved_f64_field(value, "false_value", parameters)?,
                 evaluation_domain,
-            })
+                expression: None,
+                formula_parameters: BTreeMap::new(),
+            };
+            if spec.op == "indicator.formula" {
+                let expression = string_field(value, "expression")?.ok_or_else(|| {
+                    ComputedFieldError::InvalidParameter("formula expression is required".into())
+                })?;
+                crate::formula_indicator::validate(&expression, |name| {
+                    let param = parameters.get(name).unwrap_or(&value["params"][name]);
+                    crate::formula_indicator::parameter(param, name).map(|v| vec![v])
+                }).map_err(ComputedFieldError::InvalidParameter)?;
+                let defaults = value["params"].as_object().into_iter().flatten();
+                for (name, number) in defaults.chain(parameters) {
+                    if let Some(number) = number.as_f64() {
+                        spec.formula_parameters.insert(name.clone(), number);
+                    }
+                }
+                spec.expression = Some(expression);
+            }
+            Ok(spec)
         })
         .collect()
 }
@@ -408,7 +441,13 @@ pub(crate) fn prepare_computed_fields_backed_with_calendars<F: FieldStorage>(
             )));
         }
         let op = spec.op.trim().to_lowercase();
-        let values = if op == "return.period_to_date" || op.starts_with("indicator.") || op.starts_with("rolling.") {
+        let values = if op == "indicator.formula" {
+            spec.formula_inputs()?;
+            crate::formula_indicator::evaluate(
+                spec.expression.as_deref().expect("validated expression"),
+                &spec.formula_parameters, &fields, rows, cols,
+            )?
+        } else if op == "return.period_to_date" || op.starts_with("indicator.") || op.starts_with("rolling.") {
             indicators::compute(&op, spec, &fields, dates, rows, cols, asset_calendars)?
         } else if op.starts_with("math.") {
             math::compute(&op, spec, &fields, expected_len)?
@@ -535,7 +574,7 @@ fn collect_history_result(
     }
     Ok(output)
 }
-fn nan_history(rows: usize, cols: usize) -> Result<NumericHistory, ComputedFieldError> {
+pub(crate) fn nan_history(rows: usize, cols: usize) -> Result<NumericHistory, ComputedFieldError> {
     let len = rows
         .checked_mul(cols)
         .ok_or_else(|| ComputedFieldError::Resource("history dimensions overflow".into()))?;

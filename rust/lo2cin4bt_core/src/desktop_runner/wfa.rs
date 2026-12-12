@@ -136,7 +136,7 @@ fn admit(
     bytes: &[u8],
     canceled: &dyn Fn() -> bool,
 ) -> Result<Result<Admitted, Value>, String> {
-    let compiled = match backtest::admit_strategy(raw.clone()) {
+    let compiled = match backtest::admit_strategy(raw.clone(), Some(&submission.repo_root)) {
         Ok(compiled) => compiled,
         Err(outcome) if outcome["status"] == "fallback_required" => return Ok(Err(outcome)),
         Err(outcome) => return Ok(Err(fallback("wfa_strategy_contract", outcome["reason"].as_str().unwrap_or_default()))),
@@ -183,7 +183,7 @@ fn admit(
             variant["parameter_domains"] = native_config["parameter_domains"].clone();
             *target_weights(&mut variant, &config["allocation_search"]).ok_or("Missing WFA allocation target")? =
                 profile["weights"].clone();
-            materialized = match backtest::admit_strategy(variant) {
+            materialized = match backtest::admit_strategy(variant, Some(&submission.repo_root)) {
                 Ok(compiled) => compiled["engine_request"].clone(),
                 Err(outcome) => return Ok(Err(outcome)),
             };

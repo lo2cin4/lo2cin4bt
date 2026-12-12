@@ -554,6 +554,10 @@
             "type": "string",
             "minLength": 1
           },
+          "type": {"const": "formula"},
+          "expression": {"type": "string", "minLength": 1, "maxLength": 4096},
+          "definition": {"type": "string", "minLength": 1, "maxLength": 101},
+          "params": {"type": "object", "additionalProperties": {"type": "number"}},
           "source": {
             "type": "string"
           },
@@ -628,9 +632,10 @@
             }
           }
         },
-        "required": [
-          "name",
-          "op"
+        "required": ["name"],
+        "anyOf": [
+          {"required": ["op"]},
+          {"required": ["type"], "properties": {"type": {"const": "formula"}}}
         ],
         "additionalProperties": true
       }
@@ -1301,6 +1306,11 @@
     },
     "risk": {
       "type": "object"
+    },
+    "params": {
+      "type": "object",
+      "description": "Fixed numeric defaults for formula indicators. Candidate parameter domains override these defaults.",
+      "additionalProperties": {"type": "number"}
     },
     "parameter_domains": {
       "type": "object"

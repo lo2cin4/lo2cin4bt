@@ -1,0 +1,241 @@
+use std::fs;
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::time::Duration;
+
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use serde_json::{json, Value};
+
+pub(in crate::desktop_runner) const BARS: [(&str, f64); 9] = [
+    ("2024-01-02", 10.0),
+    ("2024-01-03", 9.0),
+    ("2024-01-04", 8.0),
+    ("2024-01-05", 11.0),
+    ("2024-01-08", 12.0),
+    ("2024-01-09", 8.0),
+    ("2024-01-10", 9.0),
+    ("2024-01-11", 11.0),
+    ("2024-01-12", 10.0),
+];
+
+pub(in crate::desktop_runner) fn listen() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").unwrap()
+}
+
+pub(in crate::desktop_runner) fn accept(listener: TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("Mock accept: {error}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    socket
+}
+
+fn config(provider: &str, port: u16, matrix: bool) -> Value {
+    let mut config: Value = serde_json::from_str(include_str!(
+        "../../../../../../backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+    )).unwrap();
+    let data = config["data"].as_object_mut().unwrap();
+    data.remove("provider");
+    data.remove("tradable_benchmark");
+    data.remove("benchmark");
+    config["data"]["source"] = json!(provider);
+    config["data"]["provider_options"] = json!({"host":"127.0.0.1","port":port});
+    config["data"]["bar_time"]["streams"][0]["source"]["provider_id"] = json!(provider);
+    config["data"]["bar_time"]["price_model"] = json!({
+        "price_basis":if provider == "futu" { "raw" } else { "split_adjusted" },
+        "corporate_action_policy":if provider == "futu" { "not_available" } else { "provider_applied" }
+    });
+    config["data"]["start_date"] = json!("2024-01-02");
+    config["data"]["end_date"] = json!("2024-01-13");
+    config["data"]["start_policy"] = json!("common_available");
+    config["simulation"] = json!({"account":{"starting_balance":10_000.0}});
+    config["computed_fields"] = json!([
+        {"name":"short_ma","type":"formula","definition":"fast"},
+        {"name":"long_ma","type":"formula","expression":"sma(close, slow)"}
+    ]);
+    config["params"] = json!({"slow":3,"fast":1});
+    config["parameter_domains"] = if matrix {
+        json!({"fast":[1,2]})
+    } else {
+        json!({})
+    };
+    config["combo_limits"] = json!({"warn_combos":10,"hard_cap_combos":20});
+    config["platform"]["display_label"] =
+        json!(format!("QQQ | Formula history fixture | {provider}"));
+    config["platform"]["workflow_id"] = json!(if matrix {
+        "parameter_matrix"
+    } else {
+        "single_backtest"
+    });
+    config
+}
+
+fn submission(root: &Path, provider: &str, port: u16, matrix: bool) -> Value {
+    let path = root.join("workspace/runs/test.json");
+    let definitions = root.join("workspace/indicators/custom");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::create_dir_all(&definitions).unwrap();
+    fs::write(
+        definitions.join("fast.json"),
+        r#"{"expression":"sma(CLOSE, fast)","params":{"fast":2}}"#,
+    )
+    .unwrap();
+    let mut config = config(provider, port, matrix);
+    if provider == "futu" && matrix {
+        config["data"]["benchmark"] = json!({"provider": "futu", "symbol": "QQQ", "label": "QQQ"});
+    }
+    fs::write(&path, config.to_string()).unwrap();
+    json!({"content":config.to_string(),"repo_root":root,"config_path":path,
+        "config_filename":"test.json","run_id":"broker-test","server_session_id":"broker-test",
+        "owner_pid":std::process::id(),"owner_process_started_at":null})
+}
+
+pub(in crate::desktop_runner) fn backtest(provider: &str, port: u16, matrix: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let result = super::super::super::backtest::run(
+        submission(root.path(), provider, port, matrix),
+        &|| false,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(result["status"], "completed", "{result}");
+    let app = root.path().join("outputs/app");
+    let read = super::super::super::selected_replay::read_json;
+    let registry = read(&app.join("run_registry/broker-test.json")).unwrap();
+    let manifest_path = Path::new(registry["market_data_bundle_manifest"].as_str().unwrap());
+    let manifest = read(manifest_path).unwrap();
+    assert_eq!(
+        manifest["execution_stream"]["connector_id"],
+        format!("{provider}_rust_v1")
+    );
+    assert_eq!(
+        manifest["tables"]["execution_rows"]["row_count"],
+        BARS.len()
+    );
+    let rows = &manifest["tables"]["execution_rows"];
+    let file = fs::File::open(
+        manifest_path
+            .parent()
+            .unwrap()
+            .join(rows["path"].as_str().unwrap()),
+    )
+    .unwrap();
+    let batch = ParquetRecordBatchReaderBuilder::try_new(file)
+        .unwrap()
+        .build()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    for (name, difference) in [
+        ("open", 0.0),
+        ("high", 1.0),
+        ("low", -1.0),
+        ("close", 0.0),
+        ("volume", 0.0),
+    ] {
+        let column = batch
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow_array::Float64Array>()
+            .unwrap();
+        for (i, &(_, close)) in BARS.iter().enumerate() {
+            assert_eq!(
+                column.value(i),
+                if name == "volume" {
+                    100.0
+                } else {
+                    close + difference
+                }
+            );
+        }
+    }
+    let package = read(&app.join("result_packages/broker-test.json")).unwrap();
+    assert_eq!(package["status"], "committed");
+    let candidates = package["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), if matrix { 2 } else { 1 });
+    if matrix {
+        for (candidate, fast) in candidates.iter().zip([1, 2]) {
+            assert!(candidate["candidate_id"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("fast_{fast}")));
+        }
+    }
+    if provider == "futu" {
+        assert_eq!(
+            manifest["tables"]["reference_rows"]["benchmark_qqq"]["row_count"],
+            BARS.len()
+        );
+    }
+}
+
+pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
+    let root = tempfile::tempdir().unwrap();
+    let mut payload = submission(root.path(), provider, port, true);
+    let config = json!({
+        "schema_version":"wfa_run","strategy_run_path":"workspace/runs/test.json",
+        "platform":{"workflow_id":"walk_forward_analysis"},
+        "windowing":{"mode":"rolling","size_mode":"fixed","train_size":4,"test_size":2},
+        "optimizer":{"type":"grid","objectives":["sharpe"]}
+    });
+    let path = root.path().join("workspace/wfa/test.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, config.to_string()).unwrap();
+    payload["content"] = json!(config.to_string());
+    payload["config_path"] = json!(path);
+    let result = super::super::super::wfa::run(payload, &|| false, &|_| {}).unwrap();
+    assert_eq!(result["status"], "completed", "{result}");
+    let snapshot = root.path().join("outputs/app/run_snapshots/broker-test");
+    let read = super::super::super::selected_replay::read_json;
+    let bundle = read(&snapshot.join("market_data_bundle_ref.json")).unwrap();
+    let manifest = read(Path::new(bundle["manifest_path"].as_str().unwrap())).unwrap();
+    assert_eq!(
+        manifest["execution_stream"]["connector_id"],
+        format!("{provider}_rust_v1")
+    );
+    assert_eq!(
+        manifest["tables"]["execution_rows"]["row_count"],
+        BARS.len()
+    );
+}
+
+#[test]
+fn compile_rejects_invalid_formula_domains_and_workspace_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config("futu", 11111, true);
+    config["computed_fields"][0] =
+        json!({"name":"short_ma","type":"formula","expression":"lag(close, fast)"});
+    config["parameter_domains"]["fast"] = json!([0, -1]);
+    let compile = |config: &Value| {
+        crate::strategy_compiler::compile_in(config.to_string().as_bytes(), false, root.path())
+    };
+    assert!(compile(&config)
+        .unwrap_err()
+        .to_string()
+        .contains("window must be an integer"));
+    config["computed_fields"][0] =
+        json!({"name":"short_ma","type":"formula","definition":"../untrusted"});
+    assert!(compile(&config)
+        .unwrap_err()
+        .to_string()
+        .contains("definition must be a name"));
+}

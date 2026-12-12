@@ -37,6 +37,9 @@ use crate::yahoo_market_data_ingress::{
 };
 
 mod cash;
+mod broker;
+mod futu;
+mod ibkr;
 
 /// The compiler supplies the draft manifest and the independent calendar authority.
 /// Provider-specific options retain the native connector's existing wire contract.
@@ -79,6 +82,8 @@ enum Source {
     Coinbase {
         request: Value,
     },
+    Futu { start: String, end_exclusive: String, options: Value },
+    Ibkr { start: String, end_exclusive: String, options: Value },
     #[serde(alias = "yfinance")]
     Yahoo {
         start: String,
@@ -97,6 +102,8 @@ impl Source {
             Self::Parquet { .. } => ("parquet", "parquet_rust_v1"),
             Self::Binance { .. } => ("binance", "binance_rust_v1"),
             Self::Coinbase { .. } => ("coinbase", "coinbase_rust_v1"),
+            Self::Futu { .. } => ("futu", "futu_rust_v1"),
+            Self::Ibkr { .. } => ("ibkr", "ibkr_rust_v1"),
             Self::Yahoo { .. } => ("yfinance", YAHOO_CONNECTOR_ID),
         }
     }
@@ -578,7 +585,7 @@ fn execute(
         return Err("Compiled market data connector does not bind to the manifest".into());
     }
     if (!manifest.reference_streams.is_empty()
-        && !matches!(provider, "binance" | "coinbase" | "yfinance"))
+        && !matches!(provider, "binance" | "coinbase" | "yfinance" | "futu" | "ibkr"))
         || manifest.tables.cash_open_quote_evidence.is_some()
     {
         return Err(
@@ -649,6 +656,17 @@ fn execute(
         json!({"step":"market_data_ingress","provider":provider,"message":"Loading native market data"}),
     );
     let evidence = match &plan.source {
+        Source::Futu { start, end_exclusive, options }
+        | Source::Ibkr { start, end_exclusive, options } => {
+            let window = yahoo_window(start, end_exclusive)?;
+            let authorities = std::iter::once(authority)
+                .chain(&plan.reference_calendar_authorities)
+                .map(|authority| (authority.calendar_id.clone(), authority)).collect();
+            broker::Ingress {
+                root: &ingress, options, window: (window.start, window.end_exclusive),
+                calendars: &calendars, authorities: &authorities, batch_rows: plan.batch_rows, canceled,
+            }.run(manifest)?
+        }
         Source::Csv { request } | Source::Parquet { request } => {
             let mut request = request.clone();
             if !request.is_object() {
@@ -931,7 +949,9 @@ fn write_app_evidence(
             start,
             end_exclusive,
             ..
-        } => (json!(start), json!(end_exclusive)),
+        }
+        | Source::Futu { start, end_exclusive, .. }
+        | Source::Ibkr { start, end_exclusive, .. } => (json!(start), json!(end_exclusive)),
         Source::Binance { request } | Source::Coinbase { request } => {
             (request["start"].clone(), request["end"].clone())
         }

@@ -23,6 +23,7 @@ pub mod coinbase_market_data_ingress;
 pub mod composition;
 pub mod composition_files;
 pub mod computed_fields;
+mod formula_indicator;
 pub mod config;
 pub mod csv_market_data_ingress;
 pub mod daily_rank;

@@ -47,6 +47,7 @@
     "indicator.bollinger": "indicator.bollinger",
     "indicator.calendar_return": "indicator.calendar_return",
     "indicator.ema": "indicator.ema",
+    "indicator.formula": "indicator.formula",
     "indicator.macd": "indicator.macd",
     "indicator.momentum": "indicator.momentum",
     "indicator.percentile": "indicator.percentile",
@@ -3782,9 +3783,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields",
@@ -3934,9 +3935,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4079,9 +4080,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_dates_and_market_fields"
@@ -4220,9 +4221,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4339,6 +4340,131 @@
           "implementation source_hash"
         ]
       },
+      "canonical_id": "indicator.formula",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill for tradable signals",
+        "join_mode": "caller_runtime_defined",
+        "missing_data_policy": "runtime validation and data-health checks remain authoritative",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Formula"
+      },
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/formula_indicator.rs",
+        "workspace/indicators/custom/dual_threshold.json"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/formula_indicator.rs",
+        "source_hash": "0fd0749754cb33a676cb864b1bec613773de2fdaeedae29d7e06aa0cc7a6ba6f",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/formula_indicator.rs": "3537bbade61f541945680966a556e5c13082c6cb3935d85eb5e2172c546eff72"
+        },
+        "symbols": [
+          "evaluate"
+        ]
+      },
+      "input_shape": "depends_on_usage_site",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "numeric_frame",
+      "output_type": "numeric_frame",
+      "params_schema": {
+        "properties": {
+          "expression": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "expression"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [
+        "Use the formula only after its source observations are available."
+      ],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "after the formula inputs are available",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "at or after formula availability",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "The current bar is usable after its declared availability time."
+        ],
+        "lookback_bars": {
+          "description": "bounded causal formula windows and shifts",
+          "kind": "expression"
+        },
+        "observation_time": "current and preceding OHLCV observations",
+        "stateful": true,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "indicator.formula is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "indicator.formula"
+          ],
+          "notes": "Top-level strategy_run computed_fields[] building block.",
+          "site": "multi_asset.indicators",
+          "support": "supported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented as an inline multi-asset condition feature.",
+          "site": "multi_asset.inline_condition_feature",
+          "support": "unsupported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented by event-driven feature computation.",
+          "site": "event_driven.feature_dag",
+          "support": "unsupported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "block_kind": "indicator",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
       "canonical_id": "indicator.macd",
       "category": "Strategy Building Blocks",
       "data_alignment": {
@@ -4364,9 +4490,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4522,9 +4648,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4666,9 +4792,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4801,9 +4927,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -4952,9 +5078,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -5096,9 +5222,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -5244,9 +5370,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute_feature_fields_with_market_fields"
@@ -7051,9 +7177,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute"
@@ -7201,9 +7327,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute"
@@ -7350,9 +7476,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute"
@@ -7499,9 +7625,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute"
@@ -7648,9 +7774,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "source_hash": "2803560d1949b36735583061c8f20842dcb574919d77009b774541294b0a72bd",
+        "source_hash": "dda2fb766489eeca34f26ded81b50eace8027e4282bc77f208c981ccc0e052b1",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "f791ddd21c2e13561d3b170c258b4a21b28049d341bacc9be7f1db5dad157584"
+          "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
           "compute"

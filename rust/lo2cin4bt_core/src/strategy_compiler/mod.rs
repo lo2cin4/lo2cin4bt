@@ -2,6 +2,7 @@
 mod normalize;
 mod plan;
 mod schema;
+mod formula;
 
 pub(crate) use plan::axis;
 
@@ -37,8 +38,18 @@ fn invalid(message: impl Into<String>) -> CompileError {
 }
 
 pub fn compile(content: &[u8], new_account_only: bool) -> Result<Value, CompileError> {
+    let root = std::env::current_dir().map_err(|err| invalid(err.to_string()))?;
+    compile_in(content, new_account_only, &root)
+}
+
+pub(crate) fn compile_in(
+    content: &[u8],
+    new_account_only: bool,
+    root: &std::path::Path,
+) -> Result<Value, CompileError> {
     let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
-    let raw: Value = serde_json::from_slice(content).map_err(|e| invalid(e.to_string()))?;
+    let mut raw: Value = serde_json::from_slice(content).map_err(|e| invalid(e.to_string()))?;
+    formula::normalize(&mut raw, root)?;
     let mut c = normalize::normalize(raw, new_account_only)?;
     let (plan_hash, profile, guard, axes) = plan::build(&c)?;
     if let Some(selection) = guard.get("execution_selection") {
@@ -445,6 +456,10 @@ fn benchmark_reference(
 fn collect_ops(v: &Value, out: &mut BTreeSet<String>) -> Result<(), CompileError> {
     match v {
         Value::Object(map) => {
+            if v["op"] == "indicator.formula" {
+                out.insert("indicator.formula".into());
+                return Ok(());
+            }
             for (key, item) in map {
                 if key == "op" {
                     out.insert(text(&operation(text(item))?["canonical_id"]).to_owned());

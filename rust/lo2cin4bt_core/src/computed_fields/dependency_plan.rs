@@ -308,6 +308,9 @@ fn references_for_spec(
         references.names.insert(normalize(source));
     }
     match operation {
+        "indicator.formula" => {
+            references.names.extend(spec.formula_inputs()?.into_iter().map(str::to_owned));
+        }
         "indicator.atr" => {
             for source in [&spec.high_source, &spec.low_source, &spec.close_source].into_iter().flatten() {
                 references.names.insert(normalize(source));

@@ -172,7 +172,7 @@ pub(crate) fn compute(
     }
 }
 
-fn rolling_sma(
+pub(crate) fn rolling_sma(
     source: &[f64],
     rows: usize,
     cols: usize,
@@ -181,7 +181,7 @@ fn rolling_sma(
     rolling_aggregate(source, rows, cols, period, "rolling.mean")
 }
 
-fn rolling_aggregate(
+pub(crate) fn rolling_aggregate(
     source: &[f64],
     rows: usize,
     cols: usize,
@@ -279,7 +279,7 @@ fn calendar_return(
     Ok(output)
 }
 
-fn ema(
+pub(crate) fn ema(
     source: &[f64],
     rows: usize,
     cols: usize,
@@ -309,7 +309,7 @@ fn ema(
     Ok(output)
 }
 
-fn rolling_stats(
+pub(crate) fn rolling_stats(
     source: &[f64],
     rows: usize,
     cols: usize,
@@ -335,7 +335,7 @@ fn rolling_stats(
     Ok((means, stds))
 }
 
-fn rolling_zscore(
+pub(crate) fn rolling_zscore(
     source: &[f64],
     rows: usize,
     cols: usize,
@@ -482,7 +482,7 @@ fn wilder_rsi(
     Ok(output)
 }
 
-fn rolling_rsi(
+pub(crate) fn rolling_rsi(
     source: &[f64],
     rows: usize,
     cols: usize,
@@ -576,7 +576,7 @@ fn macd(
     }
 }
 
-fn average_true_range(
+pub(crate) fn average_true_range(
     high: &[f64],
     low: &[f64],
     close: &[f64],
@@ -584,6 +584,24 @@ fn average_true_range(
     cols: usize,
     period: usize,
     method: &str,
+) -> Result<NumericHistory, ComputedFieldError> {
+    let true_range = true_range(high, low, close, rows, cols)?;
+    match method.trim().to_lowercase().as_str() {
+        "simple" | "sma" | "rolling" => rolling_sma(&true_range, rows, cols, period),
+        "ema" => ema(&true_range, rows, cols, period),
+        "wilder" | "rma" => wilder_average(&true_range, rows, cols, period),
+        value => Err(ComputedFieldError::InvalidParameter(format!(
+            "indicator.atr unsupported method={value}"
+        ))),
+    }
+}
+
+pub(crate) fn true_range(
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+    rows: usize,
+    cols: usize,
 ) -> Result<NumericHistory, ComputedFieldError> {
     let mut true_range = nan_history(rows, cols)?;
     for row in 0..rows {
@@ -604,14 +622,7 @@ fn average_true_range(
             true_range[idx] = value;
         }
     }
-    match method.trim().to_lowercase().as_str() {
-        "simple" | "sma" | "rolling" => rolling_sma(&true_range, rows, cols, period),
-        "ema" => ema(&true_range, rows, cols, period),
-        "wilder" | "rma" => wilder_average(&true_range, rows, cols, period),
-        value => Err(ComputedFieldError::InvalidParameter(format!(
-            "indicator.atr unsupported method={value}"
-        ))),
-    }
+    Ok(true_range)
 }
 
 fn wilder_average(

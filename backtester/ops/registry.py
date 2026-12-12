@@ -61,6 +61,7 @@ DISPLAY_NAMES = {
     "return.period_to_date": "Period-to-Date Return",
     "indicator.volatility": "Volatility",
     "indicator.atr": "Average True Range",
+    "indicator.formula": "Formula",
     "indicator.rsi": "RSI",
     "indicator.macd": "MACD",
     "math.add": "Add",
@@ -2217,6 +2218,37 @@ def materialize_operation_defaults(
 
 _CORE_OP_SPECS = [
     *_numeric_feature_blocks(),
+    _block(
+        canonical_id="indicator.formula",
+        aliases=[],
+        usage_sites=_feature_sites(top_names=["indicator.formula"]),
+        params_schema={
+            "type": "object",
+            "properties": {
+                "expression": {"type": "string", "minLength": 1, "maxLength": 4096},
+                "params": {"type": "object", "additionalProperties": {"type": "number"}},
+            },
+            "required": ["expression"],
+        },
+        output_type="numeric_frame",
+        temporal_metadata=_temporal(
+            observation_time="current and preceding OHLCV observations",
+            availability_time="after the formula inputs are available",
+            earliest_trade_time="at or after formula availability",
+            lookback_bars=_lookback("expression", "bounded causal formula windows and shifts"),
+            stateful=True,
+            leakage_warnings=["The current bar is usable after its declared availability time."],
+        ),
+        implementation=_implementation(
+            "rust/lo2cin4bt_core/src/formula_indicator.rs", ["evaluate"]
+        ),
+        evidence_paths=[
+            "rust/lo2cin4bt_core/src/formula_indicator.rs",
+            "workspace/indicators/custom/dual_threshold.json",
+        ],
+        safety_warnings=["Use the formula only after its source observations are available."],
+        optimizable_params=[],
+    ),
     *_derived_feature_blocks(),
     *_condition_blocks(),
     *_calendar_blocks(),

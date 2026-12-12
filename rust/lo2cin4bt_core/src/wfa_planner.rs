@@ -254,6 +254,17 @@ pub(crate) fn strategy_source(
 
 pub(crate) fn strategy_lookback(strategy: &Value) -> usize {
     fn visit(value: &Value, hint: &str, domains: &Value) -> usize {
+        if value["op"] == "indicator.formula" {
+            return value["expression"].as_str().and_then(|expression| {
+                crate::formula_indicator::lookback(expression, |name| {
+                    let Some(domain) = domains.get(name) else {
+                        return value["params"][name].as_f64();
+                    };
+                    let (_, values) = crate::strategy_compiler::axis(domain).ok()?;
+                    values.iter().filter_map(Value::as_f64).reduce(f64::max)
+                })
+            }).unwrap_or(0);
+        }
         let hint_lower = hint.to_ascii_lowercase();
         let lookback = ["period", "window", "lookback", "sma", "ema", "ma"]
             .iter()
@@ -319,9 +330,10 @@ pub fn plan(root: &Path, wrapper: &Path, timeline: Timeline) -> Result<Value, St
     let reference = validate(&config)?;
     let path = strategy_source(&root, &wrapper, reference)?;
     let raw_strategy = read_config(&path)?;
-    let strategy = match crate::strategy_compiler::compile(
+    let strategy = match crate::strategy_compiler::compile_in(
         &serde_json::to_vec(&raw_strategy).map_err(|error| error.to_string())?,
         false,
+        &root,
     ) {
         Ok(mut compiled) => compiled["normalized_config"].take(),
         Err(crate::strategy_compiler::CompileError::UnsupportedExtension(_)) => raw_strategy,

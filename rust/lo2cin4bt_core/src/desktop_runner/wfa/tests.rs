@@ -95,19 +95,6 @@ fn worker_strategy_features_return_typed_fallback_without_outputs() {
         "../../../../../tests/fixtures/perpetual/strategy-run-config-binding.json"
     ))
     .unwrap();
-    strategy["data"]["provider"] = json!("futu");
-    let result = run(
-        submission(root.path(), &grid(), &strategy),
-        &|| false,
-        &|_| {},
-    )
-    .unwrap();
-    assert_eq!(result["code"], "broker_sdk");
-
-    strategy = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/perpetual/strategy-run-config-binding.json"
-    ))
-    .unwrap();
     strategy["computed_fields"][0]["op"] = json!("extension.test_indicator");
     let result = run(
         submission(root.path(), &grid(), &strategy),

@@ -1,0 +1,7 @@
+{
+  "expression": "cross_above(close > primary_threshold and volume > confirm_threshold, 0.5)",
+  "params": {
+    "primary_threshold": 100,
+    "confirm_threshold": 1000000
+  }
+}

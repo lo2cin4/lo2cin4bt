@@ -152,6 +152,7 @@ impl ExecutionTimeResolver {
                 (session_calendar, session_timezone, session_scope),
                 ("XNYS", "America/New_York", "regular")
                     | ("XKRX", "Asia/Seoul", "regular")
+                    | ("XHKG", "Asia/Hong_Kong", "regular")
                     | ("CRYPTO_24_7", "UTC", "24x7")
             )
         {

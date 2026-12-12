@@ -17,7 +17,7 @@ macro_rules! bundled {
 }
 
 fn candidate_ids(content: &str) -> Vec<String> {
-    let compiled = admit_strategy(serde_json::from_str(content).unwrap()).unwrap();
+    let compiled = admit_strategy(serde_json::from_str(content).unwrap(), None).unwrap();
     candidate_parameters(&compiled, content.as_bytes())
         .unwrap()
         .iter()
@@ -332,11 +332,11 @@ fn submit(config: &Value) -> Value {
 }
 
 #[test]
-fn broker_and_legacy_delegation_does_not_admit_unsupported_workflows() {
+fn broker_admission_preserves_workflow_and_account_checks() {
     let mut config: Value = serde_json::from_str(PERPETUAL).unwrap();
     for provider in ["futu", "ibkr"] {
         config["data"]["provider"] = json!(provider);
-        assert_eq!(submit(&config)["code"], "broker_sdk");
+        assert!(run(json!({"content":config.to_string()}), &|| false, &|_| {}).is_err());
     }
     config["data"]["provider"] = json!("csv");
     config["platform"]["workflow_id"] = json!("rolling_validation");

@@ -63,15 +63,9 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     let provider = data["provider"]
         .as_str()
         .or_else(|| data["source"].as_str());
-    if matches!(provider, Some("futu" | "ibkr")) {
-        return Some(fallback(
-            "broker_sdk",
-            "The configured broker data source requires its Python SDK",
-        ));
-    }
     if !matches!(
         provider,
-        Some("csv" | "parquet" | "file" | "yfinance" | "binance" | "coinbase")
+        Some("csv" | "parquet" | "file" | "yfinance" | "binance" | "coinbase" | "futu" | "ibkr")
     ) {
         return Some(rejected(
             "provider_contract",
@@ -99,7 +93,8 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     if raw["combo_limits"].get("allocation_search").is_some()
         || !perpetual
             && !cash
-            && (data["benchmark"].is_object() || data["tradable_benchmark"].is_object())
+            && ((!matches!(provider, Some("futu" | "ibkr")) && data["benchmark"].is_object())
+                || data["tradable_benchmark"].is_object())
         || raw["benchmark"].is_object()
         || raw["metricstracker"]["enable_metrics_analysis"] == false
     {
@@ -152,12 +147,12 @@ fn sidecar_boundary(plan: &Value, request: &Value) -> Option<Value> {
     let native_references = if perpetual {
         ingress::binance_benchmark(request).is_some()
     } else {
-        cash && references.is_some_and(|features| {
+        (cash || matches!(provider, Some("futu" | "ibkr"))) && references.is_some_and(|features| {
             features.iter().all(|feature| {
                 feature["source"]["kind"] == "provider_bars"
                     && feature["source"]["provider_id"] == data["provider"]
-                    && feature["bar_spec"]["unit"] == "day"
-                    && feature["bar_spec"]["step"] == 1
+                    && (matches!(provider, Some("futu" | "ibkr"))
+                        || (feature["bar_spec"]["unit"] == "day" && feature["bar_spec"]["step"] == 1))
             })
         })
     };
@@ -360,7 +355,8 @@ fn run_with_ingress(
         .ok_or("Missing strategy content")?
         .trim_start_matches('\u{feff}');
     let raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
-    let compiled = match admit_strategy(raw) {
+    let root = payload["repo_root"].as_str().map(std::path::Path::new);
+    let compiled = match admit_strategy(raw, root) {
         Ok(compiled) => compiled,
         Err(outcome) if outcome["status"] == "fallback_required" => return Ok(outcome),
         Err(outcome) => {
@@ -376,14 +372,18 @@ fn run_with_ingress(
     execute_admitted(payload, compiled, canceled, progress, acquire)
 }
 
-pub(super) fn admit_strategy(mut raw: Value) -> Result<Value, Value> {
+pub(super) fn admit_strategy(mut raw: Value, root: Option<&std::path::Path>) -> Result<Value, Value> {
     if let Some(outcome) = application_boundary(&raw) {
         return Err(outcome);
     }
     if let Err(reason) = ingress::resolve_file_provider(&mut raw) {
         return Err(rejected("file_ingress_contract", reason));
     }
-    let compiled = match strategy_compiler::compile(raw.to_string().as_bytes(), false) {
+    let content = raw.to_string();
+    let compiled = match match root {
+        Some(root) => strategy_compiler::compile_in(content.as_bytes(), false, root),
+        None => strategy_compiler::compile(content.as_bytes(), false),
+    } {
         Ok(compiled) => compiled,
         Err(CompileError::UnsupportedExtension(op)) => {
             return Err(fallback(

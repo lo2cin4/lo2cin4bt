@@ -55,6 +55,26 @@ pub(crate) fn derived_clocks(
         .map(|s| parse_strict_iso_date(s))
         .collect::<Result<Vec<_>, _>>()?;
     for spec in specs {
+        if spec.op == "indicator.formula" {
+            let inputs = spec.formula_inputs().map_err(|error| error.to_string())?;
+            let values = fields.get(&spec.name.to_ascii_lowercase()).ok_or("Missing formula field")?;
+            // A formula can depend on any observation in its causal prefix.
+            // Carry the latest known input clock and fail closed for untimed finite observations.
+            let mut latest = vec![Some(i64::MIN); cols];
+            let mut result = Vec::with_capacity(values.as_slice().len());
+            for (index, value) in values.as_slice().iter().enumerate() {
+                let clock = &mut latest[index % cols];
+                for input in &inputs {
+                    if fields[*input].as_slice()[index].is_finite() {
+                        *clock = clock.zip(clocks.get(*input).and_then(|c| c[index]))
+                            .map(|(previous, observed)| previous.max(observed));
+                    }
+                }
+                result.push(clock.filter(|_| value.is_finite()));
+            }
+            clocks.insert(spec.name.clone(), result);
+            continue;
+        }
         let mut result = vec![None; cols * dates.len()];
         let mut month_ends = vec![Vec::new(); cols];
         for (row, date) in dates.iter().enumerate() {

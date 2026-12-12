@@ -15,6 +15,14 @@
     "independent": true,
     "execution": true
   },
+  "XHKG": {
+    "timezone": "Asia/Hong_Kong",
+    "source": "exchange_calendars:XHKG",
+    "resolver": "exchange_calendars",
+    "versions": ["exchange_calendars-4.13.2"],
+    "independent": true,
+    "execution": true
+  },
   "CRYPTO_24_7": {
     "timezone": "UTC",
     "source": "lo2cin4bt:continuous-utc-days",
