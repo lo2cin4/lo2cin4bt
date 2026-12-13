@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 fn request() -> EngineRequestV2 {
     let fixtures: Value = serde_json::from_str(include_str!(
-        "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+        "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
     ))
     .unwrap();
     let mut r: EngineRequestV2 = serde_json::from_value(fixtures["requests"][0].clone()).unwrap();
@@ -148,3 +148,6 @@ fn a_single_instrument_spec_cannot_silently_fund_a_multi_instrument_request() {
     r.request_hash = r.computed_hash().unwrap();
     assert!(parsed.validate_for_request(&r).is_err());
 }
+
+#[path = "perpetual_canonical_request.rs"]
+mod perpetual_canonical_request;

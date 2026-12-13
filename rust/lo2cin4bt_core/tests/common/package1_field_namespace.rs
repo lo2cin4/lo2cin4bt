@@ -1,5 +1,5 @@
 // Reuse the established sealed source fixture and public service boundary.
-include!("v230_phase4_source_domain_computed_fields_red.rs");
+use super::*;
 
 #[test]
 fn internal_projection_metadata_does_not_reserve_user_eligible_field() {

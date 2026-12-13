@@ -153,7 +153,7 @@ pub(super) fn collect<'a>(
             || native["source_content_hash"] != sealed["content_hash"]
             || native["execution_spec"] != request["simulation"]["perpetual_execution_spec"]
             || native["run_id"] != storage_child
-            || native["locator_path"] != display(&owner.join("candidate_detail_locator.json"))
+            || !crate::native_paths::matches(&native["locator_path"],&owner.join("candidate_detail_locator.json"))
         {
             return Err(
                 "Perpetual response identity differs from its request or sealed source".into(),
@@ -171,7 +171,7 @@ pub(super) fn collect<'a>(
             let file = owner.join(format!("{role}.parquet"));
             let kind = format!("perpetual_{}.v1", role.trim_start_matches("perpetual_"));
             let record = artifact(app, &file, &kind, Some(id), canceled)?;
-            if reference["path"] != display(&file)
+            if !crate::native_paths::matches(&reference["path"],&file)
                 || reference["sha256"] != record["content_hash"]
                 || reference["row_count"] != record["row_count"]
             {
@@ -198,7 +198,7 @@ pub(super) fn collect<'a>(
         let extra = artifact(app, &file, kind, Some(id), canceled)?;
         if mode == "full"
             && (native["journal_sha256"] != extra["content_hash"]
-                || native["journal_path"] != display(&file))
+                || !crate::native_paths::matches(&native["journal_path"],&file))
         {
             return Err("Perpetual journal identity differs".into());
         }
@@ -253,7 +253,7 @@ pub(super) fn collect<'a>(
     } else {
         managed.join(format!("perpetual_{storage}/candidate_detail_locator.json"))
     };
-    if locator.canonicalize().map_err(error)? != expected.canonicalize().map_err(error)? {
+    if !crate::native_paths::matches(&json!(locator),&expected) && locator != Path::new(&display(&expected)) {
         return Err("Perpetual locator owner differs".into());
     }
     let index = detail_index::write(app, &expected, storage, results.len(), &tables, canceled)?;

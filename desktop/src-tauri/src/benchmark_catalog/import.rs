@@ -758,11 +758,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seals_registers_and_deduplicates_certified_imports() {
-        let repo = tempfile::tempdir().unwrap();
-        let package = package(repo.path());
+    async fn g15_certified_import_relocation_and_tamper() {
+        let home = tempfile::tempdir().unwrap();
+        let original = home.path().join("first");
+        fs::create_dir(&original).unwrap();
+        let repo = original.as_path();
+        let package = package(repo);
         let expected = import_package(
-            repo.path(),
+            repo,
             &package,
             || Ok(()),
             |request| {
@@ -776,7 +779,11 @@ mod tests {
         )
         .unwrap();
         let id = expected["benchmark"]["benchmark_id"].as_str().unwrap();
-        let package_dir = repo.path().join("outputs/app/benchmark_imports").join(id);
+        let destination = home.path().join("certified archive");
+        fs::rename(repo,&destination).unwrap();
+        assert!(!repo.exists());
+        let repo = destination.as_path();
+        let package_dir = repo.join("outputs/app/benchmark_imports").join(id);
         let attestation = fs::read(package_dir.join("attestation.json")).unwrap();
         assert_eq!(
             expected["benchmark"]["attestation_content_hash"],
@@ -784,14 +791,14 @@ mod tests {
         );
         let dedup = || {
             import_package(
-                repo.path(),
+                repo,
                 &package,
                 || panic!("dedup must precede engine lookup"),
                 |_| panic!("dedup must not rewrite existing bytes"),
             )
         };
         assert_eq!(dedup().unwrap(), expected);
-        let body = catalog(repo.path())
+        let body = catalog(repo)
             .into_body()
             .collect()
             .await
@@ -809,7 +816,7 @@ mod tests {
         let mut tampered = package;
         tampered["source_csv_utf8"] = json!("other");
         assert_eq!(
-            validate(&repo.path().join("outputs/app"), &tampered).unwrap_err(),
+            validate(&repo.join("outputs/app"), &tampered).unwrap_err(),
             changed("Certified benchmark source hash does not match upload")
         );
     }

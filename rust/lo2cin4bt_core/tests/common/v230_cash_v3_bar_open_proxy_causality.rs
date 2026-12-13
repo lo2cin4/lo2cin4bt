@@ -1,4 +1,4 @@
-include!("v230_cash_open_quote_evidence.rs");
+use super::*;
 
 use lo2cin4bt_core::cash_quantity_contract;
 
@@ -129,10 +129,10 @@ fn v3_timing_shape_is_explicit_and_closed_to_unknown_fields() {
 }
 
 const ENGINE_REQUEST_FIXTURES_V3: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+    "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
 );
 const EXTERNAL_FEATURE_TIME_FIXTURE_V3: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/external-feature-time-v1.example.json"
+    "../../../../backtester/contracts/runtime/examples/external-feature-time-v1.example.json"
 );
 
 #[derive(Clone, Copy)]
@@ -2965,3 +2965,6 @@ fn v3_no_entry_late_close_rejects_full_financial_publication() {
     assert!(!output.path().join("cash-runtime-v230").join(run)
         .join("published").join("cash_financial_events.v1.parquet").exists());
 }
+
+#[path = "v230_cash_calendar_same_session.rs"]
+mod v230_cash_calendar_same_session;

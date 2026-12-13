@@ -1,10 +1,4 @@
-// Reuse sealed input fixtures and prior clock regression cases without adding
-// another provider, strategy evaluator, matcher or financial implementation.
-#[path = "perpetual_input_timeline.rs"]
-mod fixture;
-
-#[path = "position_target_bridge.rs"]
-mod strategy_fixture;
+use crate::position_target_bridge as strategy_fixture;
 
 use lo2cin4bt_core::cash_execution_matcher::*;
 use lo2cin4bt_core::cash_quantity::{ReducerIdentity, ScaleSpec, Side};

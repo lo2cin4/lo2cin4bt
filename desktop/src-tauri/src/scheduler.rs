@@ -2,7 +2,7 @@
 //! All admitted jobs execute on one native FIFO lane.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -37,6 +37,7 @@ struct AdmittedBatch {
 }
 
 struct AdmittedConfig {
+    admission: crate::strategy_sources::Admission,
     file: AdmittedFile,
     strategy: Option<AdmittedFile>,
 }
@@ -75,6 +76,7 @@ impl AdmittedBatch {
             .map(|path| AdmittedConfig {
                 file: AdmittedFile::new(PathBuf::from(path), ""),
                 strategy: None,
+                admission: crate::strategy_sources::Admission::new(b"", None, Default::default()),
             })
             .collect();
         Self {
@@ -783,72 +785,21 @@ fn preflight(
         let label = resolved.file_name().unwrap().to_string_lossy().into_owned();
         let text = read_config(&resolved)?;
         let parsed = parse_config(&text)?;
-        let strategy = if module == "autorunner" {
-            compile_strategy(&root, compiler, &text)?;
-            None
+        let (strategy, strategy_text) = if module == "autorunner" {
+            (None, None)
         } else {
             let reference = wfa::strategy_reference(&root, compiler, &parsed)?;
-            let normalized = reference.replace('\\', "/");
-            let relative = Path::new(&normalized);
-            if normalized.contains([':', '\0'])
-                || relative
-                    .extension()
-                    .is_none_or(|suffix| !suffix.eq_ignore_ascii_case("json"))
-                || !relative
-                    .components()
-                    .all(|component| matches!(component, Component::Normal(_)))
-            {
-                return Err(AdmissionError::invalid(
-                    "WFA strategy_run_path must be a repo-relative JSON path.",
-                ));
-            }
-            let base = if relative.components().count() == 1 {
-                resolved.parent().unwrap()
-            } else if allowed_builtin || relative.starts_with(example_path) {
-                &product
-            } else {
-                &root
-            };
-            let builtin_alias = allowed_builtin
-                && relative.parent() == Some(Path::new("workspace/runs"))
-                && relative
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| catalog::BUILTINS.contains(&name));
-            let source = if builtin_alias {
-                examples.join(relative.file_name().unwrap())
-            } else {
-                base.join(relative)
-            };
-            if allowed_builtin
-                && !builtin_alias
-                && !(source.parent() == Some(examples.as_path())
-                    && source
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| catalog::BUILTINS.contains(&name))
-                    || source.parent() == Some(examples.join("wfa-support").as_path()))
-            {
-                return Err(AdmissionError::invalid(
-                    "Builtin WFA references a non-authoritative strategy.",
-                ));
-            }
-            let strategy = catalog::display_path(&source)
+            let path = crate::strategy_sources::strategy_source(&root, &product, &resolved, reference)
+                .map_err(AdmissionError::invalid)?;
+            let strategy = catalog::display_path(&path)
                 .map_err(|_| AdmissionError::invalid("Referenced strategy_run does not exist"))?;
-            let authoritative = if allowed_builtin || relative.starts_with(example_path) {
-                strategy.starts_with(&examples) && strategy == source
-            } else {
-                strategy.starts_with(&root)
-            };
-            if !authoritative {
-                return Err(AdmissionError::invalid(
-                    "Referenced strategy_run escaped the repository.",
-                ));
-            }
-            let strategy_text = read_config(&strategy)?;
-            compile_strategy(&root, compiler, &strategy_text)?;
-            Some(AdmittedFile::new(strategy, &strategy_text))
+            let content = read_config(&strategy)?;
+            (Some(AdmittedFile::new(strategy, &content)), Some(content))
         };
+        let formulas = compile_strategy(&root, compiler, strategy_text.as_deref().unwrap_or(&text))?;
+        let admission = crate::strategy_sources::Admission::new(
+            text.as_bytes(), strategy_text.as_deref().map(str::as_bytes), formulas,
+        );
         let platform = &parsed["platform"];
         let display_label = if module == "wfa" {
             &label
@@ -870,6 +821,7 @@ fn preflight(
             "process":{"exit_observed":false},"resources":released_resources(),
             "logs":[],"log_events":[],"progress":{},"result_refs":{}}));
         configs.push(AdmittedConfig {
+            admission,
             file: AdmittedFile::new(resolved, &text),
             strategy,
         });
@@ -917,9 +869,10 @@ fn compile_strategy(
     root: &Path,
     compiler: &strategy_compiler::Compiler,
     text: &str,
-) -> Result<(), AdmissionError> {
+) -> Result<std::collections::BTreeMap<String, String>, AdmissionError> {
     match compiler.compile(root, text.trim_start_matches('\u{feff}'), false) {
-        Ok(_) => Ok(()),
+        Ok(mut compiled) => serde_json::from_value(compiled["formula_sources"].take())
+            .map_err(|_| AdmissionError::invalid("Missing compiler dependency record")),
         Err(strategy_compiler::Failure::Unsupported(code, message)) => Err(AdmissionError(
             StatusCode::UNPROCESSABLE_ENTITY,
             code,

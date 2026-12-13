@@ -736,6 +736,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn g14_matrix_template_lifecycle() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let app = root.join("outputs/app");
+        for dir in ["outputs/app/result_packages", "outputs/app/chart_payloads/run", "workspace/wfa"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let chart = "chart_payloads/run/parameter_matrix_payload.json";
+        let ids = ["a:parameter_matrix:a","a:parameter_matrix:b"];
+        let raw = json!({"schema_version":"3.8","contract_id":"lo2cin4bt-app-parameter-heatmap-payload-v2",
+            "run_id":"run","rows":[
+                {"backtest_id":ids[0],"sharpe":2,"max_drawdown":-0.5,"trade_count":2},
+                {"backtest_id":ids[1],"sharpe":1,"max_drawdown":-0.1,"trade_count":10}
+            ],"study_summary":{}});
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        std::fs::write(app.join(chart), &bytes).unwrap();
+        let commit = json!({"schema_version":"result_package_manifest.v1","contract_id":"lo2cin4bt.result_package.v1",
+            "status":"committed","run_id":"run","workflow":"parameter_matrix",
+            "candidates":ids.map(|id|json!({"candidate_id":id,"artifact_refs":[]})),
+            "artifacts":[{"relative_path":chart,"artifact_type":"parameter_matrix_payload_json",
+                "schema_version":"3.8","row_count":2,"size_bytes":bytes.len(),"candidate_id":null,
+                "content_hash":format!("sha256:{}",crate::authoring::digest(&bytes))}]});
+        std::fs::write(app.join("result_packages/run.json"),commit.to_string()).unwrap();
+        let server = gateway(root);
+        let matrix = "/api/app/metrics/run/parameter-matrix";
+        let templates = "/api/app/parameter-review/templates";
+        let get = || server.handle(request(Method::GET,matrix,""));
+        assert_eq!(payload(get().await).await, raw);
+        let template = json!({"name":"review","ranking":{"weights":{"drawdown_penalty_weight":5}},
+            "acceptance":{"min_trade_count":5}});
+        let name = r#"{"name":"review"}"#;
+        payload(server.handle(request(Method::POST,templates,&template.to_string())).await).await;
+        payload(server.handle(request(Method::PUT,&format!("{templates}/default"),name)).await).await;
+        let saved = payload(get().await).await;
+        assert_eq!(saved["rows"][0]["backtest_id"],ids[1]);
+        assert_eq!(saved["rows"][0]["robust_score"],0.5);
+        assert_eq!(saved["shortlist_rows"][1]["pre_review_status"],"pre_review_fail");
+        assert_eq!(saved["study_summary"]["accepted_candidate_count"],1);
+        let url = format!("{matrix}/review-preview");
+        let body = r#"{"ranking":{"profile":"performance_first"},"acceptance":{"min_trade_count":2}}"#;
+        let preview_request = || request(Method::POST, &url, body);
+        assert_eq!(server.handle(preview_request()).await.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let mut post = preview_request();
+        post.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        let preview = payload(server.handle(post).await).await;
+        assert_eq!(preview["rows"][0]["backtest_id"],ids[0]);
+        assert_eq!(preview["study_summary"]["accepted_candidate_count"],2);
+        assert_eq!(payload(get().await).await,saved);
+        payload(server.handle(request(Method::DELETE,templates,name)).await).await;
+        assert!(root.join(crate::authoring::TEMPLATE_STORE).exists());
+        assert_eq!(payload(get().await).await,raw);
+        std::fs::write(app.join(chart),b"{}").unwrap();
+        assert_eq!(get().await.status(),StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn native_mixed_batch_serves_fresh_indexed_results_when_engine_is_installed() {
         let product = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         if crate::strategy_compiler::executable(&product).is_none() {
@@ -762,10 +818,11 @@ mod tests {
         data["start_date"] = json!("2024-03-08");
         data["end_date"] = json!("2024-07-06");
         data["bar_time"]["streams"][0]["source"] = json!({"kind":"external","provider_id":"csv"});
+        std::fs::copy(product.join("tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet"),root.join("sessions.parquet")).unwrap();
         data["session_window_authority"] = json!({
             "calendar_id":"XNYS","rules_version":"fixture-2024-v1",
             "logical_rows_hash":"5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
-            "table_path":product.join("tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet").canonicalize().unwrap()
+            "table_path":"sessions.parquet"
         });
         for (name, value) in [("open",100),("high",102),("low",98),("close",101),("volume",1000)] {
             let path = root.join(format!("{name}.csv"));
@@ -776,6 +833,11 @@ mod tests {
         }
         let config = "workspace/runs/test.json";
         let wrapper = "workspace/wfa/test.json";
+        let formulas = root.join("workspace/indicators/custom");
+        std::fs::create_dir_all(&formulas).unwrap();
+        std::fs::write(formulas.join("fast.json"),r#"{"expression":"sma(CLOSE, short_ma)"}"#).unwrap();
+        let fast = &mut strategy["computed_fields"][0];
+        *fast = json!({"name":fast["name"],"type":"formula","definition":"fast"});
         let wfa = json!({"schema_version":"wfa_run","strategy_run_path":config,
             "platform":{"workflow_id":"walk_forward_analysis"},
             "windowing":{"mode":"rolling","size_mode":"fixed","train_size":2,"test_size":1},
@@ -796,6 +858,15 @@ mod tests {
         assert_eq!(batch["status"], "completed", "{}", batch["jobs"]);
         let run = batch["jobs"][0]["run_id"].as_str().unwrap();
         let wfa = batch["jobs"][1]["run_id"].as_str().unwrap();
+        let config_hash = |name: &str| crate::authoring::digest(&std::fs::read(root.join(name)).unwrap());
+        for (id,source,referenced) in [(run,config,None),(wfa,wrapper,Some(config_hash(config)))] {
+            let path = root.join(format!("outputs/app/run_snapshots/{id}/run_snapshot.json"));
+            let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(snapshot["admission"],json!({
+                "schema_version":"execution_dependencies.v1","config_sha256":config_hash(source),
+                "strategy_sha256":referenced,"formulas":{"fast":"bc9da38a45cba2ac736b41c1e9b182745a8440a3ac628d3734f3f3b28b757aa8"}
+            }));
+        }
         payload(get(&format!("/api/app/wfa/{wfa}/dashboard")).await).await;
         let metrics = format!("/api/app/metrics/{run}");
         let header = payload(get(&format!("{metrics}/overview?projection=header")).await).await;

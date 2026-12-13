@@ -104,6 +104,7 @@ fn submission(root: &Path, provider: &str, port: u16, matrix: bool) -> Value {
     }
     fs::write(&path, config.to_string()).unwrap();
     json!({"content":config.to_string(),"repo_root":root,"config_path":path,
+        "admission":crate::desktop_runner::test_admission(root,&config,None),
         "config_filename":"test.json","run_id":"broker-test","server_session_id":"broker-test",
         "owner_pid":std::process::id(),"owner_process_started_at":null})
 }
@@ -222,6 +223,12 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
     let path = root.path().join("workspace/wfa/test.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, config.to_string()).unwrap();
+    let strategy: Value = serde_json::from_str(payload["content"].as_str().unwrap()).unwrap();
+    payload["admission"] = json!(crate::desktop_runner::test_admission(
+        root.path(),
+        &config,
+        Some(&strategy)
+    ));
     payload["content"] = json!(config.to_string());
     payload["config_path"] = json!(path);
     let result = super::super::super::wfa::run(payload, &|| false, &|_| {}).unwrap();
@@ -275,6 +282,59 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
         manifest["tables"]["execution_rows"]["row_count"],
         BARS.len()
     );
+}
+
+#[test]
+fn g06_formula_inline_file_matrix() {
+    use crate::computed_fields::{NumericHistory, StoredField};
+    use std::collections::BTreeMap;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let payload = submission(root, "futu", 11111, true);
+    let mut config: Value = serde_json::from_str(payload["content"].as_str().unwrap()).unwrap();
+    let compile = |config: &Value| {
+        crate::strategy_compiler::compile_in(config.to_string().as_bytes(), false, root)
+    };
+    let file = compile(&config).unwrap();
+    config["computed_fields"][0] = json!({
+        "name":"short_ma","type":"formula","expression":"sma(CLOSE, fast)"
+    });
+    let inline = compile(&config).unwrap();
+    assert_eq!(file["candidate_count"], 2);
+    assert_eq!(file["engine_request"], inline["engine_request"]);
+    let fields = BTreeMap::from([(
+        "close".to_owned(),
+        StoredField::new(NumericHistory::from_slice(&[10., 9., 8., 11.]).unwrap()),
+    )]);
+    for (period, expected) in [(1., [10., 9., 8., 11.]), (2., [f64::NAN, 9.5, 8.5, 9.5])] {
+        let expression = file["normalized_config"]["computed_fields"][0]["expression"]
+            .as_str()
+            .unwrap();
+        let actual = crate::formula_indicator::evaluate(
+            expression,
+            &BTreeMap::from([("fast".to_owned(), period)]),
+            &fields,
+            4,
+            1,
+        )
+        .unwrap();
+        for (price, average) in actual.as_slice().iter().zip(expected) {
+            assert!((*price == average) || (price.is_nan() && average.is_nan()));
+        }
+    }
+    assert!(crate::formula_indicator::evaluate(
+        "sma(close, 2)",
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        4,
+        1
+    )
+    .is_err());
+    for domain in [json!([1, 0]), json!([1, 1.5]), json!([1, 10001])] {
+        config["parameter_domains"]["fast"] = domain;
+        assert!(compile(&config).is_err());
+    }
 }
 
 #[test]

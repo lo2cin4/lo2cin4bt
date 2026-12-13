@@ -530,19 +530,16 @@ impl Drop for StreamingArtifactWriter {
     fn drop(&mut self) {
         if !self.published {
             drop(self.table_writers.take());
-            match recover_failed_artifact_stage_if_root_exists(
-                &self.stage_root,
-                std::path::Path::new("C:/Company"),
-            ) {
-                Ok(Some(_)) => {},
-                Ok(None) => {
+            // Managed stages recover on their own volume, outside the transaction.
+            // Caller-owned temporary exports leave no artifacts after cancellation.
+            if let Some(app) = crate::native_paths::app_root(&self.output_dir) {
+                let _ = recover_failed_artifact_stage_if_root_exists(&self.stage_root, app);
+            } else if let (Ok(owner), Ok(stage)) = (self.output_dir.canonicalize(),self.stage_root.canonicalize()) {
+                if stage.parent() == Some(&owner) && stage.file_name()==self.stage_root.file_name() {
                     let _ = fs::remove_dir_all(&self.stage_root);
-                },
-                // Keep the original stage if recovery cannot be proved safe.
-                Err(_) => {},
+                }
             }
         }
-        let _ = &self.output_dir;
     }
 }
 
@@ -565,27 +562,27 @@ fn serialized_row_bytes(row:&BTreeMap<String,Value>,limit:usize)->Result<usize,c
 // stage path is outside that root. Non-NotFound errors remain fail-closed.
 fn recover_failed_artifact_stage_if_root_exists(
     stage: &std::path::Path,
-    company: &std::path::Path,
+    recovery_root: &std::path::Path,
 ) -> Result<Option<PathBuf>, String> {
-    match company.canonicalize() {
-        Ok(_) => recover_failed_artifact_stage(stage, company),
+    match recovery_root.canonicalize() {
+        Ok(_) => recover_failed_artifact_stage(stage, recovery_root),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
 
-// None means a verified path outside Company. Any inability to verify a path
+// None means a verified path outside the output root. Any inability to verify a path
 // returns an error, so Drop preserves the original stage instead of deleting it.
-fn recover_failed_artifact_stage(stage:&std::path::Path,company:&std::path::Path)->Result<Option<PathBuf>,String> {
-    let company=company.canonicalize().map_err(|error|error.to_string())?;
+fn recover_failed_artifact_stage(stage:&std::path::Path,recovery_root:&std::path::Path)->Result<Option<PathBuf>,String> {
+    let recovery_root=recovery_root.canonicalize().map_err(|error|error.to_string())?;
     if !stage.exists() {return Ok(Some(stage.to_path_buf()));}
     let source=stage.canonicalize().map_err(|error|error.to_string())?;
-    let relative=match source.strip_prefix(&company) {Ok(relative)=>relative,Err(_)=>return Ok(None)};
-    if relative.as_os_str().is_empty() || relative.starts_with(".trash") {return Err("invalid Company recovery source".into());}
-    let trash=company.join(".trash");
+    let relative=match source.strip_prefix(&recovery_root) {Ok(relative)=>relative,Err(_)=>return Ok(None)};
+    if relative.as_os_str().is_empty() || relative.starts_with(".trash") {return Err("invalid local recovery source".into());}
+    let trash=recovery_root.join(".trash");
     fs::create_dir_all(&trash).map_err(|error|error.to_string())?;
     let trash=trash.canonicalize().map_err(|error|error.to_string())?;
-    if !trash.starts_with(&company) {return Err("recovery holding root escaped Company".into());}
+    if trash != recovery_root.join(".trash") {return Err("recovery holding root escaped output root".into());}
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|error|error.to_string())?.as_millis();
     for offset in 0..1024 {
         let date=chrono::DateTime::<chrono::Utc>::from_timestamp_millis((now+offset) as i64).ok_or("invalid recovery timestamp")?;
@@ -2953,27 +2950,13 @@ mod grouped_control_tests {
 
 }
 
-// Financial scratch is engine-created and never a user artifact. Keep its
-// exclusive owner outside Company so successful candidates do not accumulate
-// multi-gigabyte recoverable copies. Published and failed result stages retain
-// their original Company recovery policy.
+// Only engine-created scratch is disposable. Failed output stages use local recovery.
 fn create_external_financial_scratch()->Result<tempfile::TempDir,SignalTimelineError> {
-    let base=std::env::temp_dir().canonicalize().map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
-    match std::path::Path::new("C:/Company").canonicalize() {
-        Ok(company) if base.starts_with(&company)=>return Err(SignalTimelineError::ArtifactExport("financial scratch requires a non-Company temporary root".into())),
-        Ok(_)=>{},
-        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
-        Err(error)=>return Err(SignalTimelineError::ArtifactExport(error.to_string())),
-    }
-    tempfile::Builder::new().prefix("lo2cin4bt-financial-").tempdir_in(base)
+    tempfile::Builder::new().prefix("lo2cin4bt-financial-").tempdir()
         .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))
 }
 
 fn cleanup_financial_spool(path:&std::path::Path)->Result<(),SignalTimelineError> {
     if !path.exists() {return Ok(());}
-    match recover_failed_artifact_stage_if_root_exists(path,std::path::Path::new("C:/Company")) {
-        Ok(Some(_))=>Ok(()),
-        Ok(None)=>fs::remove_dir_all(path).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string())),
-        Err(error)=>Err(SignalTimelineError::ArtifactExport(error)),
-    }
+    fs::remove_dir_all(path).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))
 }

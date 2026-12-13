@@ -1299,7 +1299,7 @@ pub(crate) fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn commit_source(root: &Path, id: &str, returns: [f64; 4]) -> Value {
@@ -1363,10 +1363,8 @@ mod tests {
         assert!(sources::describe(&moved, &identity, 5000, &|| false).is_err());
     }
 
-    #[test]
-    fn durable_admission_commit_analysis_and_cancellation() {
-        let repo = tempfile::tempdir().unwrap();
-        let mut call = json!({"repo_root":repo.path(),"run_id":"portfolio","owner_pid":1,"owner_process_started_at":1.0,
+    fn fixture_call(repo: &Path) -> Value {
+        let mut call = json!({"repo_root":repo,"run_id":"portfolio","owner_pid":1,"owner_process_started_at":1.0,
             "batch_id":"batch-one","session_id":"session","key":"key","nonce":"a".repeat(32)});
         let (_, root) = roots(&call).unwrap();
         call["job"] = json!({"schema_version":"strategy_composition_job.v1","name":"Native fixture",
@@ -1374,6 +1372,31 @@ mod tests {
             "config":{"schema_version":"strategy_composition.v1","mode":"initial_only","rebalance_schedule":null,
                 "rebalance_fee_bps":0,"risk_free_rate_annual":0.04,"rolling_window":3,"rolling_pairs":[[0,1]],
                 "valuation_mode":"unconverted_return_index"}});
+        call
+    }
+
+    pub(crate) fn relocation_fixture(repo: &Path) {
+        let call = fixture_call(repo);
+        admit(call.clone()).unwrap();
+        let mut confirmation = call.clone();
+        confirmation["confirm"] = json!(true);
+        assert_eq!(admit(confirmation).unwrap()["confirmed"],true);
+        assert_eq!(run(call, &||false,&|_|{}).unwrap()["status"],"completed");
+    }
+
+    pub(crate) fn verify_relocated(root:&Path) {
+        let (package, _) = open_package(root, "portfolio").unwrap();
+        let proof = reference(root, "portfolio", candidate_role(&package, "composition", "composition_manifest").unwrap(), None).unwrap();
+        let (manifest, _) = read_meta(root, &proof.relative_path, METADATA).unwrap();
+        assert_eq!(manifest["observation_count"],4);
+        assert_eq!(records(&package).count(),10);
+    }
+
+    #[test]
+    fn durable_admission_commit_analysis_and_cancellation() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut call = fixture_call(repo.path());
+        let (_,root)=roots(&call).unwrap();
         assert!(admit(call.clone()).unwrap()["config_path"].is_string());
         assert_eq!(
             admit(call.clone()).unwrap()["body"]["error"]["code"],

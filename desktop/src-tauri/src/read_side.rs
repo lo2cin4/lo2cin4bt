@@ -6,6 +6,7 @@ mod filesystem;
 mod metrics;
 mod ordered_json;
 mod parameter_matrix;
+pub(crate) use parameter_matrix::valid_template;
 mod result_reads;
 mod result_responses;
 #[path = "../../../rust/saved_result_path.rs"]
@@ -144,7 +145,7 @@ impl ReadSide {
         root: &Path,
         body: &Bytes,
     ) -> Option<GatewayResponse> {
-        let query = result_reads::Query::preview(uri.path())?;
+        let query = result_reads::Query::preview(uri.path(), body.clone())?;
         if !parameter_matrix::valid_preview(body) {
             return None;
         }
@@ -167,6 +168,10 @@ impl ReadSide {
         root: &Path,
         body: Bytes,
     ) -> Option<GatewayResponse> {
+        // Matrix views depend on mutable review rules, never a cached HTTP projection.
+        if uri.path().ends_with("/parameter-matrix") || uri.path().ends_with("/parameter-matrix/review-preview") {
+            return None;
+        }
         let key = result_responses::RequestKey::parse(method, uri)?;
         if !key.admits(headers) {
             return None;
@@ -191,7 +196,7 @@ impl ReadSide {
 }
 
 pub(crate) fn accepts_review_preview(uri: &Uri) -> bool {
-    result_reads::Query::preview(uri.path()).is_some()
+    result_reads::Query::preview(uri.path(), Bytes::new()).is_some()
 }
 
 pub(crate) fn native_response(status: StatusCode, body: Bytes) -> GatewayResponse {

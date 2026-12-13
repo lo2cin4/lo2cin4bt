@@ -94,23 +94,47 @@ pub(super) fn resolve_file_provider(config: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn input_path(submission: &Submission, value: &Value) -> Result<PathBuf, String> {
-    let path = Path::new(
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or("Missing file input path")?,
-    );
-    let repo_path = submission.repo_root.join(path);
-    if path.is_absolute() || repo_path.exists() {
-        return Ok(repo_path);
+// Bind each generic input to one workspace key before hashing the request.
+// Legacy absolute paths are accepted only below the active workspace. Bare
+// sibling names are supported, but an ambiguous pair must never change meaning.
+pub(in crate::desktop_runner) fn normalize_inputs(repo:&Path, config:&Path, raw:&mut Value) -> Result<(),String> {
+    if !matches!(raw["data"]["provider"].as_str().or_else(||raw["data"]["source"].as_str()),Some("csv"|"parquet"|"file")) {
+        return Ok(());
     }
-    Ok(submission
-        .config_path
-        .parent()
-        .ok_or("Missing config directory")?
-        .join(path))
+    let repo=repo.canonicalize().map_err(super::publication::error)?;
+    let config=repo.join(config).canonicalize().map_err(super::publication::error)?;
+    let normalize=|field:&mut Value| -> Result<(),String> {
+        let text=field.as_str().ok_or("Expected file input path")?.trim();
+        let key = if Path::new(text).is_absolute() {
+            let path=Path::new(text).canonicalize().map_err(super::publication::error)?;
+            super::super::selected_replay::relative(&repo,&path)?
+        } else {
+            let key=text.replace('\\',"/");
+            if !crate::saved_result_path::relative_path(&key) {return Err("Unsafe input path".into());}
+            let sibling=config.parent().ok_or("Missing config parent")?.join(&key);
+            let primary=repo.join(&key);
+            if sibling!=primary && !key.starts_with("workspace/") && sibling.try_exists().map_err(super::publication::error)? {
+                if primary.try_exists().map_err(super::publication::error)? { return Err("Ambiguous relative input path".into()); }
+                super::super::selected_replay::relative(&repo,&sibling)?
+            } else { key }
+        };
+        if !crate::saved_result_path::relative_path(&key) {return Err("Unsafe input path".into());}
+        *field=json!(key);
+        Ok(())
+    };
+    let data=&mut raw["data"];
+    for name in OHLCV {
+        if let Some(value)=data.get_mut(name) {
+            if value.is_string() { normalize(value)?; } else { normalize(&mut value["path"])?; }
+        }
+    }
+    if let Some(path)=data.pointer_mut("/session_window_authority/table_path") {normalize(path)?;}
+    Ok(())
+}
+
+fn input_path(submission: &Submission, value: &Value) -> Result<PathBuf, String> {
+    let key=value.as_str().filter(|s|crate::saved_result_path::relative_path(s)).ok_or("Unsafe file input path")?;
+    super::super::selected_replay::fenced(&submission.repo_root,Path::new(key))
 }
 
 pub(in crate::desktop_runner) struct Plan {

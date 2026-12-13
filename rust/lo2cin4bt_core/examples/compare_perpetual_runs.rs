@@ -1,4 +1,6 @@
 //! Read-only comparison of two native perpetual matrix result directories.
+#[path = "../../saved_result_path.rs"]
+mod saved_result_path;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -36,14 +38,37 @@ fn index(path: &Path) -> Result<BTreeMap<String, Value>> {
     Ok(rows)
 }
 fn read(root: &Path, spec: &Value) -> Result<SerializedFileReader<fs::File>> {
-    let path = Path::new(spec["path"].as_str().ok_or("no path")?).canonicalize()?;
+    let raw = spec["path"].as_str().ok_or("no path")?;
     let base = root.canonicalize()?;
     let managed = base
         .ancestors()
-        .find(|p| p.ends_with("managed"))
+        .find(|p| p.ends_with("managed") || p.ends_with("managed_artifacts"))
         .map(Path::to_owned)
         .unwrap_or_else(|| base.parent().unwrap().join("managed"));
-    if !path.starts_with(managed.canonicalize()?) {
+    let managed = managed.canonicalize()?;
+    let path = if let Some(run) = managed.ancestors().find(|p| {
+        p.parent()
+            .is_some_and(|d| d.ends_with("outputs/app/run_snapshots"))
+    }) {
+        let name = run
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("no run id")?;
+        let key = saved_result_path::snapshot_relative(raw, name).ok_or("invalid locator")?;
+        run.parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(key)
+            .canonicalize()?
+    } else if saved_result_path::relative_path(raw) {
+        managed.join(raw).canonicalize()?
+    } else if Path::new(raw).is_absolute() {
+        Path::new(raw).canonicalize()?
+    } else {
+        return Err("invalid artifact path".into());
+    };
+    if !path.starts_with(&managed) {
         return Err("artifact outside managed root".into());
     }
     let digest = format!("sha256:{:x}", Sha256::digest(fs::read(&path)?));

@@ -17,7 +17,7 @@ use crate::desktop_runner::backtest::{
 };
 use crate::desktop_runner::{
     market_data_ingress,
-    selected_replay::{artifact, display, fenced, read_json, relative, write_json},
+    selected_replay::{artifact, fenced, read_json, relative, write_json},
 };
 
 const MODULE: &str = "validation_workflow";
@@ -27,6 +27,7 @@ pub(super) struct Input<'a> {
     pub config: &'a Value,
     pub wrapper_source: &'a Path,
     pub strategy: &'a Value,
+    pub source_strategy: &'a Value,
     pub strategy_bytes: &'a [u8],
     pub ingress: ingress::Plan,
     pub candidates: Vec<Value>,
@@ -65,9 +66,9 @@ pub(super) fn execute(
         &snapshot_manifest,
         &json!({
             "schema_version":"1.0", "contract_id":"lo2cin4bt-app-run-snapshot-v1", "run_id":run,
-            "resolved_configs":{"run_config":{"config_path":display(&source_wrapper)},
-                "strategy_run":{"config_path":display(&strategy),"schema_version":"strategy_run"},
-                "wfa_run":{"config_path":display(&wrapper),"schema_version":"wfa_run"},
+            "admission":input.submission.admission,"resolved_configs":{"run_config":{"config_path":relative(&app, &source_wrapper)?},
+                "strategy_run":{"config_path":relative(&app, &strategy)?,"schema_version":"strategy_run"},
+                "wfa_run":{"config_path":relative(&app, &wrapper)?,"schema_version":"wfa_run"},
                 "wfa_config":normalized_wrapper,"dataloader_config":{},"backtester_config":{}},
             "contract_refs":{},"execution_plan":{},"app_runtime":{"module":MODULE,"entrypoint":"app-run-center"}
         }),
@@ -78,6 +79,8 @@ pub(super) fn execute(
         .as_array().into_iter().flatten()
         .filter_map(|authority| authority["table_path"].as_str().map(PathBuf::from))
         .collect();
+    input.submission.verify_sources(Some(input.wrapper_source))?;
+    checkpoint(canceled)?;
     let sealed = market_data_ingress::run(ingress, canceled, progress)?;
     for path in calendars {
         fs::remove_file(path).map_err(error)?;
@@ -105,6 +108,7 @@ pub(super) fn execute(
         "bundle_id":sealed["bundle_id"],"content_hash":sealed["content_hash"],"manifest_path":relative(&app, &manifest_path)?}),
     )?;
     let mut records = Vec::new();
+    crate::desktop_runner::backtest::publication::register_receipts(&app,&bundle_root,&manifest,&mut records,canceled)?;
     for (path, kind) in [
         (&wrapper, "managed_artifact"),
         (&source_wrapper, "managed_artifact"),
@@ -314,7 +318,7 @@ pub(super) fn execute(
     selector["registry_path"] = json!(relative(&app, &registry_path)?);
     selector["strategy_summary"] = summary;
     selector["wfa_config"] = normalized_wrapper;
-    selector["backtester_config"] = json!({"strategy_run_config":read_json(&strategy)?});
+    selector["backtester_config"] = json!({"strategy_run_config":input.source_strategy});
     transaction.json(
         &projection_path,
         &json!({"schema_version":"desktop_run_projection.v1",
@@ -376,6 +380,8 @@ pub(super) fn execute(
     {
         return Err("wfa_frozen_config_mismatch: source changed during execution".into());
     }
+    checkpoint(canceled)?;
+    input.submission.verify_sources(Some(input.wrapper_source))?;
     checkpoint(canceled)?;
     transaction.commit()?;
     Ok(json!({"status":"completed","run_id":run,"semantic_label":semantic}))

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::super::super::selected_replay::{artifact, display, measure, relative};
+use super::super::super::selected_replay::{artifact, measure, relative};
 use super::{
     charts::string, checkpoint, error, execute_engine_request_v3_with_callbacks, perpetual,
     write_json, EngineRequestExecutionV3Input, PublishInput,
@@ -190,7 +190,7 @@ fn execute(
         || result["source_bundle_id"] != manifest["bundle_id"]
         || result["source_content_hash"] != manifest["seal"]["content_hash"]
         || result["execution_spec"] != request["simulation"]["perpetual_execution_spec"]
-        || result["locator_path"] != display(&owner.join("candidate_detail_locator.json"))
+        || !crate::native_paths::matches(&result["locator_path"],&owner.join("candidate_detail_locator.json"))
     {
         return Err("Initial-hold benchmark result binding differs".into());
     }

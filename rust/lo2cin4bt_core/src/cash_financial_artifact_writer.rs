@@ -487,7 +487,7 @@ pub fn write_cash_valuation_series(
         "observed_mark_count": rows.len(),
         "row_count": rows.len(),
         "artifact_file_sha256": artifact_file_sha256,
-        "artifact_path": path,
+        "artifact_path": path.file_name().and_then(|s|s.to_str()),
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| WriterError::Io {
         stage: "valuation_manifest_encode",
@@ -750,7 +750,7 @@ pub fn write_cash_fill_lineage(
         "financial_artifact_sha256": financial_artifact_sha256,
         "artifact_file_sha256": artifact_file_sha256,
         "row_count": rows.len(),
-        "artifact_path": path,
+        "artifact_path": path.file_name().and_then(|s|s.to_str()),
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| WriterError::Io {
         stage: "lineage_manifest_encode",
@@ -1045,7 +1045,7 @@ impl CashFinancialArtifactWriter {
         fs::rename(&self.config.stage_root, &self.config.final_root)
             .map_err(|error| Self::io_error("publish_rename", error))?;
         Ok(
-            json!({"manifest":manifest,"manifest_path":self.config.final_root.join("cash_financial_events.v1.manifest.json"),
+            json!({"manifest":manifest,"manifest_path":crate::native_paths::key(&self.config.final_root.join("cash_financial_events.v1.manifest.json")),
             "manifest_sha256":digest}),
         )
     }
@@ -1094,7 +1094,7 @@ impl CashFinancialArtifactWriter {
             "row_count": self.rows_written,
             "row_bytes": self.bytes_written,
             "detail_available": true,
-            "artifact_path": artifact_path,
+            "artifact_path": artifact_path.file_name().and_then(|s|s.to_str()),
         });
         let manifest_bytes =
             serde_json::to_vec_pretty(&manifest).map_err(|error| WriterError::Io {
@@ -1595,7 +1595,7 @@ pub fn write_cash_execution_projection(
         .map_err(|error| CashFinancialArtifactWriter::io_error("projection_hash", error))?;
     let manifest = json!({"schema_version":"cash_execution_projection.v1","run_id":run_id,"candidate_id":candidate_id,
         "input_key":input_key,"financial_digest":financial_digest,"financial_artifact_sha256":financial_hash,
-        "artifact_path":path,"artifact_file_sha256":digest,"row_count":ordinal,"trade_summary":stats});
+        "artifact_path":path.file_name().and_then(|s|s.to_str()),"artifact_file_sha256":digest,"row_count":ordinal,"trade_summary":stats});
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| WriterError::Io {
         stage: "projection_manifest",
         message: error.to_string(),

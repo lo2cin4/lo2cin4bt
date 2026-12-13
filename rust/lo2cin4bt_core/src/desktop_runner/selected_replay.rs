@@ -587,10 +587,7 @@ fn publish(
     let mut replacement = Vec::new();
     for (role, reference) in &mut tables {
         let path = owner.join(format!("{role}.parquet"));
-        if Path::new(string(&reference["path"])?)
-            .canonicalize()
-            .map_err(err)?
-            != path
+        if !crate::native_paths::matches(&reference["path"],&path)
         {
             return Err("Full detail table owner differs".into());
         }
@@ -616,14 +613,8 @@ fn publish(
         canceled,
     )?;
     if record["content_hash"] != full["journal_sha256"]
-        || Path::new(string(&full["journal_path"])?)
-            .canonicalize()
-            .map_err(err)?
-            != journal
-        || Path::new(string(&full["locator_path"])?)
-            .canonicalize()
-            .map_err(err)?
-            != owner.join("candidate_detail_locator.json")
+        || !crate::native_paths::matches(&full["journal_path"],&journal)
+        || !crate::native_paths::matches(&full["locator_path"],&owner.join("candidate_detail_locator.json"))
     {
         return Err("Full detail journal or locator identity differs".into());
     }

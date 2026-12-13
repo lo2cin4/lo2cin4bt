@@ -98,8 +98,10 @@ fn full_writer_streams_bounded_batches_and_publishes_manifest() {
     let manifest_artifact_path = std::path::PathBuf::from(
         persisted_manifest["artifact_path"].as_str().unwrap(),
     );
-    assert_eq!(manifest_artifact_path, manifest.artifact_path);
-    assert!(manifest_artifact_path.is_file());
+    assert_eq!(manifest_artifact_path, std::path::Path::new("cash_financial_events.v1.parquet"));
+    let resolved = manifest.published_root.join(&manifest_artifact_path);
+    assert_eq!(resolved, manifest.artifact_path);
+    assert!(resolved.is_file());
     assert!(!manifest.published_root.join("diagnostic.txt").exists());
     let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(&manifest.artifact_path).unwrap()).unwrap().build().unwrap();
     let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();

@@ -1,4 +1,4 @@
-include!("v230_cash_open_quote_evidence.rs");
+use super::*;
 
 use lo2cin4bt_core::{execute_engine_request_v3, EngineRequestExecutionV3Input, EngineRequestV2};
 
@@ -31,10 +31,10 @@ fn strict_v2_capability() -> Value {
 }
 
 const ENGINE_REQUEST_FIXTURES: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+    "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
 );
 const EXTERNAL_FEATURE_TIME_FIXTURE: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/external-feature-time-v1.example.json"
+    "../../../../backtester/contracts/runtime/examples/external-feature-time-v1.example.json"
 );
 
 fn v2_request() -> EngineRequestV2 {

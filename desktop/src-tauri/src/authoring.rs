@@ -23,7 +23,7 @@ use crate::strategy_compiler::{self, Failure as CompilerFailure};
 const TARGET_ERROR: &str = "CONFIG target must be a JSON file directly in workspace/runs";
 const CONFLICT: &str = "CONFIG changed since it was opened; reload before saving";
 const CHANGED: &str = "CONFIG changed during validation; reload before saving";
-const TEMPLATE_STORE: &str = "workspace/wfa/parameter-review-templates.json";
+pub(crate) const TEMPLATE_STORE: &str = "workspace/wfa/parameter-review-templates.json";
 const TARGET_PATTERN: &str = "^[a-zA-Z0-9_-]+$";
 static FOLDER_TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(TARGET_PATTERN).unwrap());
 static PACKAGE_ID: LazyLock<Regex> =
@@ -661,6 +661,9 @@ fn templates(root: &Path, action: Action, payload: &Value) -> Result<Value> {
     let _guard = TEMPLATES.lock().map_err(|_| internal())?;
     let root = display_path(root).map_err(|_| internal())?;
     let path = root.join(TEMPLATE_STORE);
+    if [root.join("workspace"), root.join("workspace/wfa"), path.clone()].iter().any(|p| redirected(p)) {
+        return Err(internal());
+    }
     let mut store = match read_optional(&path).map_err(|_| internal())? {
         None => Map::new(),
         Some(bytes) => {
@@ -721,6 +724,9 @@ fn templates(root: &Path, action: Action, payload: &Value) -> Result<Value> {
     let matches = |item: &Value| trim(&stored_name(item)).to_lowercase() == key;
     let status = match action {
         Action::SaveTemplate => {
+            if !crate::read_side::valid_template(payload) {
+                return Err(bad("Invalid parameter review template"));
+            }
             items.retain(|item| !matches(item));
             let object = |key: &str| payload[key].as_object().cloned().unwrap_or_default();
             let now = Utc::now();

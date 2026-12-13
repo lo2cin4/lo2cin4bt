@@ -53,6 +53,7 @@ fn run_matrix(root: &Path, c: &Value, id: &str) -> Result<(Value, Value, Value),
     fs::write(&path, c.to_string()).unwrap();
     let result = run(
         json!({"content":c.to_string(),"repo_root":root,"run_id":id,"config_path":path,
+        "admission":crate::desktop_runner::test_admission(root,c,None),
         "config_filename":format!("{id}.json"),"server_session_id":"test","owner_pid":std::process::id()}),
         &|| false,
         &|_| {},
@@ -62,7 +63,11 @@ fn run_matrix(root: &Path, c: &Value, id: &str) -> Result<(Value, Value, Value),
     let snapshot = app.join("run_snapshots").join(id);
     let package = read_json(&app.join(format!("result_packages/{id}.json")))?;
     assert_eq!(package["status"], "committed");
-    assert_eq!(package["candidates"].as_array().unwrap().len(), 2);
+    let matrix = c["platform"]["workflow_id"] == "parameter_matrix";
+    assert_eq!(
+        package["candidates"].as_array().unwrap().len(),
+        if matrix { 2 } else { 1 }
+    );
     for file in [
         "weight_evidence.sqlite",
         "allocation_decisions.json",
@@ -99,18 +104,26 @@ fn run_matrix(root: &Path, c: &Value, id: &str) -> Result<(Value, Value, Value),
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(count, audit[key].as_array().unwrap().len() as i64);
-        assert_eq!(receipts[key]["position_id_scope"], "segment");
+        let expected = if matrix { &audit[key] } else { &audit };
+        let ledger = if matrix { &receipts[key] } else { &receipts };
+        assert_eq!(count, expected.as_array().unwrap().len() as i64);
+        let mut statement = db
+            .prepare("SELECT payload_json FROM decisions WHERE candidate_id=?1 ORDER BY ordinal")
+            .unwrap();
+        let records = statement
+            .query_map([key], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|v| serde_json::from_str::<Value>(&v.unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(json!(records), *expected);
+        assert_eq!(ledger["position_id_scope"], "segment");
         metrics[key] = json!([row["cagr"], row["sharpe"], row["max_drawdown"]]);
     }
     Ok((metrics, audit, receipts))
 }
 
-#[test]
-fn weight_matrix_publishes_distinct_candidates_and_is_prefix_and_order_invariant() {
+fn inverse_config(root: &Path) -> Value {
     use crate::static_exchange_calendars::{static_is_trading_day, StaticCalendarId};
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
     let mut c = config();
     let mut files = json!({});
     for (symbol, step) in [("AAA", 5), ("BBB", 11)] {
@@ -129,6 +142,69 @@ fn weight_matrix_publishes_distinct_candidates_and_is_prefix_and_order_invariant
     }
     c["data"]["adjusted_daily"] =
         json!({"version":1,"availability":"assumed_close","reader":"nearest","files":files});
+    c
+}
+
+pub(super) fn golden_fixture(root: &Path) {
+    run_matrix(root, &inverse_config(root), "weights-matrix").unwrap();
+}
+
+#[test]
+fn g04_weights_matrix_allocation_families() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (mut c, name) in [
+        (periodic_config(root, true), "periodic"),
+        (event_config(root), "event"),
+        (breakout_config(root), "breakout"),
+    ] {
+        let forward = run_matrix(root, &c, name).unwrap();
+        c["universe"]["symbols"].as_array_mut().unwrap().reverse();
+        let reverse = run_matrix(root, &c, &format!("{name}-reverse")).unwrap();
+        assert_eq!(forward.0, reverse.0);
+        assert_eq!(forward.1, reverse.1);
+        for (id, entry) in forward.2.as_object().unwrap() {
+            assert_eq!(entry["daily"], reverse.2[id]["daily"]);
+            let decisions = &forward.1[id];
+            match name {
+                "periodic" => check_daily(entry),
+                "event" => {
+                    assert_eq!(decisions[1]["exit_session"], "2023-12-29");
+                    assert_eq!(
+                        decisions[1]["exit_target_weights"],
+                        json!({"AAA":0.5,"BBB":0.5})
+                    );
+                }
+                "breakout" => {
+                    assert_eq!(decisions[0]["observed"], "2024-01-08");
+                    assert_eq!(decisions[0]["decision_session"], "2024-01-09");
+                    assert_eq!(decisions[0]["previous_high"], 11.0);
+                    let orders = decisions
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|r| Some((r["action"].as_str()?, r["execution"].as_str()?)))
+                        .collect::<Vec<_>>();
+                    let (a, b) = if id.ends_with("length_1") {
+                        ("2024-01-12", "2024-01-17")
+                    } else {
+                        ("2024-01-13", "2024-01-18")
+                    };
+                    assert_eq!(
+                        orders,
+                        [
+                            ("entry", "2024-01-11"),
+                            ("expiry", a),
+                            ("entry", "2024-01-16"),
+                            ("expiry", b)
+                        ]
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    let mut c = inverse_config(root);
     let compiled = strategy_compiler::compile(c.to_string().as_bytes(), true).unwrap();
     assert_eq!(compiled["candidate_count"], 2);
     assert_eq!(
@@ -138,7 +214,40 @@ fn weight_matrix_publishes_distinct_candidates_and_is_prefix_and_order_invariant
     let ids = candidate_ids(&c.to_string());
     assert_eq!(ids.len(), 2);
     let full = run_matrix(root, &c, "whole").unwrap();
-    assert_ne!(full.1[&ids[0]][0]["weights"], full.1[&ids[1]][0]["weights"]);
+    // Independent sample deviations of the last 3 and 6 simple returns
+    // through Nov 30, computed from the rational price changes above.
+    for (id, a, b, weight) in [
+        (
+            &ids[0],
+            0.08922677228530274,
+            0.09262158454430042,
+            0.5093341845870477,
+        ),
+        (
+            &ids[1],
+            0.07909615215898466,
+            0.08245623882661633,
+            0.510399371520076,
+        ),
+    ] {
+        let decision = &full.1[id][0];
+        assert_eq!(decision["signal"], "2023-11-30");
+        assert_abs_diff_eq!(
+            decision["volatility"]["AAA"].as_f64().unwrap(),
+            a,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            decision["volatility"]["BBB"].as_f64().unwrap(),
+            b,
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(
+            decision["weights"]["AAA"].as_f64().unwrap(),
+            weight,
+            epsilon = 1e-12
+        );
+    }
     assert_ne!(full.0[&ids[0]], full.0[&ids[1]]);
     c["universe"]["symbols"] = json!(["BBB", "AAA"]);
     let reverse = run_matrix(root, &c, "reverse").unwrap();
@@ -197,10 +306,7 @@ fn weight_matrix_preserves_cash_and_perpetual_authority() {
     }
 }
 
-#[test]
-fn weight_matrix_pinned_json_keeps_flat_days_and_excludes_the_signal_leg() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn breakout_config(root: &Path) -> Value {
     let mut c = config();
     let first = NaiveDate::from_ymd_opt(2024, 1, 1)
         .unwrap()
@@ -240,6 +346,14 @@ fn weight_matrix_pinned_json_keeps_flat_days_and_excludes_the_signal_leg() {
     c["allocation"] = json!({"version":1,"method":"fixed_expiry_breakout","asset":"AAA","reference":"BBB",
         "research_delay_bars":1,"lookback_sessions":2,"wait_bars":1,"hold_bars":{"param_ref":"length"}});
     c["parameter_domains"]["length"] = json!([1, 2]);
+    c
+}
+
+#[test]
+fn weight_matrix_pinned_json_keeps_flat_days_and_excludes_the_signal_leg() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let c = breakout_config(root);
     let (_, audit, receipts) = run_matrix(root, &c, "candles").unwrap();
     for id in candidate_ids(&c.to_string()) {
         let ledger = &receipts[&id];
@@ -261,9 +375,9 @@ fn weight_matrix_pinned_json_keeps_flat_days_and_excludes_the_signal_leg() {
         .contains("SHA-256"));
 }
 
-#[test]
-fn weight_matrix_binds_typed_event_ordinals_and_periods() {
-    let mut c = config();
+fn event_config(root: &Path) -> Value {
+    let mut c = inverse_config(root);
+    c["data"]["start_date"] = json!("2023-12-01");
     c["data"]["evaluation_policy"]["start_mode"] = json!("cold_start");
     c["data"]["evaluation_window"]["history_start"] = json!("2023-12-01");
     c["allocation"] = json!({"method":"calendar_event_overlay"});
@@ -271,13 +385,22 @@ fn weight_matrix_binds_typed_event_ordinals_and_periods() {
     c["rebalance"] = json!({
         "trigger":{"op":"calendar.month_nth_trading_day","ordinal":{"param_ref":"day"}},
         "event_window":{"op":"target.event_window","exit_anchor":"month_end","missing":"require_all_inputs",
-            "target":{"weights":{"AAA":1,"BBB":0}},"restore":{"version":1,"weights":{"AAA":0.5,"BBB":0.5}}}
+            "target":{"when":{"left":{"field":"close","symbol":"AAA"},"compare":"gt","right":{"value":104}},
+                "weights_if_true":{"AAA":1,"BBB":0},"weights_if_false":{"AAA":0,"BBB":1}},"restore":{"version":1,"weights":{"AAA":0.5,"BBB":0.5}}}
     });
     c["fill_model"]["actions"] = json!([
         {"signal":"entry","offset_bars":1,"price":"open","action":"set_target_weights"},
         {"signal":"exit","offset_bars":0,"price":"close","action":"set_target_weights"}
     ]);
     c["parameter_domains"] = json!({"day":{"type":"range","start":2,"end":3,"step":1}});
+    c
+}
+
+#[test]
+fn weight_matrix_binds_typed_event_ordinals_and_periods() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut c = event_config(temp.path());
+    c["data"].as_object_mut().unwrap().remove("adjusted_daily");
     let bind = |config: &Value| {
         let bytes = config.to_string();
         let compiled = strategy_compiler::compile(bytes.as_bytes(), true).unwrap();
@@ -313,4 +436,150 @@ fn weight_matrix_binds_typed_event_ordinals_and_periods() {
     let periods = bind(&c);
     assert_eq!(periods[0].allocation["period"], "month");
     assert_eq!(periods[1].allocation["period"], "year");
+}
+
+// Same five prices and exact-rational expectations as the reviewed oracle.
+// Compress the flat intervals to five consecutive auctions crossing year-end.
+const DATES: [&str; 5] = [
+    "2023-12-27",
+    "2023-12-28",
+    "2023-12-29",
+    "2024-01-02",
+    "2024-01-03",
+];
+const SYMBOLS: [&str; 5] = ["AAA", "BBB", "CCC", "DDD", "EEE"];
+fn oracle() -> Value {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../../tests/fixtures/allocation_oracle_cases.json"
+    ))
+    .unwrap();
+    assert_eq!(cases["cases"][0]["id"], "five_assets_nonzero_cost");
+    cases["cases"][0].clone()
+}
+
+fn periodic_config(root: &Path, matrix: bool) -> Value {
+    let reference = oracle();
+    let mut c = config();
+    let mut series = json!({});
+    for (i, symbol) in SYMBOLS.iter().enumerate() {
+        let mut csv = String::from("Date,Open,High,Low,Close,Adj Close,Volume\n");
+        for (j, date) in DATES.iter().enumerate() {
+            let p = &reference["prices"][j][i];
+            csv.push_str(&format!("{date},{p},{p},{p},{p},{p},1000\n"));
+        }
+        let source = pin(root, &format!("golden-{symbol}.csv"), csv);
+        series[*symbol] = json!({"kind":"adjusted_stock","source":source,"reader":"nearest","operation":"multiply_ratio"});
+    }
+    c["data"]["start_date"] = json!(DATES[0]);
+    c["data"]["end_date"] = json!("2024-01-04");
+    c["data"]["evaluation_policy"]["start_mode"] = json!("cold_start");
+    c["data"]["evaluation_window"] =
+        json!({"history_start":DATES[0],"score_start":DATES[0],"score_end":DATES[4]});
+    c["data"]["daily_inputs"] =
+        json!({"version":1,"availability":"research_assumption","series":series});
+    c["universe"]["symbols"] = json!(SYMBOLS);
+    c["risk"]["max_positions"] = json!(5);
+    c["simulation"]["account"]["starting_balance"] = json!(100);
+    c["fill_model"]["cost"]["slippage"] = json!(0.0005);
+    c["rebalance"]["trigger"]["op"] = json!("calendar.every_session");
+    c["allocation"] = json!({"version":1,"method":"periodic_weights","period":"year",
+        "weights":{"AAA":0.3,"BBB":0.1,"CCC":0.2,"DDD":0.2,"EEE":0.2}});
+    if matrix {
+        c["allocation"]["period"] = json!({"param_ref":"period"});
+        c["parameter_domains"] = json!({"period":["month","year"]});
+    } else {
+        c["platform"]["workflow_id"] = json!("single_backtest");
+        c["parameter_domains"] = json!({});
+    }
+    c
+}
+
+fn check_daily(ledger: &Value) {
+    let reference = oracle();
+    let days = ledger["daily"].as_array().unwrap();
+    assert_eq!(days.len(), 5);
+    for (i, row) in days.iter().enumerate() {
+        let values = &reference["rows"][i]["values"];
+        assert_eq!(row["date"], DATES[i]);
+        for metric in [
+            "equity_after_trade",
+            "turnover",
+            "trade_cost",
+            "cost_drag",
+            "cash_weight",
+        ] {
+            assert_abs_diff_eq!(
+                row[metric].as_f64().unwrap(),
+                values[metric]["approx"].as_f64().unwrap(),
+                epsilon = 1e-10
+            );
+        }
+        for (j, symbol) in SYMBOLS.iter().enumerate() {
+            assert_abs_diff_eq!(
+                row["target_weights"][*symbol].as_f64().unwrap(),
+                values["post_weights"][j]["approx"].as_f64().unwrap(),
+                epsilon = 1e-12
+            );
+        }
+    }
+}
+
+#[test]
+fn g03_weights_periodic_single() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (_, audit, ledger) =
+        run_matrix(root, &periodic_config(root, false), "periodic-single").unwrap();
+    assert_eq!(audit.as_array().unwrap().len(), 2);
+    assert_eq!(audit[1]["execution"], DATES[3]);
+    check_daily(&ledger);
+}
+
+#[test]
+fn g05_weights_restart_equivalence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut c = periodic_config(root, false);
+    let (_, _, split) = run_matrix(root, &c, "split").unwrap();
+    c["outputs"]["weight_receipts"]["calendar_years"] = json!(5);
+    let (_, _, whole) = run_matrix(root, &c, "whole").unwrap();
+    assert_eq!(split["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(whole["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(split["segments"][1]["prior_close"], whole["daily"][2]);
+    assert_eq!(split["daily"], whole["daily"]);
+    check_daily(&split);
+}
+
+#[test]
+fn g12_event_window_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let c = event_config(root);
+    let (_, audit, receipts) = run_matrix(root, &c, "events").unwrap();
+    for (id, signal, entry) in candidate_ids(&c.to_string())
+        .into_iter()
+        .zip(["2023-12-04", "2023-12-05"])
+        .zip(["2023-12-05", "2023-12-06"])
+        .map(|((id, signal), entry)| (id, signal, entry))
+    {
+        let event = &audit[&id][1];
+        assert_eq!(event["decision_session"], signal);
+        assert_eq!(event["entry_session"], entry);
+        assert_eq!(event["exit_session"], "2023-12-29");
+        let expected = if signal == "2023-12-05" {
+            json!({"AAA":1})
+        } else {
+            json!({"BBB":1})
+        };
+        assert_eq!(event["target_weights"], expected);
+        let daily = receipts[&id]["daily"].as_array().unwrap();
+        let held = |date: &str| {
+            daily.iter().find(|r| r["date"] == date).unwrap()["target_weights"].clone()
+        };
+        assert_eq!(
+            held(entry).as_object().unwrap().keys().collect::<Vec<_>>(),
+            expected.as_object().unwrap().keys().collect::<Vec<_>>()
+        );
+        assert_eq!(held("2023-12-29"), json!({"AAA":0.5,"BBB":0.5}));
+    }
 }

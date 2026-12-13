@@ -124,7 +124,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let submission:crate::desktop_runner::backtest::Submission=serde_json::from_value(json!({
             "repo_root":root,"config_path":std::env::var_os("LO2CIN4BT_CONFIG").unwrap().to_str().unwrap(),
-            "config_filename":"strategy_run.json","run_id":"test_ref","server_session_id":"test",
+            "admission":crate::desktop_runner::test_admission(&root,&config,None),"config_filename":"strategy_run.json","run_id":"test_ref","server_session_id":"test",
             "owner_pid":std::process::id(),"content":config.to_string()
         })).unwrap();
         let compiled = crate::desktop_runner::backtest::admit_strategy(config, None).unwrap();

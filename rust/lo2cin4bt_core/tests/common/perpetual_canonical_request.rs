@@ -1,6 +1,5 @@
-include!("perpetual_execution_contract.rs");
-#[path = "position_target_bridge.rs"]
-mod strategy_fixture;
+use super::*;
+use crate::position_target_bridge as strategy_fixture;
 
 fn canonical_request_value() -> Value {
     let mut r = strategy_fixture::request("sma");
@@ -168,7 +167,7 @@ fn canonical_request_refuses_a_second_different_prepared_model() {
 #[test]
 fn legacy_requests_do_not_gain_new_fields_or_different_hashes() {
     let fixtures: Value = serde_json::from_str(include_str!(
-        "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+        "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
     ))
     .unwrap();
     for raw in fixtures["requests"].as_array().unwrap() {

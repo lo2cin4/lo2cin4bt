@@ -184,7 +184,7 @@ impl Charts<'_> {
                 .ok_or("Missing perpetual performance")?
                 .clone();
             item.extend(json!({"Backtest_id":id,"result_type":"usdt_perpetual","Metrics_kernel":"rust_perpetual_nav_performance.v1",
-                "Native_result_hash":child["result_validation"]["result_hash"],"Native_result_path":display(&result_path),
+                "Native_result_hash":child["result_validation"]["result_hash"],"Native_result_path":result_path.to_string_lossy().replace('\\',"/"),
                 "Perpetual_performance":performance,"Trade_count":null,"Benchmark_available":false,
                 "Benchmark_unavailable_reason":if benchmark {"independent_benchmark_projection_not_supported"} else {"not_requested"},
                 "Fill_count":native["summary"]["actual_fills"],"Closed_trade_statistics_available":native["summary"]["closed_trade_statistics_available"],
@@ -214,8 +214,8 @@ impl Charts<'_> {
             let (x, y) = if let Some(path) =
                 native["artifacts"]["execution_equity_curve"]["path"].as_str()
             {
-                full_paths.push(Path::new(path));
-                nav(Path::new(path), self.canceled)?
+                full_paths.push(self.app.join(path));
+                nav(full_paths.last().unwrap(), self.canceled)?
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -237,7 +237,7 @@ impl Charts<'_> {
         )?);
         if !full_paths.is_empty() {
             let path = output.join("perpetual_metrics.parquet");
-            write_perpetual_metrics(&full_paths, &path, self.canceled)?;
+            write_perpetual_metrics(&full_paths.iter().map(|p|p.as_path()).collect::<Vec<_>>(), &path, self.canceled)?;
             self.records.push(artifact(
                 self.app,
                 &path,

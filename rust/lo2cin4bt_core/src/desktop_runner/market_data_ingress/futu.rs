@@ -515,7 +515,8 @@ mod tests {
     }
 
     #[test]
-    fn mock_tcp_paginates_then_runs_native_formula_matrix() {
+    fn g07_broker_futu_native() {
+        mock_tcp_reports_refused_api_error_and_bad_checksum();
         let listener = listen();
         let port = listener.local_addr().unwrap().port();
         std::thread::scope(|scope| {
@@ -571,7 +572,6 @@ mod tests {
         serde_json::from_value(serde_json::json!({"host":"127.0.0.1","port":port})).unwrap()
     }
 
-    #[test]
     fn mock_tcp_reports_refused_api_error_and_bad_checksum() {
         let listener = listen();
         let port = listener.local_addr().unwrap().port();

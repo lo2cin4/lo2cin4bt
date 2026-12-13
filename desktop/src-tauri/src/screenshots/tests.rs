@@ -85,11 +85,22 @@ fn capture_contracts_select_the_expected_sections() {
 }
 
 #[test]
-fn publication_checks_png_and_matches_both_manifest_schemas() {
-    assert!(!valid_png(PNG_HEADER));
-    assert!(!valid_png(b"imitation png"));
-    let png = [PNG_HEADER, b"data"].concat();
-    assert!(valid_png(&png));
+fn g16_edge_cdp_screenshot_contract() {
+    use base64::prelude::*;
+    assert_eq!((cdp::WIDTH, cdp::HEIGHT), (1920, 1080));
+    assert!(png_dimensions(PNG_HEADER).is_none());
+    assert!(png_dimensions(b"imitation png").is_none());
+    let png = BASE64_STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    assert!(cdp::matches_clip(&png, &json!({"width":1,"height":1,"scale":1})));
+    assert!(!cdp::matches_clip(&png, &json!({"width":2,"height":1,"scale":1})));
+    let plan = plan::Plan::load("usdt_perpetual", "full").unwrap();
+    let names = ["perpetual_summary","perpetual_equity_curve","perpetual_price",
+        "perpetual_trade_quality","perpetual_equity_report","perpetual_source_cost","perpetual_event_detail"];
+    assert_eq!(plan.captures.len(), names.len());
+    for (capture, section) in plan.captures.iter().zip(names) {
+        assert_eq!(capture.sections, [section]);
+        assert_eq!(capture.filename, format!("{section}.png"));
+    }
     let repo = tempfile::tempdir().unwrap();
     let request = CaptureRequest {
         run: "run".into(),
@@ -129,6 +140,13 @@ fn publication_checks_png_and_matches_both_manifest_schemas() {
         let manifest: Value =
             serde_json::from_slice(&fs::read(final_path.join("manifest.json")).unwrap()).unwrap();
         assert!(!staging_path.exists());
+        let expected = plan.captures.iter().filter(|c|c.required != Some(false)).map(|c|c.filename.as_str()).collect::<Vec<_>>();
+        assert_eq!(manifest["files"], json!(expected));
+        assert_eq!(manifest["capture_id"], response["capture_id"]);
+        for name in expected {
+            assert!(!name.contains(['/', '\\', ':']));
+            assert_eq!(png_dimensions(&fs::read(final_path.join(name)).unwrap()),Some((1,1)));
+        }
         assert_eq!(response["schema_version"], schema);
         assert_eq!(response["mosaic"], true);
         assert_eq!(response["output_dir"], wire_path(&final_path));

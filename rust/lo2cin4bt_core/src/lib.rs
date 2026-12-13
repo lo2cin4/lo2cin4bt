@@ -7,6 +7,9 @@
 #![recursion_limit = "256"]
 
 mod arrow_table;
+mod native_paths;
+#[path = "../../strategy_sources.rs"]
+mod strategy_sources;
 #[path = "../../saved_result_path.rs"]
 mod saved_result_path;
 pub mod accounting;

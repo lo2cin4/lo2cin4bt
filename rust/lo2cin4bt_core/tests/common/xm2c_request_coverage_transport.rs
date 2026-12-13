@@ -1,5 +1,5 @@
 // Reuse the certified Arrow fixture helpers without changing the legacy test.
-include!("v230_phase2_python_connector_ingress.rs");
+use super::*;
 
 #[test]
 fn request_coverage_round_trip_is_preserved_by_rust_transport() {

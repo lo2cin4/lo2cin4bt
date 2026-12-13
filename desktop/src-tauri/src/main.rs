@@ -2,6 +2,8 @@ mod artifact_coordination;
 mod authoring;
 mod benchmark_catalog;
 mod catalog;
+#[path = "../../../rust/strategy_sources.rs"]
+mod strategy_sources;
 mod copilot;
 mod gateway;
 mod http_server;

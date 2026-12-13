@@ -1,5 +1,5 @@
 // Reuse the certified atomic descriptor fixture without changing the legacy test.
-include!("v230_phase2_atomic_ingress_request.rs");
+use super::*;
 
 use lo2cin4bt_core::engine_request::{
     CalendarIdentityV1, MaterializedCoverageV1, StreamRequestCoverageV1, WindowIdentityBoundaryV1,
@@ -86,7 +86,7 @@ fn atomic_preflight_rejects_coverage_hash_tamper() {
 #[test]
 fn manifest_replay_input_rejects_coverage_identity_tamper_at_deserialize() {
     let mut value: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
+        "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
     ))
     .unwrap();
     let valid = coverage("XNYS", "America/New_York");

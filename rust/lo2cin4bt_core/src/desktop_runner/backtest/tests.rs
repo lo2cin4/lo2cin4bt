@@ -127,7 +127,13 @@ fn bundled_configs_keep_their_declared_accounts_and_candidate_order() {
 }
 
 #[test]
-fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation() {
+fn g02_perpetual_single_matrix_replay() {
+    let root = tempfile::tempdir().unwrap();
+    binance_fixture(root.path());
+    replay_perp(&root.path().join("outputs/app"));
+}
+
+fn binance_fixture(root: &std::path::Path) {
     use std::io::{BufRead, BufReader, Cursor, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -233,15 +239,33 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
         let outcome = std::panic::catch_unwind(|| {
             crate::binance_market_data_ingress::BINANCE_TEST_ORIGIN
                 .with(|origin| *origin.borrow_mut() = Some(format!("http://{address}")));
-            let root = tempfile::tempdir().unwrap();
-            let path = root.path().join("test.json");
-            let app = root.path().join("outputs/app");
+            let path = root.join("test.json");
+            let app = root.join("outputs/app");
             for (run_id, single, cancel) in [
                 ("perp-single", true, false),
                 ("perp-matrix", false, false),
+                ("perp-summary", false, false),
                 ("perp-cancel", false, true),
             ] {
                 let mut config: Value = serde_json::from_str(DROP_HOLD).unwrap();
+                let summary_only = run_id == "perp-summary";
+                if summary_only {
+                    let mut signed: Value = serde_json::from_str(PERPETUAL).unwrap();
+                    signed["data"] = config["data"].clone();
+                    signed["data"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("tradable_benchmark");
+                    signed["platform"]["workflow_id"] = json!("parameter_matrix");
+                    signed["computed_fields"][0]["period"] = json!({"param_ref":"period"});
+                    signed["parameter_domains"] = json!({"period":[5,50]});
+                    signed["fill_model"]["adjacent_bar_boundary"] =
+                        json!("close_to_next_open_proxy");
+                    signed["simulation"]["perpetual_execution_config"]["open_eligibility"] = config
+                        ["simulation"]["perpetual_execution_config"]["open_eligibility"]
+                        .clone();
+                    config = signed;
+                }
                 config["data"]["start_date"] = json!("2025-01-01T00:00:00Z");
                 config["data"]["end_date"] = json!("2025-01-02T00:00:00Z");
                 config["data"].as_object_mut().unwrap().remove("benchmark");
@@ -266,7 +290,8 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
                 std::fs::write(&path, config.to_string()).unwrap();
                 let canceled = AtomicBool::new(false);
                 let outcome = run(
-                    json!({"content":config.to_string(),"repo_root":root.path(),"run_id":run_id,
+                    json!({"content":config.to_string(),"repo_root":root,"run_id":run_id,
+                    "admission":crate::desktop_runner::test_admission(root,&config,None),
                     "config_path":path,"config_filename":"test.json","server_session_id":"test","owner_pid":std::process::id(),"owner_process_started_at":null}),
                     &|| canceled.load(Ordering::Relaxed),
                     &|event| {
@@ -318,6 +343,24 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
                 .unwrap();
                 let rows = summary["rows"].as_array().unwrap();
                 assert_eq!(rows.len(), if single { 1 } else { 2 });
+                if summary_only {
+                    for row in rows {
+                        assert_eq!(row["result_materialization"], "summary_only");
+                        if row["semantic_combo"]["period"] == 5 {
+                            // Bar 10 breaks down, bar 11 reverses. Sell .020 at
+                            // 49,975 then buy .039 at 50,025. Fees are 2.950475,
+                            // realized P&L -1, funding -.095 and final mark -.475.
+                            assert_eq!(row["fill_count"], 2);
+                            assert_abs_diff_eq!(row["final_equity"].as_f64().unwrap(), 995.479525, epsilon=1e-9);
+                        } else {
+                            // The wide SMA is still warming up during the dip.
+                            assert_eq!(row["semantic_combo"]["period"],50);
+                            assert_eq!(row["fill_count"], 0);
+                            assert_eq!(row["final_equity"].as_f64(), Some(1000.0));
+                        }
+                    }
+                    continue;
+                }
                 for row in rows {
                     assert_eq!(row["execution_backend"], "rust_perpetual_account");
                     assert_eq!(row["fill_count"], 2);
@@ -367,11 +410,80 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
                 }
             }
         });
+        crate::binance_market_data_ingress::BINANCE_TEST_ORIGIN
+            .with(|origin| *origin.borrow_mut() = None);
         stop.store(true, Ordering::Relaxed);
         if let Err(error) = outcome {
             std::panic::resume_unwind(error);
         }
     });
+}
+
+fn replay_perp(app: &std::path::Path) {
+    use crate::desktop_runner::selected_replay::{read_json, run};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let run_id = "perp-summary";
+    let id = "0123456789abcdef0123456789abcdef";
+    let candidate = "generic_perpetual_config:parameter_matrix:period_5";
+    let stable = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&json!({"source_candidate_id":candidate,"source_run_id":run_id}))
+                .unwrap()
+        )
+    );
+    let package_path = app.join(format!("result_packages/{run_id}.json"));
+    let package = read_json(&package_path).unwrap();
+    let entry = read_json(&app.join(format!("run_registry/{run_id}.json"))).unwrap();
+    let artifact = |pkg: &Value| {
+        pkg["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| {
+                a["candidate_id"] == candidate
+                    && a["artifact_type"] == "perpetual_backtest_result.v1"
+            })
+            .unwrap()
+            .clone()
+    };
+    let source = artifact(&package);
+    let original = read_json(&app.join(source["relative_path"].as_str().unwrap())).unwrap();
+    assert_eq!(original["result_materialization"], "summary_only");
+    let attempt = json!({"status":"active","batch_id":"golden","stable_key":stable,
+        "attempt_id":id,"source_run_id":run_id,"source_candidate_id":candidate,
+        "source_artifact_relative":source["relative_path"],"source_artifact_hash":source["content_hash"],
+        "immutable_provenance":entry["immutable_provenance"],"immutable_inputs":entry["immutable_inputs"]});
+    let stage = format!("selected_replay_stages/{}/{id}", &stable[..16]);
+    for path in [
+        app.join(&stage).join("request.json"),
+        app.join(format!("selected_replay_attempts/{stable}.json")),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, attempt.to_string()).unwrap();
+    }
+    let replay = run(
+        json!({"app_root":app,"stage_relative":stage,"batch_id":"golden"}),
+        &|| false,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(replay["status"], "completed");
+    let file = artifact(&read_json(&package_path).unwrap());
+    let full = read_json(&app.join(file["relative_path"].as_str().unwrap())).unwrap();
+    assert_eq!(full["summary"], original["summary"]);
+    assert_eq!(full["receipt"], original["receipt"]);
+    assert!(full["artifacts"]["execution_equity_curve"].is_object());
+    assert_eq!(full["summary"]["actual_fills"], 2);
+    let terminal = &full["summary"]["terminal"];
+    for (name, expected) in [
+        ("quantity", "19"), ("realized_pnl","-100000000"),
+        ("fees","295047500"), ("funding_net","-9500000"),
+        ("unrealized_pnl","-47500000"), ("equity","99547952500"),
+    ] {
+        assert_eq!(terminal[name], expected, "{name}");
+    }
 }
 
 #[test]
@@ -495,10 +607,11 @@ fn cancellation_during_ingress_removes_the_owned_snapshot() {
         )
         .canonicalize()
         .unwrap();
+    fs::copy(&calendar_table,root.path().join("sessions.parquet")).unwrap();
     config["data"]["session_window_authority"] = json!({
         "calendar_id":"XNYS","rules_version":"fixture-2024-v1",
         "logical_rows_hash":"5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
-        "table_path":calendar_table
+        "table_path":"sessions.parquet"
     });
     for (name, value) in [
         ("open", 100),
@@ -514,7 +627,7 @@ fn cancellation_during_ingress_removes_the_owned_snapshot() {
     fs::write(&config_path, config.to_string()).unwrap();
     let canceled = Cell::new(false);
     let outcome = run(
-        json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-cancel",
+        json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-cancel","admission":crate::desktop_runner::test_admission(root.path(),&config,None),
         "config_path":config_path,"config_filename":"single.json","server_session_id":"test",
         "owner_pid":std::process::id(),"owner_process_started_at":null}),
         &|| canceled.get(),
@@ -622,7 +735,7 @@ fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
         write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
     let result = run_with_ingress(
-        json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-yahoo",
+        json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-yahoo","admission":crate::desktop_runner::test_admission(root.path(),&config,None),
             "config_path":config_path,"config_filename":"yahoo.json","server_session_id":"test",
             "owner_pid":std::process::id(),"owner_process_started_at":null}),
         &|| false,
@@ -661,3 +774,5 @@ fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
     assert_eq!(manifest["execution_stream"]["provider_id"], "yfinance");
     assert_eq!(manifest["tables"]["execution_rows"]["row_count"], 4);
 }
+
+mod portability;

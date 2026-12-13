@@ -27,7 +27,13 @@ pub(super) fn write(
     let locator = read_json(path)?;
     // Keep the live absolute paths for the in-process projector only.
     let app_display = display(app);
-    let saved_path = |file: &str| relative(Path::new(&app_display), Path::new(file));
+    let saved_path = |file: &str| {
+        if crate::saved_result_path::relative_path(file) && file.starts_with("run_snapshots/") {
+            Ok(file.to_owned())
+        } else {
+            relative(Path::new(&app_display), Path::new(file))
+        }
+    };
     let rows = locator["candidates"]
         .as_array()
         .ok_or("Missing detail candidates")?;
@@ -85,7 +91,7 @@ pub(super) fn write(
             .as_object()
             .ok_or("Missing candidate table map")?
         {
-            let path = display(Path::new(string(&selected["path"])?));
+            let path = display(&app.join(string(&selected["path"])?));
             let mut record = tables
                 .get(role)
                 .and_then(Value::as_array)

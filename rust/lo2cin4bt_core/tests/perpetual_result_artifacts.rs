@@ -378,13 +378,11 @@ fn summary_retention_preserves_full_financial_execution_without_detail() {
 }
 
 fn preserve(path: &std::path::Path) -> PathBuf {
-    let company = PathBuf::from("C:/Company").canonicalize().unwrap();
     let source = path.canonicalize().unwrap();
-    let relative = source.strip_prefix(&company).unwrap();
-    let destination = company
-        .join(".trash")
+    let destination = source.parent().unwrap()
+        .join(".recovery")
         .join(chrono::Utc::now().format("%Y%m%d-%H%M%S%3f").to_string())
-        .join(relative);
+        .join(source.file_name().unwrap());
     assert!(!destination.exists());
     std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
     std::fs::rename(source, &destination).unwrap();

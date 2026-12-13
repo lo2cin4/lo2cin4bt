@@ -180,7 +180,7 @@ pub(super) fn collect<'a>(
         };
         let metrics = &performance["metrics"];
         let native = saved.path(&metrics["Native_result_path"])?;
-        if read_json(&native)? != *performance {
+        if read_json(&native)? != crate::native_paths::cash_performance(performance) {
             return Err("Saved cash performance differs from the engine response".into());
         }
         saved.record(&native, "cash_performance.v1")?;
@@ -216,7 +216,7 @@ pub(super) fn collect<'a>(
             .persist_noclobber(&path)
             .map_err(error)?;
         saved.record(&path, "metricstracker_parquet")?;
-        let mut metadata = metrics
+        let mut metadata = crate::native_paths::cash_performance(performance)["metrics"]
             .as_object()
             .ok_or("Missing native cash metrics")?
             .clone();

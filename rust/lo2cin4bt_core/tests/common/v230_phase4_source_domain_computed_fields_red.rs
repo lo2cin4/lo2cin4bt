@@ -16,10 +16,10 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 const ENGINE_REQUEST_FIXTURES: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+    "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
 );
 const MARKET_DATA_BUNDLE_V3_FIXTURE: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
+    "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
 );
 #[derive(Clone, Copy)]
 enum ReferenceLayout {
@@ -1311,3 +1311,6 @@ fn review_batch_window_and_identity_preflight_before_any_bundle_load() {
         identity_error.message
     );
 }
+
+#[path = "package1_field_namespace.rs"]
+mod package1_field_namespace;

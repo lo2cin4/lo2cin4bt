@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::reports::{publish_view, valuations};
 use super::{
-    checkpoint, display, error, measure, read_json, string, write_json, CandidateArtifacts,
+    checkpoint, error, measure, read_json, string, write_json, CandidateArtifacts,
     PublishInput,
 };
 use crate::desktop_runner::backtest::{ingress, IngressRunner, Submission};
@@ -375,7 +375,7 @@ pub(super) fn publish(
         benchmark: source(&hold),
     };
     let native_hold = saved.path(&bp["metrics"]["Native_result_path"])?;
-    if read_json(&native_hold)? != *bp {
+    if read_json(&native_hold)? != crate::native_paths::cash_performance(bp) {
         return Err("Saved buy-and-hold performance differs".into());
     }
     let mut files = vec![
@@ -384,6 +384,12 @@ pub(super) fn publish(
         saved.path(&bp["equity_curve"]["path"])?,
     ];
     if let Some(path) = &benchmark.external_manifest {
+        let mut receipts=Vec::new();
+        super::super::register_receipts(saved.app,path.parent().ok_or("Missing benchmark bundle")?,
+            &read_json(path)?,&mut receipts,saved.canceled)?;
+        for receipt in receipts {
+            files.push(saved.app.join(string(&receipt["relative_path"])?));
+        }
         files.push(path.clone());
     }
     for section in ["cash_ledger_result", "cash_valuation_result"] {
@@ -403,7 +409,7 @@ pub(super) fn publish(
         .iter()
         .map(|path| {
             let (size, digest) = measure(path, saved.canceled)?;
-            Ok(json!({"path":display(path),"sha256":digest,"size_bytes":size}))
+            Ok(json!({"path":super::relative(saved.app,path)?,"sha256":digest,"size_bytes":size}))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let relation = json!({"schema_version":"tradable_benchmark_relation.v1","status":"validated_account_saved",

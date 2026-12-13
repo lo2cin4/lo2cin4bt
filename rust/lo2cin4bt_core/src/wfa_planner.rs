@@ -2,9 +2,9 @@
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const EXAMPLES: &str = "backtester/contracts/strategy/examples";
+use crate::strategy_sources::strategy_source;
 const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 const FIXED: &[&str] = &[
     "fixed",
@@ -209,49 +209,6 @@ fn read_config(path: &Path) -> Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn strategy_source(
-    root: &Path,
-    wrapper: &Path,
-    reference: &str,
-) -> Result<PathBuf, String> {
-    let normalized = reference.replace('\\', "/");
-    let relative = Path::new(&normalized);
-    let examples = root.join(EXAMPLES);
-    let name = relative
-        .file_name()
-        .ok_or("Missing WFA strategy filename.")?;
-    let builtin = wrapper.parent() == Some(examples.as_path())
-        && wrapper
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("wfa-run-"));
-    let path = if builtin && relative.parent() == Some(Path::new("workspace/runs")) {
-        examples.join(name)
-    } else if builtin {
-        let parent = relative
-            .parent()
-            .and_then(Path::to_str)
-            .unwrap_or_default()
-            .replace('\\', "/");
-        if parent != EXAMPLES && parent != format!("{EXAMPLES}/wfa-support") {
-            return Err("Builtin WFA references a non-authoritative strategy.".into());
-        }
-        root.join(relative)
-    } else if relative.components().count() == 1 {
-        wrapper
-            .parent()
-            .ok_or("Missing WFA wrapper directory.")?
-            .join(relative)
-    } else {
-        root.join(relative)
-    };
-    let resolved = path.canonicalize().map_err(|error| error.to_string())?;
-    if !resolved.starts_with(root) || !resolved.is_file() || (builtin && path != resolved) {
-        return Err("Referenced strategy_run escaped its authoritative location.".into());
-    }
-    Ok(resolved)
-}
-
 pub(crate) fn strategy_lookback(strategy: &Value) -> usize {
     fn visit(value: &Value, hint: &str, domains: &Value) -> usize {
         if value["op"] == "indicator.formula" {
@@ -328,7 +285,7 @@ pub fn plan(root: &Path, wrapper: &Path, timeline: Timeline) -> Result<Value, St
     }
     let config = read_config(&wrapper)?;
     let reference = validate(&config)?;
-    let path = strategy_source(&root, &wrapper, reference)?;
+    let path = strategy_source(&root, &root, &wrapper, reference)?;
     let raw_strategy = read_config(&path)?;
     let strategy = match crate::strategy_compiler::compile_in(
         &serde_json::to_vec(&raw_strategy).map_err(|error| error.to_string())?,

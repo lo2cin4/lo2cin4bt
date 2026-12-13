@@ -291,7 +291,7 @@ struct YahooExecution<'a> {
     output: &'a Path,
     canceled: &'a dyn Fn() -> bool,
     common_available: bool,
-    receipt_paths: (&'a Path, &'a Path),
+    receipt_root: &'a Path,
 }
 
 fn yahoo_execution(
@@ -377,7 +377,7 @@ fn yahoo_execution(
         if let Some(stock) = stock.as_deref_mut() {
             stock.receipt(
                 save_chart_receipt(
-                    input.receipt_paths,
+                    input.receipt_root,
                     index,
                     false,
                     &symbol,
@@ -507,7 +507,7 @@ fn yahoo_execution(
             let sha = format!("{:x}", Sha256::digest(response.body.as_bytes()));
             stock.receipt(
                 save_chart_receipt(
-                    input.receipt_paths,
+                    input.receipt_root,
                     index,
                     true,
                     &symbol,
@@ -536,7 +536,7 @@ fn yahoo_execution(
 }
 
 fn save_chart_receipt(
-    (publication, output): (&Path, &Path),
+    publication: &Path,
     index: usize,
     tail: bool,
     symbol: &str,
@@ -553,7 +553,7 @@ fn save_chart_receipt(
     file.write_all(body.as_bytes()).map_err(err)?;
     file.sync_all().map_err(err)?;
     Ok(
-        json!({"path":output.join(name),"sha256":sha,"symbol":symbol,
+        json!({"path":name,"media_type":"application/json","sha256":sha,"symbol":symbol,
         "window":{"start":window.start.to_rfc3339(),"end_exclusive":window.end_exclusive.to_rfc3339()},
         "provider_parameters":{"interval":"1d","events":"div,splits","includeAdjustedClose":true}}),
     )
@@ -828,7 +828,7 @@ fn execute(
                     output: &execution_path,
                     canceled,
                     common_available: *common_available,
-                    receipt_paths: (&publication, &output),
+                    receipt_root: &publication,
                 },
                 transport,
                 sleep_enabled,
@@ -905,7 +905,7 @@ fn execute(
         },
         canceled,
     )?;
-    write_app_evidence(&publication, &output, &plan, provider, &manifest, &evidence)?;
+    write_app_evidence(&publication, &plan, provider, &manifest, &evidence)?;
     check_cancel(canceled)?;
     fs::rename(&publication, &output).map_err(err)?;
     Ok(
@@ -917,7 +917,6 @@ fn execute(
 
 fn write_app_evidence(
     publication: &Path,
-    output: &Path,
     plan: &IngressPlan,
     provider: &str,
     manifest: &MarketDataBundleV3,
@@ -949,8 +948,8 @@ fn write_app_evidence(
         "stale_ratio":null,"max_age_bars":null,"join_mode":"primary","calendar_id":stream.calendar_id,
         "source_audit_id":null,"warnings":[],"errors":[]
     });
-    let bundle_file = output.join(&manifest.bundle_id).join("manifest.json");
-    let execution_file = output.join(&manifest.bundle_id).join(&execution.path);
+    let bundle_file = format!("{}/manifest.json", manifest.bundle_id);
+    let execution_file = format!("{}/{}", manifest.bundle_id, execution.path);
     let physical = publication.join(&manifest.bundle_id);
     let manifest_hash = file_hash(&physical.join("manifest.json"))?;
     let execution_hash = file_hash(&physical.join(&execution.path))?;
@@ -986,7 +985,7 @@ fn write_app_evidence(
     );
     let warnings = ["Lineage status is partial; unknown claims require manual review."];
     let mut linked = vec![
-        json!({"artifact_type":"dataloader_health","path":output.join("dataloader_health.json"),"content_hash":health_hash,"status":"recorded"}),
+        json!({"artifact_type":"dataloader_health","path":"dataloader_health.json","content_hash":health_hash,"status":"recorded"}),
         json!({"artifact_type":"market_data_bundle_manifest","path":bundle_file,"content_hash":manifest_hash,"status":"recorded"}),
     ];
     let sidecars = manifest
@@ -1000,7 +999,7 @@ fn write_app_evidence(
     for table in sidecars {
         let relative = Path::new(&table.path);
         linked.push(json!({"artifact_type":table.role,
-            "path":output.join(&manifest.bundle_id).join(relative),
+            "path":format!("{}/{}",manifest.bundle_id,table.path),
             "content_hash":file_hash(&physical.join(relative))?,"status":"recorded"}));
     }
     let lineage = json!({

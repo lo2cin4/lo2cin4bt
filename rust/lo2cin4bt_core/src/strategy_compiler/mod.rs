@@ -2,7 +2,7 @@
 mod normalize;
 mod plan;
 mod schema;
-mod formula;
+pub(crate) mod formula;
 pub(crate) mod blocks;
 
 pub(crate) use plan::axis;
@@ -59,7 +59,7 @@ pub(crate) fn compile_in(
         return Err(CompileError::UnsupportedWorkflow);
     }
     let block_plan = blocks::lower(&mut raw).map_err(invalid)?;
-    formula::normalize(&mut raw, root)?;
+    let formula_sources = formula::normalize(&mut raw, root)?;
     let mut c = normalize::normalize(raw, new_account_only)?;
     let (mut plan_hash, profile, guard, axes) = plan::build(&c)?;
     if let Some(graph) = &block_plan {
@@ -87,7 +87,7 @@ pub(crate) fn compile_in(
         "symbols":request["data_requirements"]["symbols"], "provider":request["data_requirements"]["provider"],
         "request_hash":request["request_hash"],"candidate_count":summary["candidate_count"],
         "parameter_grid_summary":axes,"capability_summary":summary,"engine_request":request,
-        "normalized_config":c
+        "formula_sources":formula_sources,"normalized_config":c
     });
     if let Some(graph) = block_plan {
         response["block_plan"] = graph;

@@ -52,12 +52,12 @@ impl Query {
         }
     }
 
-    pub(super) fn preview(path: &str) -> Option<Self> {
+    pub(super) fn preview(path: &str, body: Bytes) -> Option<Self> {
         let run = path
             .strip_prefix("/api/app/metrics/")?
             .strip_suffix("/parameter-matrix/review-preview")?;
         valid_run_id(run)
-            .then(|| Self::FixedMatrix(run.to_owned(), parameter_matrix::View::Preview))
+            .then(|| Self::FixedMatrix(run.to_owned(), parameter_matrix::View::Preview(body)))
     }
 }
 
@@ -101,8 +101,7 @@ impl ResultReads {
             Query::Backtest(_, candidate, view) => backtests::project(&mut source, candidate, view),
             Query::Portfolio(_, candidate) => parameter_matrix::portfolio(&mut source, candidate),
             Query::FixedMatrix(_, view) => {
-                parameter_matrix::committed_matrix(&mut source, repo, *view)
-                    .or_else(|| parameter_matrix::fixed_matrix(&mut source, repo, *view))
+                parameter_matrix::committed_matrix(&mut source, repo, view)
             }
         }?;
         let evidence = source.evidence;

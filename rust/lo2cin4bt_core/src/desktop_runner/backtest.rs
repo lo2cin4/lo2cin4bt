@@ -17,6 +17,7 @@ pub(super) mod publication;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Submission {
+    pub(super) admission: crate::strategy_sources::Admission,
     pub(super) content: String,
     pub(super) repo_root: PathBuf,
     pub(super) product_root: Option<PathBuf>,
@@ -29,6 +30,40 @@ pub(super) struct Submission {
 }
 
 impl Submission {
+    pub(super) fn verify_compilation(&self, compiled: &Value) -> Result<(), String> {
+        if compiled["formula_sources"] != json!(self.admission.formulas) {
+            return Err("frozen_formula_mismatch: compiled definitions differ from admission".into());
+        }
+        Ok(())
+    }
+
+    // Check the original byte streams, independently of the materialized requests.
+    pub(super) fn verify_sources(&self, wrapper: Option<&std::path::Path>) -> Result<(), String> {
+        use crate::strategy_sources::digest;
+        let original = wrapper.unwrap_or(&self.config_path);
+        let mismatch = if wrapper.is_some() { "wfa_frozen_config_mismatch" } else { "frozen_config_mismatch" };
+        let bytes = std::fs::File::open(original).and_then(|file| {
+            use std::io::Read;
+            let mut bytes=Vec::new();
+            file.take(self.content.len() as u64 + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }).map_err(|_| mismatch)?;
+        let strategy = wrapper.map(|_| crate::wfa_planner::read_config_bytes(&self.config_path)).transpose().map_err(|_| mismatch)?;
+        let observed=crate::strategy_sources::Admission::new(&bytes,strategy.as_deref(),Default::default());
+        if bytes != self.content.as_bytes() || observed.config_sha256 != self.admission.config_sha256
+            || observed.strategy_sha256 != self.admission.strategy_sha256 {
+            return Err(mismatch.into());
+        }
+        for (name, expected) in &self.admission.formulas {
+            let bytes = strategy_compiler::formula::definition_bytes(&self.repo_root, name)
+                .map_err(|_| format!("frozen_formula_mismatch: {name}"))?;
+            if digest(&bytes) != *expected {
+                return Err(format!("frozen_formula_mismatch: {name}"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn product_root(&self) -> Result<PathBuf, String> {
         self.product_root.as_ref().unwrap_or(&self.repo_root)
             .canonicalize().map_err(|error| error.to_string())
@@ -350,8 +385,11 @@ fn run_with_ingress(
         .as_str()
         .ok_or("Missing strategy content")?
         .trim_start_matches('\u{feff}');
-    let raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
+    let mut raw: Value = serde_json::from_str(content).map_err(|error| error.to_string())?;
     let root = payload["repo_root"].as_str().map(std::path::Path::new);
+    if let (Some(repo),Some(path))=(root,payload["config_path"].as_str()) {
+        ingress::normalize_inputs(repo,std::path::Path::new(path),&mut raw)?;
+    }
     let compiled = match admit_strategy(raw, root) {
         Ok(compiled) => compiled,
         Err(outcome) => {
@@ -449,6 +487,7 @@ fn execute_admitted(
     }
     let submission: Submission =
         serde_json::from_value(payload).map_err(|error| error.to_string())?;
+    submission.verify_compilation(&compiled)?;
     let ingress = match ingress::plan(&submission, &candidates[0]) {
         Ok(plan) => plan,
         Err(reason) => return Err(format!("ingress_contract: {reason}")),

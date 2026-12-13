@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{created_at, valid_png, wire_path, CaptureRequest, Staging};
+use super::{created_at, png_dimensions, wire_path, CaptureRequest, Staging};
 
 const STANDARD: &str = include_str!("../../../../app/contracts/screenshot-bundle-v1.contract.json");
 const PERPETUAL: &str =
@@ -125,11 +125,11 @@ impl Plan {
                 Outcome::Captured => {
                     let path = staging.path.join(name);
                     let metadata = path.symlink_metadata()?;
-                    let mut header = [0; 9];
+                    let mut header = [0; 24];
                     if !metadata.is_file()
                         || crate::authoring::redirected(&path)
                         || fs::File::open(path)?.read_exact(&mut header).is_err()
-                        || !valid_png(&header)
+                        || png_dimensions(&header).is_none()
                     {
                         return Err(io::Error::other(format!("Invalid screenshot PNG: {name}")));
                     }

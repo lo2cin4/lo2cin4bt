@@ -532,7 +532,7 @@ impl WindowRunner<'_> {
                     engine_request: typed,
                     market_data_bundle: self.bundle.clone(),
                     market_data_bundle_root: bundle_root,
-                    artifact_output_dir: target,
+                    artifact_output_dir: target.clone(),
                     artifact_run_id: storage,
                 },
                 self.canceled,
@@ -541,7 +541,7 @@ impl WindowRunner<'_> {
         }.map_err(|error| error.to_string())?;
         checkpoint(self.canceled)?;
         if account {
-            let mut scored = score_account(&result, cash, id, (!train).then_some((start, end)), self.canceled)?;
+            let mut scored = score_account(&result, std::path::Path::new(target.as_deref().unwrap()), cash, id, (!train).then_some((start, end)), self.canceled)?;
             if let (Some(run), Some(snapshot), Some(publisher)) = (run, snapshot, publisher) {
                 publisher.publish(run.clone(), &snapshot, &request, &result, !train, self.canceled, self.progress)?;
                 scored.link = json!({"run_id":run,"backtest_id":id,"detail_available":!perpetual || !train});
@@ -589,6 +589,7 @@ impl WindowRunner<'_> {
 
 fn score_account(
     result: &Value,
+    target: &std::path::Path,
     cash: bool,
     candidate: &str,
     range: Option<(&str, &str)>,
@@ -603,7 +604,7 @@ fn score_account(
                 performance, &result["cash_native_validation"], &native["candidate_id"],
                 &native["equity_curve"]["path"], performance["Annualization"].clone(),
                 json!({"account_model":"cash_spot","accounting_backend":"rust_cash_ledger_v230",
-                    "native_performance":native,"native_trade_summary":ledger["trade_summary"],
+                    "native_performance":crate::native_paths::cash_performance(native),"native_trade_summary":ledger["trade_summary"],
                     "allocation":[],"contribution":[]}),
                 &native["wfa_viability"], "cash_wfa_viability.v1",
             )
@@ -636,7 +637,16 @@ fn score_account(
         return Err("WFA account result lacks finite performance metrics".into());
     }
     let equity = range.map(|range| {
-        account_equity(path.as_str().ok_or("Missing WFA account equity artifact")?, range, canceled)
+        let raw=path.as_str().ok_or("Missing WFA account equity artifact")?;
+        let file = if cash {
+            std::path::PathBuf::from(raw)
+        } else {
+            let owner=target.join(format!("perpetual_{}",result["perpetual_backtest_result"]["run_id"].as_str().ok_or("Missing WFA artifact owner")?));
+            let file=owner.join("execution_equity_curve.parquet");
+            if !crate::native_paths::matches(path,&file) {return Err("Invalid WFA equity path".into());}
+            file
+        };
+        account_equity(&file.to_string_lossy(), range, canceled)
     }).transpose()?.unwrap_or_default();
     Ok(Scored {
         metrics, equity, portfolio, annualization,

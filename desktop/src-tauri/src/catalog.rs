@@ -13,19 +13,7 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-pub(crate) const BUILTINS: &[&str] = &[
-    "strategy-run-btcusdt-binance-1m-sma-wide-matrix-example.json",
-    "strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
-    "strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
-    "strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
-    "strategy-run-qqq-tlt-gld-yfinance-monthly-hedge-overlay-example.json",
-    "strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
-    "strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json",
-    "strategy-run-us-etf-yfinance-daily-selection-timing-momentum-sma-example.json",
-    "strategy-run-us-sector-etf-yfinance-monthly-12-1-long-short-rotation-example.json",
-    "strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
-    "strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
-];
+pub(crate) use crate::strategy_sources::BUILTINS;
 
 static SORT_DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"20\d{6}").unwrap());
 static DATE_PREFIX: LazyLock<Regex> =

@@ -20,10 +20,10 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 const MARKET_DATA_BUNDLE_FIXTURE: &str = include_str!(
-    "../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
+    "../../../../backtester/contracts/runtime/examples/market-data-bundle-v3.example.json"
 );
 const CASH_EVIDENCE_FIXTURE: &str =
-    include_str!("fixtures/v230/cash-execution-evidence-v1.json");
+    include_str!("../fixtures/v230/cash-execution-evidence-v1.json");
 
 fn ns(value: &str) -> i64 {
     DateTime::parse_from_rfc3339(value)
@@ -678,3 +678,9 @@ fn atomic_seal_rejects_prior_capacity_from_another_instrument() {
         "expected cross-instrument capacity rejection, got {error:?}"
     );
 }
+
+#[path = "v230_cash_v2_quote_runtime.rs"]
+mod v230_cash_v2_quote_runtime;
+
+#[path = "v230_cash_v3_bar_open_proxy_causality.rs"]
+mod v230_cash_v3_bar_open_proxy_causality;

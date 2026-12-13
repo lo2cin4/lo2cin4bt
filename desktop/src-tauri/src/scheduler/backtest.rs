@@ -41,7 +41,7 @@ impl Scheduler {
                         .ok_or("Batch config filename is invalid.")?;
                     strategy_compiler::mutating_operation(
                         &repo, operation,
-                        json!({"content":content,"repo_root":repo,"product_root":product,"run_id":run_id,
+                        json!({"admission":config.admission,"content":content,"repo_root":repo,"product_root":product,"run_id":run_id,
                             "config_path":canonical,"config_filename":filename,"server_session_id":&*scheduler.session,
                             "owner_pid":std::process::id(),"owner_process_started_at":composition::process_start()}),
                         || scheduler.state.lock().unwrap().batches[&id].cancel,

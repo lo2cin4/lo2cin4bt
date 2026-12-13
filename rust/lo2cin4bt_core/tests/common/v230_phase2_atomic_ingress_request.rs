@@ -83,3 +83,6 @@ fn descriptor_preflight_rejects_aggregate_mismatch_before_io() {
     let error = validate_market_data_bundle_v3_atomic_ingress_request(&input).unwrap_err();
     assert!(error.contains("aggregate reservation does not match"));
 }
+
+#[path = "xm2c_request_coverage_atomic.rs"]
+mod xm2c_request_coverage_atomic;

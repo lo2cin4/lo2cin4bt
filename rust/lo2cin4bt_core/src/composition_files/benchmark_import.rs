@@ -42,6 +42,9 @@ pub(crate) fn run(payload: Value) -> Result<Value, String> {
     let path = result.ingress_path.clone();
     validation.result = serde_json::to_value(result).map_err(|error| error.to_string())?;
     let verified = validate_reference_ingress_artifact(validation.clone())?;
+    // The import directory owns both files. Preserve the verified hashes.
+    validation.result["ingress_path"] = json!("canonical.parquet");
+    validation.result["reference_metadata"]["source"]["path"] = json!("source.csv");
     let receipt = json!({"result":validation.result,"validation":verified});
     let file = File::open(path).map_err(|error| error.to_string())?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|error| error.to_string())?;

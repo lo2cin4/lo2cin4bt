@@ -430,7 +430,7 @@ impl CashRuntimeAuditWriter {
             "control_audit_digest": digest,
             "detail_available": detail_available,
             "artifact_file_sha256": artifact_file_sha256,
-            "artifact_path": artifact_path,
+            "artifact_path": artifact_path.as_ref().and_then(|p|p.file_name()).and_then(|s|s.to_str()),
             "request_hash": self.config.request_hash,
             "source_bundle_hash": self.config.source_bundle_hash,
             "route_key": self.config.route_key,

@@ -1,4 +1,4 @@
-include!("v230_cash_v3_bar_open_proxy_causality.rs");
+use super::*;
 
 fn scheduled_request() -> EngineRequestV2 {
     let mut raw = serde_json::to_value(v3_request()).unwrap();

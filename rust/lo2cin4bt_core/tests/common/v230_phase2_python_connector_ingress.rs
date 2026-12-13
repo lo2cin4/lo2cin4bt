@@ -987,3 +987,6 @@ fn real_rust_multi_batch_observer_progress_is_monotonic_and_equals_final_result(
     assert!(through.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(result["progress"], events.last().unwrap().clone());
 }
+
+#[path = "xm2c_request_coverage_transport.rs"]
+mod xm2c_request_coverage_transport;

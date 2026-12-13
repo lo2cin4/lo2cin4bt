@@ -188,7 +188,7 @@ pub(super) fn execute(
                 .join("perpetual_backtest_result.v1.json");
             candidate["result_materialization"] = json!("summary_only");
             candidate["detail_available"] = json!(false);
-            candidate["summary_path"] = json!(path);
+            candidate["summary_path"] = json!(crate::native_paths::key(&path));
             candidate["summary_sha256"] = json!(crate::perpetual_result_artifacts::hash_file(
                 &path, canceled
             )?);

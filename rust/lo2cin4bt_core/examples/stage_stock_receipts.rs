@@ -1,5 +1,7 @@
 //! Stage only byte-identical source files beside a relocated, sealed market bundle.
 //! The destination must be new. No path from the manifest is opened.
+#[path = "../../saved_result_path.rs"]
+mod saved_result_path;
 #[path = "../src/market_data_kernel/stock_receipts.rs"]
 mod stock_receipts;
 use serde_json::Value;

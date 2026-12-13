@@ -25,6 +25,25 @@ mod benchmark;
 mod perpetual;
 pub(in crate::desktop_runner) use benchmark::{comparison_terms, ACCOUNT_FILE};
 pub(in crate::desktop_runner) use cash::bind_stock_source;
+
+pub(in crate::desktop_runner) fn register_receipts(
+    app:&Path, bundle:&Path, manifest:&Value, records:&mut Vec<Value>, canceled:&dyn Fn()->bool
+) -> Result<(),String> {
+    use crate::market_data_kernel::stock_receipts::{location,receipts};
+    let policy=&manifest["tables"]["stock_basis_action_evidence"]["stock_price_basis_policy"];
+    if policy.is_null() {return Ok(());}
+    let root=bundle.parent().ok_or("Missing receipt owner")?;
+    let mut seen=std::collections::HashSet::new();
+    for receipt in receipts(policy)? {
+        let path=selected_replay::fenced(root,&location(receipt,root)?)?;
+        let record=selected_replay::artifact(app,&path,"stock_source_receipt",None,canceled)?;
+        if record["content_hash"]!=format!("sha256:{}",charts::string(&receipt["sha256"])?) || !seen.insert(path) {
+            return Err("Duplicate or modified provider receipt".into());
+        }
+        records.push(record);
+    }
+    Ok(())
+}
 pub(in crate::desktop_runner) use perpetual::storage_id;
 
 pub(super) fn error(value: impl std::fmt::Display) -> String {
@@ -147,9 +166,13 @@ pub(in crate::desktop_runner) fn attach_ingress_evidence(
         .ok_or("Missing lineage links")?
     {
         if link["artifact_type"] == "dataloader_health" {
-            link["path"] = json!(display(&health_path));
+            link["path"] = json!("dataloader_health.json");
+        } else {
+            link["path"] = json!(format!("market_data_bundle/{}",charts::string(&link["path"])?));
         }
     }
+    let consumed = &mut lineage["consumed_data_snapshot"]["path"];
+    *consumed = json!(format!("market_data_bundle/{}", charts::string(consumed)?));
     fs::remove_file(&lineage_path).map_err(error)?;
     write_json(&lineage_path, &lineage)?;
     Ok((health_path, lineage_path, lineage))
@@ -205,6 +228,8 @@ pub(super) fn execute(
         .as_array().into_iter().flatten()
         .map(|authority| charts::string(&authority["table_path"]).map(PathBuf::from))
         .collect::<Result<_, _>>()?;
+    submission.verify_sources(None)?;
+    checkpoint(canceled)?;
     let sealed = acquire(ingress, canceled, progress)?;
     for path in staged_calendars {
         fs::remove_file(path).map_err(error)?;
@@ -238,10 +263,10 @@ pub(super) fn execute(
     fs::create_dir_all(&managed).map_err(error)?;
     let dataloader = json!({"source":"multi_asset","start_date":candidate["data_requirements"]["start_date"],
         "asset_symbols":candidate["data_requirements"]["symbols"],"bar_time":candidate["data_requirements"]["bar_time"],
-        "stream_binding":candidate["strategy"]["stream_binding"],"__config_file_path":display(&config_path)});
+        "stream_binding":candidate["strategy"]["stream_binding"],"__config_file_path":relative(&app, &raw)?});
     let backtester = json!({"Backtest_id":candidate["strategy"]["base_strategy_id"],
-        "export_config":{"export_parquet":true,"export_csv":false,"output_dir":display(&managed)},
-        "__config_file_path":display(&config_path)});
+        "export_config":{"export_parquet":true,"export_csv":false,"output_dir":relative(&app, &managed)?},
+        "__config_file_path":relative(&app, &raw)?});
     for (name, value) in [
         ("dataloader_config.json", &dataloader),
         ("backtester_config.json", &backtester),
@@ -252,8 +277,8 @@ pub(super) fn execute(
         &snapshot.join("run_snapshot.json"),
         &json!({
             "schema_version":"1.0","contract_id":"lo2cin4bt-app-run-snapshot-v1","run_id":run,
-            "resolved_configs":{"run_config":{"config_path":display(&config_path)},
-                "strategy_run":{"config_path":display(&snapshot.join("strategy_run.json")),"schema_version":"strategy_run"},
+            "admission":submission.admission,"resolved_configs":{"run_config":{"config_path":relative(&app, &raw)?},
+                "strategy_run":{"config_path":relative(&app, &snapshot.join("strategy_run.json"))?,"schema_version":"strategy_run"},
                 "dataloader_config":dataloader,"backtester_config":backtester,"wfa_run":null},
             "contract_refs":{},"execution_plan":{},"app_runtime":{"module":"autorunner","entrypoint":"app-run-center"}
         }),
@@ -339,6 +364,8 @@ pub(super) fn execute(
         },
         canceled,
     )?;
+    checkpoint(canceled)?;
+    submission.verify_sources(None)?;
     checkpoint(canceled)?;
     transaction.commit()?;
     Ok(result)
@@ -833,6 +860,7 @@ fn publish(
     ] {
         records.push(selected_replay::artifact(app, &path, kind, None, canceled)?);
     }
+    if input.parent.is_none() { register_receipts(app,bundle_dir,&manifest,&mut records,canceled)?; }
     let mut inputs = vec![&manifest["tables"]["execution_rows"]];
     inputs.extend(
         manifest["tables"]["session_windows"]

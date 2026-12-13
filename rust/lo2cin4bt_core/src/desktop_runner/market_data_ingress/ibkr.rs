@@ -417,13 +417,10 @@ mod tests {
     }
 
     #[test]
-    fn mock_tcp_history_runs_native_backtest() {
+    fn g08_broker_ibkr_native() {
         verify_history(false);
-    }
-
-    #[test]
-    fn mock_tcp_history_runs_native_wfa_formula_sweep() {
         verify_history(true);
+        mock_tcp_reports_refused_api_errors_and_malformed_frame();
     }
 
     fn verify_history(walk_forward: bool) {
@@ -501,7 +498,6 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
     fn mock_tcp_reports_refused_api_errors_and_malformed_frame() {
         let listener = listen();
         let port = listener.local_addr().unwrap().port();

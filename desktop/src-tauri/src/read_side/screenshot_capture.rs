@@ -271,9 +271,7 @@ pub(crate) async fn screenshot_read(
             }
             ("metrics", ["parameter-matrix"]) => {
                 let view = parameter_matrix::View::parse(&params)?;
-                parameter_matrix::committed_matrix(&mut source, &repo, view)
-                    .or_else(|| parameter_matrix::saved_cash_matrix(&mut source))
-                    .or_else(|| parameter_matrix::fixed_matrix(&mut source, &repo, view))?
+                parameter_matrix::committed_matrix(&mut source, &repo, &view)?
             }
             ("metrics", ["portfolio-runs", candidate]) => {
                 parameter_matrix::portfolio(&mut source, &candidate_id(candidate)?)?

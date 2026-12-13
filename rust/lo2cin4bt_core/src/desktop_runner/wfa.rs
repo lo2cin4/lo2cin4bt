@@ -86,22 +86,19 @@ pub(crate) fn run(
         return Err("wfa_frozen_config_mismatch: wrapper changed after dispatch".into());
     }
     let product = submission.product_root()?;
-    let examples = std::path::Path::new("backtester/contracts/strategy/examples");
-    let source_root = if wrapper.parent() == Some(product.join(examples).as_path())
-        || std::path::Path::new(&reference.replace('\\', "/")).starts_with(examples) {
-        &product
-    } else {
-        &submission.repo_root
-    };
-    let strategy = wfa_planner::strategy_source(source_root, &wrapper, reference)?;
+    let strategy = crate::strategy_sources::strategy_source(&submission.repo_root, &product, &wrapper, reference)?;
     let bytes = wfa_planner::read_config_bytes(&strategy)?;
-    let raw: Value = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+    if submission.admission.strategy_sha256.as_deref() != Some(&crate::strategy_sources::digest(&bytes)) {
+        return Err("wfa_frozen_config_mismatch: strategy changed after admission".into());
+    }
+    let mut raw: Value = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
         .map_err(|error| error.to_string())?;
     if canceled() {
         return Err("WFA canceled".into());
     }
     // Relative data paths belong to the referenced strategy.
     submission.config_path = strategy;
+    backtest::ingress::normalize_inputs(&submission.repo_root,&submission.config_path,&mut raw)?;
     let admitted = match admit(&config, &submission, &raw, &bytes, canceled)? {
         Ok(admitted) => admitted,
         Err(outcome) => return Ok(outcome),
@@ -112,6 +109,7 @@ pub(crate) fn run(
             config: &config,
             wrapper_source: &wrapper,
             strategy: &admitted.strategy,
+            source_strategy: &raw,
             strategy_bytes: &bytes,
             ingress: admitted.ingress,
             candidates: admitted.candidates,
@@ -140,6 +138,7 @@ fn admit(
         Ok(compiled) => compiled,
         Err(outcome) => return Ok(Err(outcome)),
     };
+    submission.verify_compilation(&compiled)?;
     let ingress = match backtest::ingress::plan(submission, &compiled["engine_request"]) {
         Ok(plan) => plan,
         Err(reason) => return Ok(Err(rejected("ingress_contract", reason))),
@@ -183,7 +182,10 @@ fn admit(
             *target_weights(&mut variant, &config["allocation_search"]).ok_or("Missing WFA allocation target")? =
                 profile["weights"].clone();
             materialized = match backtest::admit_strategy(variant, Some(&submission.repo_root)) {
-                Ok(compiled) => compiled["engine_request"].clone(),
+                Ok(compiled) => {
+                    submission.verify_compilation(&compiled)?;
+                    compiled["engine_request"].clone()
+                },
                 Err(outcome) => return Ok(Err(outcome)),
             };
             materialized["workflow"]["workflow_id"] = request["workflow"]["workflow_id"].clone();
@@ -275,4 +277,4 @@ fn checkpoint(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

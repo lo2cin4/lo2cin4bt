@@ -21,25 +21,7 @@ pub(crate) struct OwnedTrustedSources {
     action_events:JsonLinesResultRows,
     pub rebalance_audit:JsonLinesResultRows,
     pub rebalance_trades:JsonLinesResultRows,
-    temporary_root:Option<PathBuf>,
-}
-impl Drop for OwnedTrustedSources {
-    fn drop(&mut self) {
-        if let Some(root) = &self.temporary_root {
-            // Only the exclusively created non-Company temporary holding area
-            // belongs to this owner. Company recovery entries remain durable.
-            if let Ok(path) = root.canonicalize() {
-                let inside_company = match PathBuf::from("C:/Company").canonicalize() {
-                    Ok(company) => path.starts_with(company),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(_) => true,
-                };
-                if !inside_company {
-                    let _ = fs::remove_dir_all(path);
-                }
-            }
-        }
-    }
+    _owner:tempfile::TempDir,
 }
 impl TrustedSignalTimeline {
     pub(crate) fn with_sources<T>(&self,read:impl FnOnce(TrustedTimelineView<'_>)->T)->T {
@@ -62,24 +44,18 @@ impl TrustedSignalTimeline {
                 return Err(SignalTimelineError::ArtifactExport("trusted sources have different owners".into()));
             }
         }
-        let recovered = recover_failed_artifact_stage_if_root_exists(
-            &directory,
-            std::path::Path::new("C:/Company"),
-        )
-        .map_err(SignalTimelineError::ArtifactExport)?;
-        let (target,temporary_root)=if let Some(target)=recovered {(target,None)} else {
-            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?.as_nanos();
-            let root=std::env::temp_dir().join(format!("lo2cin4bt-trusted-{}-{stamp}",std::process::id()));
-            fs::create_dir(&root).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
-            let target=root.join("spool");
-            fs::rename(&directory,&target).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
-            (target,Some(root))
-        };
+        // The scratch owner can disappear before the last reader. Place a new
+        // exclusive lease beside that owner so the transfer never crosses volumes.
+        let parent = directory.parent().and_then(|owner|owner.parent())
+            .ok_or_else(||SignalTimelineError::ArtifactExport("trusted spool has no owner".into()))?;
+        let lease = tempfile::Builder::new().prefix("lo2cin4bt-trusted-").tempdir_in(parent)
+            .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
+        let target = lease.path().join("spool");
+        fs::rename(&directory,&target).map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
         for source in [&mut events,&mut action_events,&mut rebalance_audit,&mut rebalance_trades] {
             source.rebase_after_directory_move(&directory,&target)
                 .map_err(|error|SignalTimelineError::ArtifactExport(error.to_string()))?;
         }
-        Ok(Self::Staged(std::sync::Arc::new(OwnedTrustedSources {events,action_events,rebalance_audit,rebalance_trades,temporary_root})))
+        Ok(Self::Staged(std::sync::Arc::new(OwnedTrustedSources {events,action_events,rebalance_audit,rebalance_trades,_owner:lease})))
     }
 }

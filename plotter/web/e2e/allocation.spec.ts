@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { allocationOracle } from './allocationOracle'
 const root=process.env.LO2CIN4BT_ALLOCATION_ROOT!
 const evidence=process.env.LO2CIN4BT_ALLOCATION_EVIDENCE!
 if (!root || !evidence || !process.env.LO2CIN4BT_E2E_BASE_URL || /:242[45](\/|$)/.test(process.env.LO2CIN4BT_E2E_BASE_URL)) throw new Error('Dedicated allocation server and output roots required')
@@ -72,9 +72,39 @@ test('allocation config -> real FIFO -> Rust -> saved detail -> reopen without r
  expect(detail.asset_contribution_summary.portfolio_total_return).toBeCloseTo(0.04947511432564733,11)
  expect(detail.asset_contribution_summary.total_asset_contribution).toBeCloseTo(0.049952013450930685,11)
  expect(detail.asset_contribution_summary.residual_and_compounding).toBeCloseTo(-0.000476899125283356,11)
- const oracle=spawnSync(process.env.LO2CIN4BT_ALLOCATION_PYTHON!,['-B','-m','tests.support.allocation_checks','--root',root,'--run-id',run,'--oracle',process.env.LO2CIN4BT_ALLOCATION_ORACLE!,'--detail',path.join(evidence,'browser-detail.json'),'--overview',path.join(evidence,'browser-overview.json'),'--evidence',path.join(evidence,'browser-oracle.json')],{cwd:path.resolve('../..'),encoding:'utf8'})
- save('oracle-command.json',{status:oracle.status,stdout:oracle.stdout,stderr:oracle.stderr})
- expect(oracle.status,oracle.stderr).toBe(0)
+ const oracle = allocationOracle()
+ const days = new Map<string, number>()
+ const totals = new Map<string, number>()
+ for (const row of oracle) {
+   days.set(row.date, row.nav)
+   totals.set(row.asset, (totals.get(row.asset) ?? 0) + row.contribution)
+ }
+ const curve = detail.equity_series
+ // Some detail projections include the prior closing balance as a baseline.
+ const offset = curve.length - days.size
+ expect([0, 1]).toContain(offset)
+ if (offset) {
+   expect(curve[0].value).toBe(100)
+   expect(curve[0].time.slice(0, 10) < oracle[0].date).toBe(true)
+ }
+ let i = offset
+ for (const [date, nav] of days) {
+   expect(curve[i].time.slice(0, 10)).toBe(date)
+   expect(curve[i++].value).toBeCloseTo(nav, 9)
+ }
+ expect(detail.asset_contribution_rows.map((row:any) => row.asset).sort()).toEqual([...totals.keys()].sort())
+ for (const row of detail.asset_contribution_rows) {
+   expect(row.return_contribution).toBeCloseTo(totals.get(row.asset)!, 11)
+ }
+ for (const trace of allocation) {
+   const values = new Map(oracle.filter(row => row.asset === trace.name).map(row => [row.date, row.weight]))
+   expect(trace.x.length).toBeGreaterThan(0)
+   expect(trace.x).toHaveLength(trace.y.length)
+   trace.x.forEach((date:string, index:number) => {
+     expect(trace.y[index]).toBeCloseTo(values.get(date.slice(0, 10))!, 11)
+   })
+ }
+ save('browser-oracle.json',{run_id:run, candidate, days:days.size, contributions:Object.fromEntries(totals)})
  const before=inventory()
  const jobsBefore=await (await request.get(`/api/app/batches/${submitted.batch_id}`)).json()
  await page.goto('/run-center')

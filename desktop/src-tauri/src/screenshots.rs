@@ -206,8 +206,13 @@ fn request_bool(value: &Value) -> Option<bool> {
     }
 }
 
-fn valid_png(bytes: &[u8]) -> bool {
-    bytes.len() > PNG_HEADER.len() && bytes.starts_with(PNG_HEADER)
+fn png_dimensions(bytes: &[u8]) -> Option<(u64, u64)> {
+    if !bytes.starts_with(PNG_HEADER) || bytes.get(8..16)? != b"\0\0\0\rIHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    (width > 0 && height > 0).then_some((width.into(), height.into()))
 }
 
 struct Staging {
@@ -291,28 +296,15 @@ impl Drop for Staging {
         {
             return;
         }
-        if let Ok(company) = Path::new("C:/Company").canonicalize() {
-            if let Ok(relative) = self.path.strip_prefix(&company) {
-                let trash = company.join(".trash");
-                if trash.canonicalize().is_ok_and(|path| path == trash) {
-                    if let Ok(slot) = tempfile::Builder::new()
-                        .prefix("screenshot-")
-                        .tempdir_in(trash)
-                    {
-                        let destination = slot.path().join(relative);
-                        if destination
-                            .parent()
-                            .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
-                            && fs::rename(&self.path, destination).is_ok()
-                        {
-                            let _ = slot.keep();
-                            return;
-                        }
-                    }
+        // Reserve a sibling recovery slot on the same volume. Never replace a
+        // published capture or delete staging when recovery cannot be verified.
+        if let Some(parent) = self.path.parent() {
+            if let Ok(slot) = tempfile::Builder::new().prefix(".failed-").tempdir_in(parent) {
+                if fs::rename(&self.path, slot.path().join("capture")).is_ok() {
+                    let _ = slot.keep();
                 }
             }
         }
-        let _ = fs::remove_dir_all(&self.path);
     }
 }
 

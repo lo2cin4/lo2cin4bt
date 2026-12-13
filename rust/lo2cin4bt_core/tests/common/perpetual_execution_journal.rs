@@ -1,4 +1,4 @@
-include!("perpetual_order_lifecycle.rs");
+use super::*;
 
 const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

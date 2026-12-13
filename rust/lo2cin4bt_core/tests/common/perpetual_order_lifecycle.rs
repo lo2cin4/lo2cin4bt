@@ -315,3 +315,9 @@ fn signed_target_sizing_is_strategy_independent_and_flattening_is_exact_at_refer
     m.activate(market("flat", 50, 10000, 10)).unwrap();
     assert_eq!(m.perpetual_snapshot().unwrap().account.quantity, 0);
 }
+
+#[path = "perpetual_execution_journal.rs"]
+mod perpetual_execution_journal;
+
+#[path = "perpetual_result_receipt.rs"]
+mod perpetual_result_receipt;

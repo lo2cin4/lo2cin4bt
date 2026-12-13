@@ -333,7 +333,7 @@ pub(super) fn write_performance(request: &EngineRequestV2, manifest: &MarketData
     if let Some(metadata) = portfolio_metadata {
         for (key, value) in metadata.as_object().ok_or_else(||fail("portfolio metadata must be an object".into()))? { result[key] = value.clone(); }
     }
-    std::fs::write(root.join("cash_performance.v1.json"),serde_json::to_vec_pretty(&result).map_err(|e|fail(e.to_string()))?).map_err(|e|fail(e.to_string()))?;
+    std::fs::write(root.join("cash_performance.v1.json"),serde_json::to_vec_pretty(&crate::native_paths::cash_performance(&result)).map_err(|e|fail(e.to_string()))?).map_err(|e|fail(e.to_string()))?;
     Ok(result)
 }
 

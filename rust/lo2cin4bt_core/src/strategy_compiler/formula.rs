@@ -3,6 +3,7 @@ use crate::formula_indicator::{parameter, validate, MAX_EXPRESSION_BYTES};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -13,11 +14,12 @@ struct Definition {
     params: serde_json::Map<String, Value>,
 }
 
-pub(super) fn normalize(config: &mut Value, root: &Path) -> Result<(), CompileError> {
+pub(crate) fn normalize(config: &mut Value, root: &Path) -> Result<BTreeMap<String, String>, CompileError> {
+    let mut sources = BTreeMap::new();
     let defaults = config["params"].clone();
     let domains = config["parameter_domains"].clone();
     let Some(fields) = config["computed_fields"].as_array_mut() else {
-        return Ok(());
+        return Ok(sources);
     };
     for field in fields {
         if field["type"] != "formula"
@@ -27,10 +29,10 @@ pub(super) fn normalize(config: &mut Value, root: &Path) -> Result<(), CompileEr
             continue;
         }
         let name = field["name"].as_str().unwrap_or_default().to_owned();
-        normalize_field(field, root, &defaults, &domains)
+        normalize_field(field, root, &defaults, &domains, &mut sources)
             .map_err(|error| invalid(format!("formula {name}: {error}")))?;
     }
-    Ok(())
+    Ok(sources)
 }
 
 fn normalize_field(
@@ -38,6 +40,7 @@ fn normalize_field(
     root: &Path,
     defaults: &Value,
     domains: &Value,
+    sources: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     let object = field.as_object_mut().ok_or("formula must be an object")?;
     if object.keys().any(|key| {
@@ -60,10 +63,16 @@ fn normalize_field(
                 .into(),
             params: Default::default(),
         },
-        (None, Some(definition)) => read_definition(
-            root,
-            definition.as_str().ok_or("definition must be a name")?,
-        )?,
+        (None, Some(definition)) => {
+            let name = definition.as_str().ok_or("definition must be a name")?;
+            let name = name.strip_suffix(".json").unwrap_or(name);
+            let bytes = definition_bytes(root, name)?;
+            let digest = crate::strategy_sources::digest(&bytes);
+            if sources.insert(name.into(), digest.clone()).is_some_and(|prior| prior != digest) {
+                return Err("formula changed during compilation".into());
+            }
+            serde_json::from_slice(&bytes).map_err(|err| err.to_string())?
+        },
         _ => return Err("supply one expression or definition".into()),
     };
     let mut params = spec.params;
@@ -103,8 +112,7 @@ fn normalize_field(
     Ok(())
 }
 
-fn read_definition(root: &Path, name: &str) -> Result<Definition, String> {
-    let name = name.strip_suffix(".json").unwrap_or(name);
+pub(crate) fn definition_bytes(root: &Path, name: &str) -> Result<Vec<u8>, String> {
     if name.is_empty()
         || name.len() > 96
         || !name
@@ -122,7 +130,7 @@ fn read_definition(root: &Path, name: &str) -> Result<Definition, String> {
         .join(format!("{name}.json"))
         .canonicalize()
         .map_err(|err| format!("definition {name}: {err}"))?;
-    if !dir.starts_with(&root) || file.parent() != Some(dir.as_path()) {
+    if dir != root.join("workspace/indicators/custom") || file != dir.join(format!("{name}.json")) {
         return Err("formula definition resolves outside its workspace directory".into());
     }
     let limit = (MAX_EXPRESSION_BYTES * 4) as u64;
@@ -133,5 +141,5 @@ fn read_definition(root: &Path, name: &str) -> Result<Definition, String> {
     if data.len() as u64 > limit {
         return Err("formula definition exceeds its byte limit".into());
     }
-    serde_json::from_slice(&data).map_err(|err| err.to_string())
+    Ok(data)
 }

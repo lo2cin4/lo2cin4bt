@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 pub(crate) fn request(kind: &str) -> EngineRequestV2 {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
+        "../../../../backtester/contracts/runtime/examples/engine-request-profile-fixtures-v2.json"
     ))
     .unwrap();
     let mut r: EngineRequestV2 = serde_json::from_value(fixture["requests"][0].clone()).unwrap();

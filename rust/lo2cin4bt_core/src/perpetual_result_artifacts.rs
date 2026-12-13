@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use crate::native_paths;
 
 // Optional transport-only observation; no timing enters financial artifacts.
 struct PhaseObserver<'a> {
@@ -1051,7 +1052,7 @@ fn produce_retained_with_observer(
             "execution_spec":request.simulation.perpetual_execution_spec,"receipt":receipt,
             "summary":summary(&receipt,&tables,performance),"artifacts":{},
             "result_materialization":"summary_only","detail_available":false,"table_row_counts":counts,
-            "locator_path":output.join("candidate_detail_locator.json"),
+            "locator_path":native_paths::key(&output.join("candidate_detail_locator.json")),
             "validator":"sealed_perpetual_source_journal_and_tables.v1"});
         return Ok((result, Some((tables, scan))));
     }
@@ -1068,17 +1069,17 @@ fn produce_retained_with_observer(
         })?;
         artifacts.insert(
             name.clone(),
-            json!({"path":path,"row_count":rows.row_count(),"sha256":observer.run("producer_table_hash", Some(name), || hash_file(&path,canceled))?}),
+            json!({"path":native_paths::key(&path),"row_count":rows.row_count(),"sha256":observer.run("producer_table_hash", Some(name), || hash_file(&path,canceled))?}),
         );
-        paths.insert(name.clone(), vec![path.to_string_lossy().into_owned()]);
+        paths.insert(name.clone(), vec![native_paths::key(&path)]);
     }
     let locator_path = output.join("candidate_detail_locator.json");
     let result = json!({"schema_version":"perpetual_backtest_result.v1","status":"complete","run_id":run_id,
         "candidate_id":request.strategy.strategy_id,"request_id":request.request_id,"request_hash":request.request_hash,
         "source_bundle_id":manifest.bundle_id,"source_content_hash":manifest.seal.content_hash,
         "execution_spec":request.simulation.perpetual_execution_spec,"receipt":receipt,
-        "summary":summary(&receipt,&tables,performance),"artifacts":artifacts,"journal_path":journal,
-        "journal_sha256":observer.run("producer_journal_hash", None, || hash_file(&journal,canceled))?,"locator_path":locator_path,
+        "summary":summary(&receipt,&tables,performance),"artifacts":artifacts,"journal_path":native_paths::key(&journal),
+        "journal_sha256":observer.run("producer_journal_hash", None, || hash_file(&journal,canceled))?,"locator_path":native_paths::key(&locator_path),
         "validator":"sealed_perpetual_source_journal_and_tables.v1"});
     let locator = shared_locator_manifest(
         run_id,
@@ -1220,12 +1221,12 @@ fn validate_retained_with_observer(
         || result["source_content_hash"] != manifest.seal.content_hash
         || result["execution_spec"] != request.simulation.perpetual_execution_spec.clone().unwrap()
         || (!summary_only
-            && (result["journal_path"] != json!(journal)
+            && (!native_paths::matches(&result["journal_path"], &journal)
                 || result["journal_sha256"]
                     != observer.run("formal_journal_hash", None, || {
                         hash_file(&journal, canceled)
                     })?))
-        || result["locator_path"] != json!(output.join("candidate_detail_locator.json"))
+        || !native_paths::matches(&result["locator_path"], &output.join("candidate_detail_locator.json"))
         || result["validator"] != "sealed_perpetual_source_journal_and_tables.v1"
     {
         return Err(invalid("result identity differs"));
@@ -1271,15 +1272,16 @@ fn validate_retained_with_observer(
     for (name, rows) in &tables.rows {
         let rows = rows.persisted()?;
         let path = output.join(format!("{name}.parquet"));
-        if result["artifacts"][name]
-            != json!({"path":path,"row_count":rows.row_count(),"sha256":observer.run("formal_table_hash", Some(name), || hash_file(&path,canceled))?})
+        let reference = &result["artifacts"][name]["path"];
+        if !native_paths::matches(reference,&path) || result["artifacts"][name]
+            != json!({"path":reference,"row_count":rows.row_count(),"sha256":observer.run("formal_table_hash", Some(name), || hash_file(&path,canceled))?})
         {
             return Err(invalid("table reference differs"));
         }
         observer.run("formal_table_validate", Some(name), || {
             validate_result_source_parquet(&path, rows, name, canceled, progress).map_err(invalid)
         })?;
-        paths.insert(name.clone(), vec![path.to_string_lossy().into_owned()]);
+        paths.insert(name.clone(), vec![reference.as_str().unwrap().to_owned()]);
     }
     let expected_locator = shared_locator_manifest(
         run_id,
@@ -1495,7 +1497,7 @@ pub(crate) fn execute_summary_with_observer(
         vec![json!({
         "candidate_id":request.strategy.strategy_id,"candidate_index":0,"tables":{},
         "result_materialization":"summary_only","detail_available":false,
-        "summary_path":output.join("perpetual_backtest_result.v1.json"),
+        "summary_path":native_paths::key(&output.join("perpetual_backtest_result.v1.json")),
         "summary_sha256":hash_file(&output.join("perpetual_backtest_result.v1.json"),canceled)?,
         "request_hash":request.request_hash,"source_content_hash":manifest.seal.content_hash,
         "execution_spec":request.simulation.perpetual_execution_spec})],

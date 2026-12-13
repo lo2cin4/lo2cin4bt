@@ -12,11 +12,11 @@ use tokio::time::{sleep, timeout};
 
 use super::browser::Browser;
 use super::plan::{Capture, Outcome, Plan, Route};
-use super::{valid_png, CaptureRequest, NATIVE_ONLY};
+use super::{png_dimensions, CaptureRequest, NATIVE_ONLY};
 use websocket::Socket;
 
-const WIDTH: u64 = 1920;
-const HEIGHT: u64 = 1080;
+pub(super) const WIDTH: u64 = 1920;
+pub(super) const HEIGHT: u64 = 1080;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPTURE_STYLE: &str = r#"(() => {
     const style = document.createElement('style');
@@ -24,6 +24,14 @@ const CAPTURE_STYLE: &str = r#"(() => {
     document.documentElement.append(style);
 })()"#;
 const SECTION_STATE: &str = include_str!("section_state.js");
+
+pub(super) fn matches_clip(png: &[u8], clip: &Value) -> bool {
+    png_dimensions(png).is_some_and(|(width, height)| {
+        clip["width"].as_u64() == Some(width)
+            && clip["height"].as_u64() == Some(height)
+            && clip["scale"] == 1
+    })
+}
 
 pub(super) async fn capture(
     executable: &Path,
@@ -410,7 +418,7 @@ impl Page {
         let png = result["data"]
             .as_str()
             .and_then(|encoded| BASE64_STANDARD.decode(encoded).ok())
-            .filter(|png| valid_png(png))
+            .filter(|png| matches_clip(png, &bounds["clip"]))
             .ok_or_else(|| io::Error::other("Chromium returned an invalid screenshot PNG"))?;
         if capture.required.is_some()
             && self.ready(url, request, capture, "measure").await?["state"] != "ready"
