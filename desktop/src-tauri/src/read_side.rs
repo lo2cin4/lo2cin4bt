@@ -8,6 +8,9 @@ mod ordered_json;
 mod parameter_matrix;
 mod result_reads;
 mod result_responses;
+#[path = "../../../rust/saved_result_path.rs"]
+mod saved_result_path;
+pub(crate) use saved_result_path::relative_path;
 mod registry;
 mod screenshot_capture;
 pub(crate) mod selected_replay;
@@ -15,7 +18,7 @@ mod series;
 mod wfa;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -335,15 +338,6 @@ pub(crate) fn valid_run_id(run: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
 }
 
-pub(crate) fn relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.contains(['\\', ':', '\0'])
-        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
-        && Path::new(path)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-}
-
 fn decode(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice(bytes).ok()
 }
@@ -593,6 +587,8 @@ mod tests {
     use serde_json::json;
     use std::fs;
 
+    mod relocation;
+
     const RUN: &str = "20261208_10c18341654a";
 
     fn app_root(temp: &tempfile::TempDir) -> std::path::PathBuf {
@@ -808,8 +804,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wfa_dashboard_checks_committed_sources_and_invalidates_cached_reply() {
+    #[tokio::test]
+    async fn wfa_dashboard_checks_committed_sources_and_invalidates_cached_reply() {
         let temp = tempfile::tempdir().unwrap();
         let root = app_root(&temp);
         let config = format!("run_snapshots/{RUN}/wfa_run.json");
@@ -873,6 +869,12 @@ mod tests {
                 ],
             ),
         );
+        assert_eq!(decode(&reader.get(&root, RUN).unwrap()).unwrap(), expected);
+        let route = format!("/api/app/wfa/{RUN}/dashboard");
+        let original = relocation::response(temp.path(), &route).await;
+        let moved = relocation::move_outputs(temp.path());
+        assert_eq!(relocation::response(moved.path(), &route).await, original);
+        let root = moved.path().canonicalize().unwrap().join("outputs/app");
         assert_eq!(decode(&reader.get(&root, RUN).unwrap()).unwrap(), expected);
         fs::write(root.join(parquet), b"changed source").unwrap();
         assert!(reader.get(&root, RUN).is_none());

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::super::super::selected_replay::{artifact, display, measure};
+use super::super::super::selected_replay::{artifact, display, measure, relative};
 use super::{
     charts::string, checkpoint, error, execute_engine_request_v3_with_callbacks, perpetual,
     write_json, EngineRequestExecutionV3Input, PublishInput,
@@ -212,13 +212,13 @@ fn execute(
         })
     }) {
         let record = artifact(input.app, &path, ACCOUNT_FILE, None, canceled)?;
-        files.push(json!({"path":display(&path),"sha256":record["content_hash"]}));
+        files.push(json!({"path":record["relative_path"],"sha256":record["content_hash"]}));
         records.push(record);
     }
     let native_path = owner.join(RESULT);
     let binding = json!({"run_id":input.submission.run_id,"candidate_id":id,
         "request_hash":result["request_hash"],"result_hash":validation["result_hash"],
-        "native_result_path":display(&native_path)});
+        "native_result_path":relative(input.app, &native_path)?});
     Ok(HoldAccount { binding, files })
 }
 
@@ -272,7 +272,6 @@ pub(super) fn publish(
             }
         };
         let id = string(&native["candidate_id"])?;
-        let primary_path = Path::new(string(&native["locator_path"])?).with_file_name(RESULT);
         let primary_record = records
             .iter()
             .find(|entry| {
@@ -286,7 +285,7 @@ pub(super) fn publish(
             "source_bundle_id":manifest["bundle_id"],"source_content_hash":manifest["seal"]["content_hash"],
             "window":window,"benchmark":account.binding,"files":account.files,
             "primary":{"run_id":input.submission.run_id,"candidate_id":id,"request_hash":native["request_hash"],
-                "result_hash":child["result_validation"]["result_hash"],"native_result_path":display(&primary_path),
+                "result_hash":child["result_validation"]["result_hash"],"native_result_path":primary_record["relative_path"],
                 "native_file_sha256":primary_record["content_hash"]}});
         let path = root.join(format!(
             "relation_{}/parent_relation.json",

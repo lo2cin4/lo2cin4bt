@@ -3,8 +3,8 @@ use std::path::Path;
 
 use serde_json::{json, value::RawValue, Map, Value};
 
-use super::filesystem::read;
-use super::metrics::verified_bytes;
+use super::metrics::{optional_bytes, verified_bytes};
+use super::saved_result_path::snapshot_relative;
 use super::series::{track, track_optional, Evidence};
 use super::{decode, exact_json_numbers, Package};
 
@@ -50,10 +50,11 @@ pub(super) fn metadata(
         return Some(output);
     }
     let snapshot = root.join("run_snapshots").join(run);
-    let index = snapshot_json(root, &snapshot.join("backtest_result_index.json"), evidence)?;
+    let index = snapshot_json(root, &snapshot.join("backtest_result_index.json"), package, evidence)?;
     let matrix = snapshot_json(
         root,
         &snapshot.join("cash_matrix_validation.json"),
+        package,
         evidence,
     )?;
     let single = if matrix["schema_version"] == "cash_matrix_validation.v1" {
@@ -65,6 +66,7 @@ pub(super) fn metadata(
         snapshot_json(
             root,
             &snapshot.join("cash_ledger_validation.json"),
+            package,
             evidence,
         )?
     };
@@ -96,9 +98,11 @@ pub(super) fn metadata(
         {
             return None;
         }
-        let curve = Path::new(native["table_paths"]["equity_curve"].as_str()?)
-            .canonicalize()
-            .ok()?;
+        let relative = snapshot_relative(native["table_paths"]["equity_curve"].as_str()?, run)?;
+        if !relative.starts_with(&format!("run_snapshots/{run}/managed_artifacts/")) {
+            return None;
+        }
+        let curve = root.join(relative);
         let performance = curve.with_file_name("cash_performance.v1.json");
         let stamp = track(root, &performance, evidence)?;
         let (raw, record) = verified_bytes(root, &performance, stamp, package)?;
@@ -174,10 +178,10 @@ fn performance_authority(raw: &[u8]) -> Option<Value> {
     Some(Value::Object(result))
 }
 
-fn snapshot_json(root: &Path, path: &Path, evidence: &mut Evidence) -> Option<Value> {
-    match track_optional(root, path, evidence)? {
-        Some(stamp) => {
-            let raw = read(root, path, stamp)?;
+fn snapshot_json(root: &Path, path: &Path, package: &Package, evidence: &mut Evidence) -> Option<Value> {
+    let stamp = track_optional(root, path, evidence)?;
+    match optional_bytes(root, path, stamp, package)? {
+        Some(raw) => {
             let value = decode(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))?;
             value.is_object().then_some(value)
         }

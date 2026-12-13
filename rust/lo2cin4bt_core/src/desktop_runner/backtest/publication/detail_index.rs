@@ -6,7 +6,7 @@ use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter;
 use serde_json::{json, Map, Value};
 
-use super::super::super::selected_replay::{artifact, display};
+use super::super::super::selected_replay::{artifact, display, relative};
 use super::{charts::string, checkpoint, error, read_json};
 
 pub(super) struct DetailIndex {
@@ -25,6 +25,9 @@ pub(super) fn write(
     canceled: &dyn Fn() -> bool,
 ) -> Result<DetailIndex, String> {
     let locator = read_json(path)?;
+    // Keep the live absolute paths for the in-process projector only.
+    let app_display = display(app);
+    let saved_path = |file: &str| relative(Path::new(&app_display), Path::new(file));
     let rows = locator["candidates"]
         .as_array()
         .ok_or("Missing detail candidates")?;
@@ -69,7 +72,7 @@ pub(super) fn write(
             ids.push(id);
             indices.push(index);
             roles.push("verified_summary");
-            paths.push(display(Path::new(string(&row["summary_path"])?)));
+            paths.push(saved_path(&display(Path::new(string(&row["summary_path"])?)))?);
             counts.push(1);
             kinds.push("verified_summary");
             available.push(false);
@@ -98,7 +101,7 @@ pub(super) fn write(
             ids.push(id);
             indices.push(index);
             roles.push(role.as_str());
-            paths.push(path);
+            paths.push(saved_path(&path)?);
             counts.push(count);
             kinds.push("table");
             available.push(true);
@@ -164,7 +167,7 @@ pub(super) fn write(
     )?;
     let metadata = json!({"schema_version":"shared_matrix_artifact_metadata.v2",
         "storage_run_id":run,"candidate_count":candidates,"index_schema":"candidate_detail_index.v1",
-        "index_path":display(&index),"index_content_hash":record["content_hash"],
+        "index_path":record["relative_path"],"index_content_hash":record["content_hash"],
         "hash_algorithm":"sha256","reader":"shared_backtest_detail_reader.v1"});
     Ok(DetailIndex {
         metadata,

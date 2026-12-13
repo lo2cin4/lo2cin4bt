@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use super::super::super::selected_replay::{artifact, display, write_json};
+use super::super::super::selected_replay::{artifact, write_json};
 use super::charts::{ranked, Charts};
 use super::checkpoint;
 
@@ -321,7 +321,7 @@ pub(super) fn publish(
         "selected_representative_mode":if heatmap {"fixed"} else {"ranked_table"},
         "future_live_search_config":{"label":"Saved parameter review","source_filename":"portfolio metrics artifacts",
             "mode":"post_run_review","note":"Descriptive in-sample research over saved candidates only; no optimizer or independent validation executed."},
-        "artifact_source_refs":[display(&charts.snapshot.join("portfolio_matrix_summary.json"))],
+        "artifact_source_refs":[format!("run_snapshots/{}/portfolio_matrix_summary.json", charts.run)],
         "research_projection_version":"saved_candidate_research.v1","plateau_summary":plateau,
         "ranking_config":{"weights":{"sharpe_weight":1.0,"plateau_weight":0.35,"drawdown_penalty_weight":0.3},
             "sort_priority":RANK_PRIORITY,"profile":"balanced"},

@@ -7,6 +7,8 @@
 #![recursion_limit = "256"]
 
 mod arrow_table;
+#[path = "../../saved_result_path.rs"]
+mod saved_result_path;
 pub mod accounting;
 pub mod rebalance_policy;
 mod artifact_tables;

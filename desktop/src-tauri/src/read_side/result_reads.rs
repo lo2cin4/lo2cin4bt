@@ -6,7 +6,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
 use super::filesystem::read;
-use super::metrics::verified_json;
+use super::metrics::{optional_bytes, verified_json};
 use super::series::{track, track_optional, unchanged, Evidence};
 use super::{
     backtests, decode, exact_json_numbers, manifest, parameter_matrix, query_params, valid_run_id,
@@ -187,10 +187,10 @@ impl<'a> Source<'a> {
     }
 
     pub(super) fn optional_json(&mut self, path: &Path) -> Option<Option<Value>> {
-        let Some(stamp) = track_optional(self.root, path, &mut self.evidence)? else {
+        let stamp = track_optional(self.root, path, &mut self.evidence)?;
+        let Some(raw) = optional_bytes(self.root, path, stamp, &self.package)? else {
             return Some(None);
         };
-        let raw = read(self.root, path, stamp)?;
         let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw);
         exact_json_numbers(raw)?;
         Some(Some(decode(raw)?))

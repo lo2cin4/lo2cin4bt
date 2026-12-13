@@ -130,7 +130,6 @@ fn bundled_configs_keep_their_declared_accounts_and_candidate_order() {
 fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation() {
     use std::io::{BufRead, BufReader, Cursor, Write};
     use std::net::TcpListener;
-    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -302,10 +301,9 @@ fn binance_http_seals_and_commits_single_and_matrix_and_rolls_back_cancellation(
                 let read = super::super::selected_replay::read_json;
                 let registry = read(&app.join(format!("run_registry/{run_id}.json"))).unwrap();
                 let package = read(&app.join(format!("result_packages/{run_id}.json"))).unwrap();
-                let manifest = read(Path::new(
-                    registry["market_data_bundle_manifest"].as_str().unwrap(),
-                ))
-                .unwrap();
+                let locator = registry["market_data_bundle_manifest"].as_str().unwrap();
+                assert!(crate::saved_result_path::relative_path(locator));
+                let manifest = read(&app.join(locator)).unwrap();
                 assert_eq!(
                     manifest["execution_stream"]["account_inputs"]["mark_interval"],
                     "1h"
@@ -548,7 +546,6 @@ fn cancellation_during_ingress_removes_the_owned_snapshot() {
 fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::path::Path;
     use std::time::{Duration, Instant};
 
     let root = tempfile::tempdir().unwrap();
@@ -658,10 +655,9 @@ fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
     assert_eq!(registry["status"], "completed");
     assert_eq!(package["status"], "committed");
     assert_eq!(package["candidates"].as_array().unwrap().len(), 1);
-    let manifest = super::super::selected_replay::read_json(Path::new(
-        registry["market_data_bundle_manifest"].as_str().unwrap(),
-    ))
-    .unwrap();
+    let locator = registry["market_data_bundle_manifest"].as_str().unwrap();
+    assert!(crate::saved_result_path::relative_path(locator));
+    let manifest = super::super::selected_replay::read_json(&app.join(locator)).unwrap();
     assert_eq!(manifest["execution_stream"]["provider_id"], "yfinance");
     assert_eq!(manifest["tables"]["execution_rows"]["row_count"], 4);
 }

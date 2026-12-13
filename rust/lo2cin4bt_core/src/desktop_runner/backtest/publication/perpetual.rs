@@ -177,11 +177,11 @@ pub(super) fn collect<'a>(
             {
                 return Err(format!("Perpetual artifact differs for {role}"));
             }
-            paths.insert(role.clone(), json!(display(&file)));
+            paths.insert(role.clone(), record["relative_path"].clone());
             let parts = tables.entry(role.clone()).or_insert_with(|| json!([]));
             parts.as_array_mut().unwrap().push(json!({"path":display(&file),"content_hash":record["content_hash"],
                 "byte_count":record["size_bytes"],"total_row_count":record["row_count"],"row_count":record["row_count"]}));
-            artifacts.push(display(&file));
+            artifacts.push(string(&record["relative_path"])?.to_owned());
             records.push(record);
         }
         let mode = native["result_materialization"].as_str().unwrap_or("full");
@@ -202,14 +202,11 @@ pub(super) fn collect<'a>(
         {
             return Err("Perpetual journal identity differs".into());
         }
-        for (path, record) in [
-            (
-                &result_path,
-                artifact(app, &result_path, RESULT, Some(id), canceled)?,
-            ),
-            (&file, extra),
+        for record in [
+            artifact(app, &result_path, RESULT, Some(id), canceled)?,
+            extra,
         ] {
-            artifacts.push(display(path));
+            artifacts.push(string(&record["relative_path"])?.to_owned());
             records.push(record);
         }
         let params = &request["workflow"]["resolved_parameters"];
@@ -219,7 +216,7 @@ pub(super) fn collect<'a>(
             summary["final_equity"].clone()
         } else {
             let (time, equity) = nav(
-                Path::new(string(&paths["execution_equity_curve"])?),
+                &app.join(string(&paths["execution_equity_curve"])?),
                 canceled,
             )?;
             if time.is_empty() {

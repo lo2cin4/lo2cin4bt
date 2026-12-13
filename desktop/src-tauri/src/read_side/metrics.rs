@@ -72,8 +72,7 @@ impl Overviews {
         if !portfolio && !native_cash {
             return None;
         }
-        if let Some(generation) = stamp[3] {
-            let raw = read(root, &backtests, generation)?;
+        if let Some(raw) = optional_bytes(root, &backtests, stamp[3], &package)? {
             decode(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))?.as_object()?;
         }
         let index = verified_json(root, &index, stamp[1]?, &package)?;
@@ -159,6 +158,24 @@ pub(super) fn verified_json(
     let schema = value["schema_version"].as_str()?;
     let expected = record["schema_version"].as_str()?;
     (schema == expected).then_some(value)
+}
+
+// Older packages omitted some snapshot records. Once a record exists, a missing
+// file or a mismatched digest must never be treated as a legacy snapshot.
+pub(super) fn optional_bytes(
+    root: &Path,
+    path: &Path,
+    stamp: Option<Generation>,
+    package: &Package,
+) -> Option<Option<Vec<u8>>> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+    if package.records.iter().any(|row| row["relative_path"] == relative) {
+        return Some(Some(verified_bytes(root, path, stamp?, package)?.0));
+    }
+    match stamp {
+        Some(stamp) => Some(Some(read(root, path, stamp)?)),
+        None => Some(None),
+    }
 }
 
 pub(super) fn verified_bytes<'a>(

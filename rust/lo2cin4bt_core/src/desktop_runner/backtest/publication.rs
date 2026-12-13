@@ -12,7 +12,7 @@ use crate::engine_runtime::{
     execute_engine_request_batch_v3_with_callbacks, execute_engine_request_v3_with_callbacks,
     EngineRequestBatchExecutionV3Input, EngineRequestExecutionV3Input,
 };
-use selected_replay::{display, read_json, write_json};
+use selected_replay::{display, read_json, relative, write_json};
 
 mod charts;
 mod cash;
@@ -487,6 +487,8 @@ fn collect_portfolio<'a>(
     let mut hashes = Vec::with_capacity(count);
     let bundle = &result["artifact_bundle"];
     let paths = &bundle["bundle_paths"];
+    let mut saved_paths = json!({});
+    let mut saved_parts = json!({});
     let mut tables = serde_json::Map::new();
     let mut artifacts = Vec::new();
     for (role, path) in paths
@@ -496,6 +498,7 @@ fn collect_portfolio<'a>(
         let single = vec![path.clone()];
         let parts = bundle["bundle_parts"][role].as_array().unwrap_or(&single);
         let mut refs = Vec::new();
+        let mut part_keys = Vec::new();
         for part in parts {
             let path = Path::new(charts::string(part)?);
             if !path.canonicalize().map_err(error)?.starts_with(managed) {
@@ -512,8 +515,19 @@ fn collect_portfolio<'a>(
             let record = selected_replay::artifact(app, path, kind, None, canceled)?;
             refs.push(json!({"path":display(path),"content_hash":record["content_hash"],
                 "byte_count":record["size_bytes"],"total_row_count":record["row_count"],"row_count":record["row_count"]}));
+            let key = charts::string(&record["relative_path"])?;
+            artifacts.push(key.to_owned());
+            if part == &paths[role] {
+                saved_paths[role] = json!(key);
+            }
+            part_keys.push(key.to_owned());
             records.push(record);
-            artifacts.push(display(path));
+        }
+        if saved_paths[role].is_null() {
+            return Err("Primary table is not a committed part".into());
+        }
+        if bundle["bundle_parts"][role].is_array() {
+            saved_parts[role] = json!(part_keys);
         }
         tables.insert(role.clone(), json!(refs));
     }
@@ -535,7 +549,7 @@ fn collect_portfolio<'a>(
         canceled,
     )?;
     fs::remove_file(locator).map_err(error)?;
-    artifacts.push(display(Path::new(charts::string(&metadata["index_path"])?)));
+    artifacts.push(charts::string(&metadata["index_path"])?.to_owned());
     records.push(record);
     let mut bundle = bundle.clone();
     bundle
@@ -543,6 +557,10 @@ fn collect_portfolio<'a>(
         .ok_or("Invalid engine bundle")?
         .remove("locator_path");
     bundle["candidate_index_path"] = metadata["index_path"].clone();
+    bundle["bundle_paths"] = saved_paths.clone();
+    if bundle["bundle_parts"].is_object() {
+        bundle["bundle_parts"] = saved_parts;
+    }
     bundle["candidate_index_content_hash"] = metadata["index_content_hash"].clone();
     bundle["candidate_index_schema"] = metadata["index_schema"].clone();
     for request in requests {
@@ -596,7 +614,7 @@ fn collect_portfolio<'a>(
         candidate_config["resolved_params"] = params.clone();
         canonical_candidates.push(json!({"schema_version":"multi_asset_portfolio_export.v1",
             "artifact_type":"multi_asset_portfolio_backtest","strategy_id":id,"run_id":id,
-            "config":candidate_config,"table_paths":paths,"row_counts":report["table_row_counts"],"summary":row,
+            "config":candidate_config,"table_paths":saved_paths,"row_counts":report["table_row_counts"],"summary":row,
             "run_validation":{"status":"valid","result_validation":report,"rust_artifact_bundle":bundle},"result_materialization":materialization}));
         rows.push(row);
     }
@@ -628,7 +646,7 @@ fn collect_portfolio<'a>(
         index_rows,
         reports,
         hashes,
-        paths: paths.clone(),
+        paths: saved_paths,
         artifacts,
         metadata,
         candidate_tables,
@@ -711,7 +729,7 @@ fn publish(
         benchmark::publish(&input, &managed, &manifest, &mut records, canceled)?;
     }
     let market_ref = json!({"schema_version":"market_data_bundle.v3","bundle_id":sealed["bundle_id"],
-        "content_hash":sealed["content_hash"],"manifest_path":display(manifest_path)});
+        "content_hash":sealed["content_hash"],"manifest_path":relative(app, manifest_path)?});
     let validation = json!({"schema_version":"result_validation_batch.v1","status":"valid",
         "validated_results":count,"result_hashes":hashes,"reports":reports});
     let index = json!({"schema_version":"1.0","contract_id":"lo2cin4bt-app-backtest-result-index-v1",
@@ -935,13 +953,13 @@ fn publish(
         "execution_bar_spec":stream["bar_spec"],"strategy_mode":"auto","config_filename":submission.config_filename,
         "semantic_label":semantic,"display_label":label,"run_type":config["platform"]["run_type"],
         "is_default":config["platform"]["is_default"] == true,
-        "config_snapshot_dir":display(snapshot),"artifact_manifest_path":display(&artifact_path),
-        "stage_status_path":display(&stage_path),"dataloader_health_path":display(&health_path),
-        "data_lineage_manifest_path":display(&lineage_path),"lineage_status":lineage["lineage_status"],
+        "config_snapshot_dir":relative(app, snapshot)?,"artifact_manifest_path":relative(app, &artifact_path)?,
+        "stage_status_path":relative(app, &stage_path)?,"dataloader_health_path":relative(app, &health_path)?,
+        "data_lineage_manifest_path":relative(app, &lineage_path)?,"lineage_status":lineage["lineage_status"],
         "warning_count":0,"error_count":0,"warnings":[],"errors":[],"current_stage":"app_export",
         "current_stage_message":"Registry and manifests written","owner_pid":submission.owner_pid,
         "owner_process_started_at":submission.owner_process_started_at,"market_data_bundle_id":sealed["bundle_id"],
-        "market_data_bundle_hash":sealed["content_hash"],"market_data_bundle_manifest":display(manifest_path),
+        "market_data_bundle_hash":sealed["content_hash"],"market_data_bundle_manifest":relative(app, manifest_path)?,
         "artifacts_ready":records.len(),"artifacts_total":records.len()});
     if let Some(replay) = replay.as_object() {
         registry.as_object_mut().unwrap().extend(replay.clone());
@@ -976,7 +994,6 @@ fn publish(
     .collect();
     let stage = json!({"run_id":run,"module":"autorunner","status":"completed","current_stage":"app_export","stages":stages});
     let artifacts: Vec<_> = records.iter().map(|record| {
-        let full = app.join(record["relative_path"].as_str().unwrap());
         let kind = record["artifact_type"].as_str().unwrap();
         let source_stage = match kind {
             "dataloader_health_json" | "data_lineage_manifest_json" => "dataloader",
@@ -984,7 +1001,7 @@ fn publish(
             "metrics_overview_payload_json" | "chart_shared_series_json" | "backtest_detail_bundle_json" => "app_export",
             _ => "backtester",
         };
-        json!({"artifact_type":kind,"path":display(&full),"required_by_pages":["metrics_explorer","results_library"],
+        json!({"artifact_type":kind,"path":record["relative_path"],"required_by_pages":["metrics_explorer","results_library"],
             "status":"ready","generated_at":now,"content_contract":kind,"source_stage":source_stage,
             "optional":false,"notes":null})
     }).collect();
@@ -1019,7 +1036,7 @@ fn publish(
             .collect::<String>()
     );
     let mut decorated = registry.clone();
-    decorated["registry_path"] = json!(display(&registry_path));
+    decorated["registry_path"] = json!(relative(app, &registry_path)?);
     decorated["display_label"] = json!(display_label);
     decorated["strategy_summary"] = summary.clone();
     let mut identity = config.clone();

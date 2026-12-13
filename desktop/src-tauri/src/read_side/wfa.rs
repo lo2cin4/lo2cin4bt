@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use super::filesystem::read;
 use super::metrics::{verified_bytes, verified_json};
+use super::saved_result_path::snapshot_relative;
 use super::series::{track, unchanged, Evidence};
 use super::{digest, manifest};
 
@@ -91,13 +92,14 @@ impl Dashboards {
         let mut references = projection["source_refs"]
             .as_array()?
             .iter()
-            .map(|source| Path::new(source.as_str()?).canonicalize().ok())
+            .map(|source| snapshot_relative(source.as_str()?, run))
             .collect::<Option<Vec<_>>>()?;
         let mut parquet = false;
         let mut count = 0;
         for record in records {
             let relative = record["relative_path"].as_str()?;
-            if sources.get(relative)? != &record["content_hash"] {
+            if !relative.starts_with(&format!("run_snapshots/{run}/"))
+                || sources.get(relative)? != &record["content_hash"] {
                 return None;
             }
             let path = root.join(relative);
@@ -108,14 +110,14 @@ impl Dashboards {
             {
                 return None;
             }
-            let in_dashboard = references.contains(&path);
+            let in_dashboard = references.iter().any(|reference| reference == relative);
             if record["artifact_type"] == "wfa_parquet" && in_dashboard {
                 parquet = true;
             }
             if record["artifact_type"] == "wfa_candidate_diagnostics_parquet" && !in_dashboard {
                 return None;
             }
-            references.retain(|reference| reference != &path);
+            references.retain(|reference| reference != relative);
             count += 1;
         }
         if !parquet

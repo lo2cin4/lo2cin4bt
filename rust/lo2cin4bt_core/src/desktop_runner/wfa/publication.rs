@@ -17,7 +17,7 @@ use crate::desktop_runner::backtest::{
 };
 use crate::desktop_runner::{
     market_data_ingress,
-    selected_replay::{artifact, display, fenced, read_json, write_json},
+    selected_replay::{artifact, display, fenced, read_json, relative, write_json},
 };
 
 const MODULE: &str = "validation_workflow";
@@ -102,7 +102,7 @@ pub(super) fn execute(
     write_json(
         &bundle_ref,
         &json!({"schema_version":"market_data_bundle.v3",
-        "bundle_id":sealed["bundle_id"],"content_hash":sealed["content_hash"],"manifest_path":display(&manifest_path)}),
+        "bundle_id":sealed["bundle_id"],"content_hash":sealed["content_hash"],"manifest_path":relative(&app, &manifest_path)?}),
     )?;
     let mut records = Vec::new();
     for (path, kind) in [
@@ -211,7 +211,7 @@ pub(super) fn execute(
         if name == primary {
             primary_name = Some(filename);
             primary_rows = selected;
-            source_refs.push(display(&path));
+            source_refs.push(relative(&app, &path)?);
         }
     }
     let mut metadata = results.metadata.clone();
@@ -222,7 +222,7 @@ pub(super) fn execute(
     write_json(&metadata_path, &metadata)?;
     let diagnostics = write_parquet(&diagnostics_path, &results.diagnostics, canceled)?;
     if diagnostics {
-        source_refs.push(display(&diagnostics_path));
+        source_refs.push(relative(&app, &diagnostics_path)?);
         source_records.push(artifact(
             &app,
             &diagnostics_path,
@@ -302,16 +302,16 @@ pub(super) fn execute(
         "strategy_mode":input.strategy["platform"]["strategy_mode_id"],"config_filename":input.submission.config_filename,
         "semantic_label":semantic,"display_label":label,"run_type":input.config["platform"]["run_type"],
         "is_default":input.config["platform"]["is_default"] == true,
-        "config_snapshot_dir":display(&snapshot),"artifact_manifest_path":display(&artifact_path),
-        "stage_status_path":display(&stage_path),"dataloader_health_path":display(&health),
-        "data_lineage_manifest_path":display(&lineage),"lineage_status":lineage_status,
+        "config_snapshot_dir":relative(&app, &snapshot)?,"artifact_manifest_path":relative(&app, &artifact_path)?,
+        "stage_status_path":relative(&app, &stage_path)?,"dataloader_health_path":relative(&app, &health)?,
+        "data_lineage_manifest_path":relative(&app, &lineage)?,"lineage_status":lineage_status,
         "warning_count":0,"error_count":0,"warnings":[],"errors":[],"current_stage":"app_export",
         "current_stage_message":"Registry and manifests written","owner_pid":input.submission.owner_pid,
         "owner_process_started_at":input.submission.owner_process_started_at,"market_data_bundle_id":sealed["bundle_id"],
-        "market_data_bundle_hash":sealed["content_hash"],"market_data_bundle_manifest":display(&manifest_path),
+        "market_data_bundle_hash":sealed["content_hash"],"market_data_bundle_manifest":relative(&app, &manifest_path)?,
         "artifacts_ready":records.len(),"artifacts_total":records.len()});
     let mut selector = registry.clone();
-    selector["registry_path"] = json!(display(&registry_path));
+    selector["registry_path"] = json!(relative(&app, &registry_path)?);
     selector["strategy_summary"] = summary;
     selector["wfa_config"] = normalized_wrapper;
     selector["backtester_config"] = json!({"strategy_run_config":read_json(&strategy)?});
@@ -333,9 +333,8 @@ pub(super) fn execute(
     let artifacts: Vec<_> = records.iter().map(|record| {
         let mut row = record.clone();
         let kind = record["artifact_type"].as_str().unwrap();
-        let path = app.join(record["relative_path"].as_str().unwrap());
         row.as_object_mut().unwrap().extend(json!({
-            "path":display(&path),"required_by_pages":["wfa"],"status":"ready","generated_at":completed,
+            "path":record["relative_path"],"required_by_pages":["wfa"],"status":"ready","generated_at":completed,
             "content_contract":kind,"source_stage":if kind.starts_with("dataloader") || kind.starts_with("data_lineage") {"dataloader"} else {MODULE},
             "optional":false,"notes":null
         }).as_object().unwrap().clone());

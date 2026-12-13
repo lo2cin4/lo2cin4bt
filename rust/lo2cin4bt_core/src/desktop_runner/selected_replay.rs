@@ -129,6 +129,9 @@ pub(super) fn record_path(
     canceled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
     let relative = string(&record["relative_path"])?;
+    if !crate::saved_result_path::relative_path(relative) {
+        return Err("Invalid committed artifact path".into());
+    }
     let path = fenced(root, Path::new(relative))?;
     let (size, hash) = measure(&path, canceled)?;
     if record["size_bytes"] != size || record["content_hash"] != hash {
@@ -180,7 +183,7 @@ fn lock_package(root: &Path, run: &str, canceled: &dyn Fn() -> bool) -> Result<F
     Ok(file)
 }
 
-fn relative(root: &Path, path: &Path) -> Result<String, String> {
+pub(super) fn relative(root: &Path, path: &Path) -> Result<String, String> {
     Ok(path
         .strip_prefix(root)
         .map_err(err)?
@@ -567,20 +570,22 @@ fn publish(
     let summary = one(artifacts, |r| r["artifact_type"] == MATRIX)?;
     let summary_path = record_path(root, summary, canceled)?;
     let mut metadata = read_json(&summary_path)?;
-    let index_locator = Path::new(string(&metadata["shared_artifact_metadata"]["index_path"])?);
-    let index_relative = relative(root, &index_locator.canonicalize().map_err(err)?)?;
+    let index_relative = crate::saved_result_path::snapshot_relative(
+        string(&metadata["shared_artifact_metadata"]["index_path"])?,
+        string(&package["run_id"])?,
+    ).ok_or("Invalid saved candidate index locator")?;
     let index = one(artifacts, |r| r["relative_path"] == index_relative)?;
     let index_path = record_path(root, index, canceled)?;
     if metadata["shared_artifact_metadata"]["index_content_hash"] != index["content_hash"] {
         return Err("Invalid current candidate index identity".into());
     }
-    let tables = full["artifacts"]
+    let mut tables = full["artifacts"]
         .as_object()
         .filter(|v| !v.is_empty())
-        .ok_or("Missing Full detail tables")?;
+        .ok_or("Missing Full detail tables")?.clone();
     let owner = output.join(format!("perpetual_{}", string(&full["run_id"])?));
     let mut replacement = Vec::new();
-    for (role, reference) in tables {
+    for (role, reference) in &mut tables {
         let path = owner.join(format!("{role}.parquet"));
         if Path::new(string(&reference["path"])?)
             .canonicalize()
@@ -599,6 +604,7 @@ fn publish(
         {
             return Err("Full detail table hash or count differs".into());
         }
+        reference["path"] = record["relative_path"].clone();
         replacement.push(record);
     }
     let journal = owner.join("period.sqlite");
@@ -635,7 +641,7 @@ fn publish(
     )?);
 
     let new_index = output.join("current_candidate_detail_index.parquet");
-    replace_index(&index_path, &new_index, candidate, tables, canceled)?;
+    replace_index(&index_path, &new_index, candidate, &tables, canceled)?;
     let index_record = artifact(
         root,
         &new_index,
@@ -643,7 +649,7 @@ fn publish(
         None,
         canceled,
     )?;
-    metadata["shared_artifact_metadata"]["index_path"] = json!(display(&new_index));
+    metadata["shared_artifact_metadata"]["index_path"] = index_record["relative_path"].clone();
     metadata["shared_artifact_metadata"]["index_content_hash"] =
         index_record["content_hash"].clone();
     for row in metadata["rows"]

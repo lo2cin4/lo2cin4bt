@@ -1347,6 +1347,23 @@ mod tests {
     }
 
     #[test]
+    fn composition_resolves_committed_tables_after_moving_the_workspace() {
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let (_, root) = roots(&json!({"repo_root":old.path()})).unwrap();
+        let source = commit_source(&root, "one", [0.0, 0.2, 0.0, 0.0]);
+        let identity = decode(&source["identity"]).unwrap();
+        let describe = |root: &Path| sources::describe(root, &identity, 5000, &|| false).unwrap();
+        let before = describe(&root);
+        fs::rename(old.path().join("outputs"), new.path().join("outputs")).unwrap();
+        let (_, moved) = roots(&json!({"repo_root":new.path()})).unwrap();
+        let after = describe(&moved);
+        assert_eq!(json!(before.tables), json!(after.tables));
+        fs::write(moved.join("run_snapshots/one/managed_artifacts/canonical.json"), b"corrupt").unwrap();
+        assert!(sources::describe(&moved, &identity, 5000, &|| false).is_err());
+    }
+
+    #[test]
     fn durable_admission_commit_analysis_and_cancellation() {
         let repo = tempfile::tempdir().unwrap();
         let mut call = json!({"repo_root":repo.path(),"run_id":"portfolio","owner_pid":1,"owner_process_started_at":1.0,

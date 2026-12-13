@@ -481,6 +481,17 @@ mod tests {
         let response = download(&root, run, role).unwrap();
         assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"composition_equity.parquet\"");
         assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
+        let moved = tempfile::tempdir().unwrap();
+        fs::rename(temp.path().join("outputs"), moved.path().join("outputs")).unwrap();
+        let root = moved.path().canonicalize().unwrap().join("outputs/app");
+        let response = crate::read_side::ReadSide::default().get(
+            &hyper::Method::GET,
+            &format!("/api/app/compositions/{run}/tables/{role}/download").parse().unwrap(),
+            &hyper::HeaderMap::new(),
+            moved.path(),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
         assert!(download(&root, run, "../composition_equity").is_none());
         fs::write(root.join(path), b"fixture corru!t").unwrap();
         assert!(download(&root, run, role).is_none());

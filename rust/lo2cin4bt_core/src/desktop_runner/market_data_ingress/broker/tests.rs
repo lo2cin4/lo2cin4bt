@@ -120,8 +120,10 @@ pub(in crate::desktop_runner) fn backtest(provider: &str, port: u16, matrix: boo
     let app = root.path().join("outputs/app");
     let read = super::super::super::selected_replay::read_json;
     let registry = read(&app.join("run_registry/broker-test.json")).unwrap();
-    let manifest_path = Path::new(registry["market_data_bundle_manifest"].as_str().unwrap());
-    let manifest = read(manifest_path).unwrap();
+    let locator = registry["market_data_bundle_manifest"].as_str().unwrap();
+    assert!(crate::saved_result_path::relative_path(locator));
+    let manifest_path = app.join(locator);
+    let manifest = read(&manifest_path).unwrap();
     assert_eq!(
         manifest["execution_stream"]["connector_id"],
         format!("{provider}_rust_v1")
@@ -224,7 +226,8 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
     payload["config_path"] = json!(path);
     let result = super::super::super::wfa::run(payload, &|| false, &|_| {}).unwrap();
     assert_eq!(result["status"], "completed", "{result}");
-    let snapshot = root.path().join("outputs/app/run_snapshots/broker-test");
+    let app = root.path().join("outputs/app");
+    let snapshot = app.join("run_snapshots/broker-test");
     let read = super::super::super::selected_replay::read_json;
     let bundle = read(&snapshot.join("market_data_bundle_ref.json")).unwrap();
     let dashboard = read(
@@ -261,7 +264,9 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
         -0.3353318333333334,
         epsilon = 1e-12
     );
-    let manifest = read(Path::new(bundle["manifest_path"].as_str().unwrap())).unwrap();
+    let locator = bundle["manifest_path"].as_str().unwrap();
+    assert!(crate::saved_result_path::relative_path(locator));
+    let manifest = read(&app.join(locator)).unwrap();
     assert_eq!(
         manifest["execution_stream"]["connector_id"],
         format!("{provider}_rust_v1")

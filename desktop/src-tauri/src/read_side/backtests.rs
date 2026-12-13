@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
 use super::catalog::canonical_json;
 use super::digest;
 use super::result_reads::Source;
+use super::saved_result_path::snapshot_relative;
 
 mod download;
 pub(super) use download::download;
@@ -340,19 +340,19 @@ fn initial(
     if !valid_initial(&payload, source.run, candidate) {
         return None;
     }
-    let canonical_path = source.snapshot("canonical_result_bundle.json");
+    let canonical_ref = format!("run_snapshots/{}/canonical_result_bundle.json", source.run);
     if !payload
         .get("artifact_source_refs")?
         .as_array()?
         .iter()
         .any(|raw| {
-            raw.as_str()
-                .is_some_and(|path| same_path(path, &canonical_path))
+            raw.as_str().and_then(|path| snapshot_relative(path, source.run))
+                .as_deref() == Some(&canonical_ref)
         })
     {
         return None;
     }
-    let canonical = source.artifact(&canonical_path)?;
+    let canonical = source.artifact(&source.snapshot("canonical_result_bundle.json"))?;
     if canonical["schema_version"] != "canonical_result_bundle.v1"
         || canonical["validation"]["status"] != "valid"
         || Some(&canonical["result_hashes"]) != payload.get("source_hashes")
@@ -379,11 +379,6 @@ fn initial(
             "section_endpoint": "/sections/{section}", "raw_download": "export.csv"},
     }).as_object()?.clone());
     Some(Value::Object(payload))
-}
-
-fn same_path(raw: &str, expected: &Path) -> bool {
-    let path = PathBuf::from(raw);
-    path.is_absolute() && path.canonicalize().is_ok_and(|path| path == expected)
 }
 
 fn valid_initial(payload: &Map<String, Value>, run: &str, candidate: &str) -> bool {

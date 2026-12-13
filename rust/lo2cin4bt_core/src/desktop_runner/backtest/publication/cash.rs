@@ -7,7 +7,7 @@ use arrow_array::{Float64Array, StringArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::{json, Map, Value};
 
-use super::super::super::selected_replay::{artifact, display, fenced, measure};
+use super::super::super::selected_replay::{artifact, display, fenced, measure, relative};
 use super::{
     charts::string, checkpoint, error, read_json, write_json, PublishInput, PublishedCandidates,
 };
@@ -207,7 +207,7 @@ pub(super) fn collect<'a>(
             saved.reference(reference, kind)?;
         }
         let artifact_refs = saved.records[first_financial..].iter().map(|record| {
-            json!({"artifact_type":record["artifact_type"],"path":display(&input.app.join(record["relative_path"].as_str().unwrap())),
+            json!({"artifact_type":record["artifact_type"],"path":record["relative_path"],
                 "sha256":record["content_hash"].as_str().unwrap().trim_start_matches("sha256:"),"row_count":record["row_count"]})
         }).collect::<Vec<_>>();
         let stem = super::perpetual::storage_id(id);
@@ -263,7 +263,7 @@ pub(super) fn collect<'a>(
             saved.record(&journal, "cash_account_journal.v1")?;
         }
         let tables =
-            json!({"equity_curve":display(&curve),"cash_valuation_series":display(&valuations)});
+            json!({"equity_curve":relative(input.app, &curve)?,"cash_valuation_series":relative(input.app, &valuations)?});
         let mut config = input.config.clone();
         config["resolved_params"] = request["workflow"]["resolved_parameters"].clone();
         collected.canonical_candidates.push(json!({"strategy_id":id,
@@ -357,7 +357,7 @@ impl CandidateArtifacts<'_> {
 
     fn record(&mut self, path: &Path, kind: &str) -> Result<Value, String> {
         let record = artifact(self.app, path, kind, Some(self.id), self.canceled)?;
-        self.paths.push(display(path));
+        self.paths.push(string(&record["relative_path"])?.to_owned());
         self.records.push(record.clone());
         Ok(record)
     }

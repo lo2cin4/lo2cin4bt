@@ -103,7 +103,7 @@ impl Charts<'_> {
                 "projection_source":"validated_json_contracts","run_id":self.run,"result_type":"cash_spot","artifact_type":"cash_spot_bundle",
                 "strategy_summary":strategy,"time_context":time_context,"annualization":annualization,"default_category":"top_3_sharpe",
                 "available_categories":available,"categories":categories,"generated_at":self.now,"source_hashes":hashes,
-                "artifact_source_refs":[display(&self.snapshot.join("canonical_result_bundle.json"))],
+                "artifact_source_refs":[format!("run_snapshots/{}/canonical_result_bundle.json", self.run)],
                 "rows":overview_rows,"benchmark_status":benchmark_status},
             "series":series,"benchmark_series":benchmark_series}))?;
         self.records.push(artifact(self.app, &path, "metrics_overview_payload_json", None, self.canceled)?);
@@ -126,7 +126,7 @@ impl Charts<'_> {
         fs::create_dir(&shared).map_err(error)?;
         let output = self.snapshot.join("managed_artifacts/metricstracker");
         fs::create_dir(&output).map_err(error)?;
-        let canonical = display(&self.snapshot.join("canonical_result_bundle.json"));
+        let canonical = format!("run_snapshots/{}/canonical_result_bundle.json", self.run);
         let request = &requests[0];
         let clock = &request["data_requirements"]["bar_time"];
         let binding = &request["strategy"]["stream_binding"];
@@ -314,7 +314,7 @@ impl Charts<'_> {
         fs::create_dir(self.chart.join("shared_series")).map_err(error)?;
         let request = &requests[0];
         let matrix_rows = matrix["rows"].as_array().ok_or("Missing matrix rows")?;
-        let equity = string(&paths["execution_equity_curve"])?;
+        let equity = display(&self.app.join(string(&paths["execution_equity_curve"])?));
         let raw_clock = &request["data_requirements"]["bar_time"];
         let stream = raw_clock["streams"]
             .as_array()
@@ -407,7 +407,7 @@ impl Charts<'_> {
             }
         }
         let annualization = &metadata[0]["Annualization"];
-        let canonical = display(&self.snapshot.join("canonical_result_bundle.json"));
+        let canonical = format!("run_snapshots/{}/canonical_result_bundle.json", self.run);
         let mut rows = Vec::with_capacity(requests.len());
         let mut series = Vec::with_capacity(requests.len());
         let mut review_rows = Vec::with_capacity(requests.len());
@@ -502,7 +502,7 @@ impl Charts<'_> {
         tables: &Map<String, Value>,
         hashes: &Value,
     ) -> Result<Map<String, Value>, String> {
-        let canonical = display(&self.snapshot.join("canonical_result_bundle.json"));
+        let canonical = format!("run_snapshots/{}/canonical_result_bundle.json", self.run);
         let context = json!({
             "run_id":self.run,"backtest_id":candidate,"label":candidate,"asset":"PORTFOLIO","result_type":"portfolio",
             "time":[],"session_labels":[],"open":[],"high":[],"low":[],"close":[],"equity":[],

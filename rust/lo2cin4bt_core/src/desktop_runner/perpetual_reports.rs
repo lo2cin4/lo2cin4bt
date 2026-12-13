@@ -13,6 +13,7 @@ use super::selected_replay::{
     display, fenced, load_package, measure, one, read_json, record_path, rows,
 };
 use crate::perpetual_benchmark_report::{self, Account, PairInput};
+use crate::saved_result_path::snapshot_relative;
 
 const CYCLES: &str = "perpetual_trade_cycles";
 const FILLS: &str = "perpetual_fills";
@@ -64,7 +65,8 @@ impl Source<'_> {
         columns: &[&str],
     ) -> Result<Vec<Value>, String> {
         let path = record_path(self.root, record, self.canceled)?;
-        if reference["path"] != display(&path)
+        if snapshot_relative(reference["path"].as_str().unwrap_or_default(), self.run)
+            .is_none_or(|relative| relative != record["relative_path"])
             || reference["sha256"] != record["content_hash"]
             || reference["row_count"] != record["row_count"]
         {
@@ -116,12 +118,7 @@ impl Source<'_> {
 
     fn benchmark_file(&self, path: &Value) -> Result<&Value, String> {
         let path = path.as_str().ok_or("Missing benchmark account file")?;
-        let relative = Path::new(path)
-            .strip_prefix(display(self.root))
-            .map_err(error)?
-            .to_str()
-            .ok_or("Invalid benchmark account file")?
-            .replace('\\', "/");
+        let relative = snapshot_relative(path, self.run).ok_or("Invalid benchmark account file")?;
         let prefix = format!(
             "run_snapshots/{}/managed_artifacts/benchmark_accounts/",
             self.run
@@ -459,7 +456,8 @@ impl Source<'_> {
         let journal = self.record("perpetual_account_journal.v1")?;
         let path = record_path(self.root, journal, self.canceled)?;
         if self.result["journal_sha256"] != journal["content_hash"]
-            || self.result["journal_path"] != display(&path)
+            || snapshot_relative(self.result["journal_path"].as_str().unwrap_or_default(), self.run)
+                .is_none_or(|relative| relative != journal["relative_path"])
         {
             return Err("Report journal identity differs".into());
         }

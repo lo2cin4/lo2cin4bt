@@ -17,23 +17,10 @@ struct Package<'a> {
 
 impl Package<'_> {
     fn path_ref(&self, path: &Path, rows: Option<usize>) -> Result<FileRef, String> {
-        let relative = if path.is_absolute() {
-            // Compare the original spelling after stripping the Windows extended prefix.
-            let lexical = plain_path(path)?.replace('\\', "/");
-            let root = plain_path(self.root)?.replace('\\', "/") + "/";
-            let relative = lexical
-                .strip_prefix(&root)
-                .ok_or("Source path escaped app root")?
-                .to_owned();
-            if io::confined(self.root, &relative)? != path.canonicalize().map_err(error)? {
-                return Err("Source path was redirected".into());
-            }
-            relative
-        } else {
-            path.to_str()
-                .ok_or("Non-UTF-8 source path")?
-                .replace('\\', "/")
-        };
+        let relative = crate::saved_result_path::snapshot_relative(
+            path.to_str().ok_or("Non-UTF-8 source path")?,
+            self.run,
+        ).ok_or("Source path escaped the managed run")?;
         let record = unique(records(&self.body).filter(|r| r["relative_path"] == relative))?;
         reference(self.root, self.run, record, rows)
     }

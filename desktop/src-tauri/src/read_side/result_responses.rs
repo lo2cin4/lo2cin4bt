@@ -234,6 +234,7 @@ impl Projection {
         let commit_stamp = file_generation(&commit)??;
         let commit_bytes = read(&root, &commit, commit_stamp)?;
         let package = manifest(&commit_bytes, &request.run)?;
+        super::track_registry_commit(&root, &request.run, &package, &mut Vec::new())?;
         let manifest_json = decode(&commit_bytes)?;
         let read_projection = |extension, schema| {
             let relative = format!(
@@ -310,15 +311,20 @@ impl Projection {
                 return None;
             }
             let path = repo.join(&relative);
-            if let Some(wire) = wire {
+            // Copying changes file IDs and creation times. Authenticate every
+            // byte against the committed projection before caching local stamps.
+            let current = if let Some(wire) = wire {
                 let source_stamp = file_generation(&path)??;
-                if source_stamp.wire() != wire
+                if source_stamp.size != wire[0]
                     || &hash(repo, &path, source_stamp)? != stored.hashes.get(&relative)?
                 {
                     return None;
                 }
-            }
-            evidence.push((path, wire));
+                Some(source_stamp.wire())
+            } else {
+                None
+            };
+            evidence.push((path, current));
         }
         evidence.push((commit, Some(commit_stamp.wire())));
         evidence.push(metadata_evidence);
@@ -570,6 +576,30 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(hyper::header::RANGE, HeaderValue::from_static("bytes=0-4"));
         assert!(!query.admits(&headers));
+    }
+
+    #[tokio::test]
+    async fn copied_projection_rechecks_hashes_and_tracks_local_generations() {
+        let old = tempfile::tempdir().unwrap();
+        let mut fixture = Fixture::new(&old);
+        let query = RequestKey::parse(&Method::GET, &MATRIX.parse().unwrap()).unwrap();
+        fixture.publish(
+            &query, &Method::GET, b"", b"{}", json!({"content-type":"application/json"}),
+        );
+        let moved = tempfile::tempdir().unwrap();
+        let repo = moved.path().canonicalize().unwrap();
+        let root = repo.join("outputs/app");
+        std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+        std::fs::rename(&fixture.root, &root).unwrap();
+        // Force a new file identity even on filesystems that preserve it on rename.
+        let source = root.join("source.json");
+        std::fs::rename(&source, root.join("previous.json")).unwrap();
+        std::fs::write(&source, b"{}").unwrap();
+        let mut responses = Responses::default();
+        assert_eq!(responses.get(&repo, &query, &Method::GET, b"").unwrap().status(), StatusCode::OK);
+        std::fs::write(&source, b"[]").unwrap();
+        assert!(responses.get(&repo, &query, &Method::GET, b"").is_none());
+        assert!(Responses::default().get(&repo, &query, &Method::GET, b"").is_none());
     }
 
     #[tokio::test]
