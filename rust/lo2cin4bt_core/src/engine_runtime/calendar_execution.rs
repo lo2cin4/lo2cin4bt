@@ -101,6 +101,24 @@ pub(super) fn execute_calendar_overlay_request_batch(
     control: &BatchExecutionControl<'_>,
 ) -> Result<Value, EngineRuntimeError> {
     validate_batch_bundle_and_requests_with_control(&input, control)?;
+    if input.engine_requests.iter().any(|r|
+        r.simulation.account.balance_mode == crate::engine_request::BalanceMode::PortfolioWeightsV1)
+    {
+        if input.engine_requests.len()!=1 {
+            return Err(EngineRuntimeError::InvalidRequest("portfolio_weights_v1 requires one resolved candidate".into()));
+        }
+        control.check_canceled()?;
+        let request=input.engine_requests.into_iter().next().unwrap();
+        let id=request.request_id.clone();
+        let result=execute_calendar_overlay(RuntimeEngineRequestExecutionInput {
+            engine_request:request, market_data_bundle:input.market_data_bundle,
+            artifact_output_dir:input.artifact_output_dir, artifact_run_id:input.artifact_run_id,
+        })?;
+        control.check_canceled()?;
+        control.emit_candidate_progress(1);
+        return Ok(serde_json::json!({"request_count":1,"execution_mode":"grouped",
+            "shape":"calendar_overlay","request_ids":[id],"result":result}));
+    }
     let mut config = identical_timeline_config(&input.engine_requests)?;
     let first_request = input.engine_requests.first().ok_or_else(|| {
         EngineRuntimeError::InvalidRequest("engine_requests must not be empty".to_string())

@@ -7,7 +7,14 @@ pub(super) fn normalize(mut c: Value, new_account: bool) -> Result<Value, Compil
     }
     let cash = c["simulation"].get("cash_quantity_capability").is_some();
     let perpetual = c["simulation"].get("perpetual_execution_config").is_some();
-    if new_account {
+    let weights = c["simulation"]["account"]["balance_mode"] == "portfolio_weights_v1";
+    if weights {
+        if cash || perpetual || c["simulation"].get("instrument_terms").is_some()
+            || c["simulation"]["account"].get("starting_balance").is_none()
+        {
+            return Err(invalid("simulation.account.balance_mode: portfolio_weights_v1 requires explicit starting_balance and no quantity or perpetual terms"));
+        }
+    } else if new_account {
         if cash == perpetual
             || c["simulation"]["account"]
                 .get("balance_mode")

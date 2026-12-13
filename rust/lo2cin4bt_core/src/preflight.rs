@@ -173,6 +173,27 @@ fn prepare(
             "Choose an explicit cash, margin or perpetual account contract for new strategy runs"));
     }
     let route = classify(request)?;
+    if request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1 {
+        use crate::engine_request::{AccountType, BarPriceBasisV1, CorporateActionPolicyV1, PositionMode};
+        let sim = &request.simulation;
+        let account = &sim.account;
+        let data = &request.data_requirements;
+        let model = &data.bar_time.price_model;
+        if account.account_type != AccountType::Cash || account.leverage_limit != 1.0
+            || account.position_mode != PositionMode::Netting || account.starting_balance_atoms.is_some()
+            || account.dividend_settlement_policy.is_some() || account.idle_cash_interest_policy.is_some()
+            || account.dividend_reinvestment_policy.as_ref().is_some_and(|p|p["mode"]!="none")
+            || sim.risk["allow_short"] != false || sim.risk["max_gross_exposure"].as_f64() != Some(1.0)
+            || sim.cash_quantity_capability.is_some() || sim.perpetual_execution_spec.is_some()
+            || sim.instrument_terms.is_some() || route != RuntimeRoute::CalendarOverlay
+            || request.strategy.decision_plan.rebalance["event_window"]["restore"]["version"] != 1
+            || model.price_basis != BarPriceBasisV1::SplitDividendAdjusted
+            || model.corporate_action_policy != CorporateActionPolicyV1::ProviderApplied
+        {
+            return Err(Diagnostic::new("invalid_weight_account","simulation.account.balance_mode",
+                "portfolio_weights_v1 requires unleveraged long-only cash, adjusted prices, and explicit scheduled allocation with no separate settlement"));
+        }
+    }
     if let Some(digest) = binance_contract_spec_digest(request)? {
         crate::binance_market_data_ingress::contract_spec::verify_local(digest, &request.data_requirements.symbols)
             .map_err(|e| Diagnostic::new("binance_archived_contract_spec_invalid",
@@ -274,7 +295,7 @@ fn prepare(
         required.push("execution_stream.account_inputs".into());
     } else if sim.cash_quantity_capability.is_some() {
         required.push("cash_execution_evidence".into());
-    } else if sim.account.balance_mode != BalanceMode::NormalizedEquity {
+    } else if sim.account.balance_mode == BalanceMode::Cash {
         return Err(Diagnostic::new(
             "cash_quantity_runtime_adapter_unavailable",
             "simulation.cash_quantity_capability",

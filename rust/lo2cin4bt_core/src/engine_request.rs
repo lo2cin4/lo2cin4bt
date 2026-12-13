@@ -2036,6 +2036,7 @@ pub enum RunScopeId {
 #[serde(rename_all = "snake_case")]
 pub enum BalanceMode {
     NormalizedEquity,
+    PortfolioWeightsV1,
     Cash,
 }
 

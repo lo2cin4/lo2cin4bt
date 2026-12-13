@@ -18,6 +18,9 @@ const TEMPLATE: &str = include_str!(
 
 const OHLCV: [&str; 5] = ["open", "high", "low", "close", "volume"];
 
+#[path = "adjusted_daily.rs"]
+mod adjusted_daily;
+
 pub(super) fn binance_benchmark(request: &Value) -> Option<&Value> {
     if !super::binance_perpetual(request) {
         return None;
@@ -121,6 +124,9 @@ impl Plan {
         mut self,
         snapshot: &Path,
     ) -> Result<Value, String> {
+        if let Some(spec) = self.payload.as_object_mut().unwrap().remove("adjusted_daily") {
+            adjusted_daily::materialize(&mut self.payload, &spec, snapshot)?;
+        }
         if let Some(batch) = self.session_table {
             let path = snapshot.join("ingress_session_windows.parquet");
             write_session_table(&path, &batch)?;
@@ -208,8 +214,18 @@ pub(in crate::desktop_runner) fn plan(
     };
     let local = matches!(provider, "csv" | "parquet");
     let cash = &request["simulation"]["cash_quantity_capability"];
-    let window = (!local).then(|| provider_window(request)).transpose()?;
-    let source = if local {
+    let adjusted = options.get("adjusted_daily");
+    let window = (!local || adjusted.is_some()).then(|| provider_window(request)).transpose()?;
+    let source = if adjusted.is_some() {
+        if provider!="csv" || request["simulation"]["account"]["balance_mode"]!="portfolio_weights_v1"
+            || !authority.is_null() || stream["bar_spec"]["unit"]!="day" || stream["bar_spec"]["step"]!=1
+            || OHLCV.iter().any(|key| options.get(*key).is_some())
+        {return Err("data.adjusted_daily requires portfolio_weights_v1 and daily CSV without separate OHLCV or calendar files".into());}
+        json!({"provider":"csv","request":{"schema_version":"csv_market_data_ingress_request.v1",
+            "mode":"wide_ohlcv","source_identity":{"source_id":stream_id,"provider_id":"csv","connector_id":connector},
+            "field_paths":{},"max_decoded_batch_bytes":64*1024*1024,
+            "cancellation":{"token_id":submission.run_id,"checkpoint":"between_batches"}}})
+    } else if local {
         file_source(submission, options, stream_id, provider, &connector)?
     } else {
         network_source(
@@ -245,9 +261,9 @@ pub(in crate::desktop_runner) fn plan(
     let calendar_table = format!("session_windows.{calendar}");
     let calendar_file = format!("session_windows_{}.parquet", calendar.to_ascii_lowercase());
     let mut table = manifest["tables"]["session_windows"]["XNYS"].clone();
-    let session_table = if authority.is_null() && !local {
+    let session_table = if authority.is_null() && (!local || adjusted.is_some()) {
         if requirements["calendar"].is_object()
-            || !requirements["calendar_overrides"].is_null()
+            || (adjusted.is_none() && !requirements["calendar_overrides"].is_null())
             || !requirements["asset_calendars"].is_null()
         {
             return Err("Native ingress requires the registered calendar".into());
@@ -395,14 +411,19 @@ pub(in crate::desktop_runner) fn plan(
             )?;
         }
     }
-    Ok(Plan {
-        payload: json!({
+    let mut payload = json!({
             "schema_version":"desktop_market_data_ingress.v1","run_id":submission.run_id,"module":"autorunner",
             "dataset_root":submission.repo_root,
             "draft_manifest":manifest,"session_window_authority":authority,"batch_rows":8192,
             "source":source,
             "cash":cash.as_object().map(|_| json!({"capability":cash,"instrument_terms":request["simulation"]["instrument_terms"]}))
-        }),
+        });
+    if let Some(spec)=adjusted {
+        payload["adjusted_daily"]=json!({"spec":spec, "symbols":requirements["symbols"],
+          "start":requirements["start_date"],"end":requirements["end_date"],"calendar":calendar});
+    }
+    Ok(Plan {
+        payload,
         session_table,
         reference_calendars,
     })

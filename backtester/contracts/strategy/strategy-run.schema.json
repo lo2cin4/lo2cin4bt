@@ -841,6 +841,7 @@
             "balance_mode": {
               "enum": [
                 "normalized_equity",
+                "portfolio_weights_v1",
                 "cash"
               ]
             },
