@@ -2327,17 +2327,38 @@ fn run_timeline_kernel_with_sink_mode(
     execute_validated_checkpoints(std::sync::Arc::new(input.config),checkpoint_total,checkpoints.into_iter().map(Ok),canceled,progress,sink,staged_ledger)
 }
 
+pub(crate) mod weight_replay;
+
 fn execute_validated_checkpoints(
     config:std::sync::Arc<TimelineAccountingConfig>,checkpoint_total:usize,
     checkpoints:impl IntoIterator<Item=Result<TimelineCheckpointInput,TimelineAccountingError>>,
     canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
     sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,staged_ledger:bool,
 )->Result<TimelineKernelSummary,TimelineAccountingError> {
+    execute_from_close(config,checkpoint_total,checkpoints,canceled,progress,sink,staged_ledger,None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_from_close(
+    config:std::sync::Arc<TimelineAccountingConfig>,checkpoint_total:usize,
+    checkpoints:impl IntoIterator<Item=Result<TimelineCheckpointInput,TimelineAccountingError>>,
+    canceled:&dyn Fn()->bool,progress:&dyn Fn(&str,usize),
+    sink:&mut dyn FnMut(TimelineCheckpointEvent)->Result<(),TimelineAccountingError>,staged_ledger:bool,
+    prior:Option<&TimelineDailyEvent>,
+)->Result<TimelineKernelSummary,TimelineAccountingError> {
     let mut equity = config.starting_equity;
     let start_equity = equity;
     let mut trade_ledger = if staged_ledger {AssetTradeLedger::new_staged(start_equity)?} else {AssetTradeLedger::new(start_equity)?};
     let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
     let mut previous_cash_weight = 1.0;
+    if let Some(last) = prior {
+        if last.equity_after_trade != equity || !last.cash_weight.is_finite() {
+            return Err(TimelineAccountingError::InvalidCheckpointSource("opening balance differs from prior close".into()));
+        }
+        previous_weights.clone_from(&last.target_weights);
+        previous_cash_weight = last.cash_weight;
+        trade_ledger.restore_long_owners(&last.date, &previous_weights)?;
+    }
     let mut event_metric = IntradayDrawdownState::new(start_equity);
     let mut processed_checkpoints = 0;
     let mut daily_events = Vec::new();

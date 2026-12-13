@@ -180,6 +180,34 @@ impl AssetTradeLedger {
         self.active.clone()
     }
 
+    /// Restore ownership at the prior close. Carried quantities are not
+    /// executions and incur no new commissions, turnover, or cash flows.
+    pub(crate) fn restore_long_owners(&mut self, time: &str, weights: &Weights) -> Result<(), LedgerError> {
+        if self.cycles.len() != 0 || time.is_empty() || weights.len() > 65536 {
+            return Err(fail("invalid opening position checkpoint"));
+        }
+        for (asset, &weight) in weights {
+            finite(weight)?;
+            if weight < 0.0 || asset.is_empty() {
+                return Err(fail("invalid long position checkpoint"));
+            }
+            if weight <= EPS { continue; }
+            let index = self.cycles.len();
+            self.reserve_history(4096 + 4 * (asset.len() + time.len()))?;
+            self.active.insert(asset.clone(), index);
+            self.marks.dirty.insert(index);
+            self.cycles.push(Cycle {
+                id: format!("position_{}", index + 1),
+                asset: asset.clone(), side: 1.0,
+                entry_time: time.to_owned(), entry_phase: "close".into(),
+                exit_time: None, exit_phase: None,
+                entry_notional: self.start * weight, gross_pnl: 0.0,
+                trade_cost: 0.0, borrow_cost: 0.0, fill_count: 0, prior: [0.0;4],
+            })?;
+        }
+        Ok(())
+    }
+
     /// Borrow can be debited after a close by an existing kernel. Bind it to
     /// the owners observed at its declared charge basis, not the next position.
     pub fn accrue(

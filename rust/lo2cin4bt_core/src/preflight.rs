@@ -173,6 +173,12 @@ fn prepare(
             "Choose an explicit cash, margin or perpetual account contract for new strategy runs"));
     }
     let route = classify(request)?;
+    let receipts = crate::timeline::weight_replay::period(&request.outputs.requested["weight_receipts"])
+        .map_err(|e|Diagnostic::new("invalid_weight_receipts","outputs.weight_receipts",e))?;
+    if receipts.is_some() && request.simulation.account.balance_mode != BalanceMode::PortfolioWeightsV1 {
+        return Err(Diagnostic::new("invalid_weight_receipts","outputs.weight_receipts",
+            "Restart receipts require the portfolio_weights_v1 account"));
+    }
     if request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1 {
         use crate::engine_request::{AccountType, BarPriceBasisV1, CorporateActionPolicyV1, PositionMode};
         let sim = &request.simulation;

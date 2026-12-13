@@ -164,8 +164,9 @@ fn monthly_decision_comparison() {
             Some(output.to_str().unwrap().to_owned()),
             Some("weight_research".into()),
             opening_anchor(&request, &labels).unwrap(),
+            None,
         )
-        .unwrap();
+        .unwrap().0;
         let row = &answer.results[0];
         eprintln!(
             "weight ledger equity={} CAGR={} Sharpe={} MDD={}",
