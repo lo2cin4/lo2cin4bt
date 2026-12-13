@@ -153,20 +153,15 @@ fn monthly_decision_comparison() {
         let config = crate::engine_runtime::timeline_accounting_config(&request).unwrap();
         let output = PathBuf::from(&path).with_extension("artifacts");
         fs::create_dir(&output).unwrap();
-        let answer = crate::signal_timeline::run_scheduled_overlay(
-            config,
-            symbols.clone(),
-            labels.clone(),
-            &opens,
-            &closes,
-            actions,
-            request.strategy.strategy_id.clone(),
-            Some(output.to_str().unwrap().to_owned()),
-            Some("weight_research".into()),
-            opening_anchor(&request, &labels).unwrap(),
-            None,
-        )
-        .unwrap().0;
+        let mut batch = crate::signal_timeline::ScheduledBatch::new(
+            config, 1, false, None, output.to_str(), "weight_research",
+        ).unwrap();
+        batch.append(crate::signal_timeline::ScheduledCandidate {
+            assets: symbols.clone(), actions, anchor: opening_anchor(&request, &labels).unwrap(),
+            id: request.strategy.strategy_id.clone(), parameters: Default::default(), audit: vec![],
+        }, &labels, &opens, &closes, &|| false, &|_, _| {}).unwrap();
+        let answer: crate::signal_timeline::SingleAssetSignalBatchSummary =
+            serde_json::from_value(batch.finish(&|| false, &|_, _| {}).unwrap()).unwrap();
         let row = &answer.results[0];
         eprintln!(
             "weight ledger equity={} CAGR={} Sharpe={} MDD={}",

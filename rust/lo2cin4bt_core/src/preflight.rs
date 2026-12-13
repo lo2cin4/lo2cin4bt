@@ -181,6 +181,9 @@ fn prepare(
     }
     if request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1 {
         use crate::engine_request::{AccountType, BarPriceBasisV1, CorporateActionPolicyV1, PositionMode};
+        let bound = crate::engine_runtime::weight_schedule::bind(request, true)
+            .map_err(|e| Diagnostic::new("invalid_weight_parameter", "workflow.parameter_domains", e))?;
+        let request = bound.as_ref();
         let sim = &request.simulation;
         let account = &sim.account;
         let data = &request.data_requirements;

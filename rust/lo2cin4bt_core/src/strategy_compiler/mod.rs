@@ -269,7 +269,8 @@ fn window(d: &Value, sim: &Value, fill: &Value, workflow: &str) -> Result<Value,
     let cash = &sim["cash_quantity_capability"];
     if !(workflow == "single_backtest"
         || matrix
-            && (sim.get("perpetual_execution_config").is_some()
+            && (sim["account"]["balance_mode"] == "portfolio_weights_v1"
+                || sim.get("perpetual_execution_config").is_some()
                 || (cash.is_null()
                     || cash["schema_version"] == "cash_quantity_execution.v4"
                         && fill["position_policy"]["on_entry_signal_while_holding"]

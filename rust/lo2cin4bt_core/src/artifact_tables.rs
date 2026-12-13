@@ -741,7 +741,10 @@ fn resolved_source_schema(
                         }
                     }
                     let flags = extensions.entry(column.clone()).or_default();
-                    flags.0 |= value_as_f64(value).is_some();
+                    // A whole candidate may remain in cash. Later candidates
+                    // still append numeric weights to the same nullable column.
+                    flags.0 |= value_as_f64(value).is_some()
+                        || table_key == "equity_curve" && column.starts_with("Weight_");
                     flags.1 |= value_as_bool(value).is_some();
                 }
             }

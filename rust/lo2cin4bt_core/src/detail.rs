@@ -595,8 +595,19 @@ fn project_columnar_detail(input: ColumnarDetailInput, retain_sections: bool) ->
             } else if field.name().starts_with("Weight_") {
                 ("Weight_", &mut context.weight_series)
             } else { continue; };
+            // Only the sparse weight account defines a null holding as flat.
+            // Contributions, prices and other account models stay fail-closed.
+            let value = if prefix == "Weight_"
+                && context.strategy_summary.get("account_model").and_then(Value::as_str)
+                    == Some("portfolio_weights_v1")
+                && batch.column_by_name(field.name()).is_some_and(|array| array.is_null(row))
+            {
+                0.0
+            } else {
+                detail_number(batch, field.name(), row)?
+            };
             values.entry(field.name().trim_start_matches(prefix).to_string()).or_default()
-                .push(detail_number(batch, field.name(), row)?);
+                .push(value);
         }
         Ok(())
     })?;

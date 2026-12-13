@@ -149,5 +149,12 @@ fn p060_safe_leg_allocator_token() {
 }
 #[test]
 fn p077_inverse_volatility_allocator_token() {
-    unsupported_allocator("inverse_volatility");
+    // A valid weight-account method remains unavailable on a cash rotation.
+    let mut c = rotation();
+    c["allocation"]["method"] = json!("inverse_volatility");
+    rejected(
+        c,
+        "unsupported_runtime_route",
+        "EngineRequest does not match one executable runtime route: allocation.method=inverse_volatility",
+    );
 }

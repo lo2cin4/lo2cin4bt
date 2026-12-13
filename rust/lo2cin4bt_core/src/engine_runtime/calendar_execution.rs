@@ -104,20 +104,11 @@ pub(super) fn execute_calendar_overlay_request_batch(
     if input.engine_requests.iter().any(|r|
         r.simulation.account.balance_mode == crate::engine_request::BalanceMode::PortfolioWeightsV1)
     {
-        if input.engine_requests.len()!=1 {
-            return Err(EngineRuntimeError::InvalidRequest("portfolio_weights_v1 requires one resolved candidate".into()));
-        }
-        control.check_canceled()?;
-        let request=input.engine_requests.into_iter().next().unwrap();
-        let id=request.request_id.clone();
-        let result=execute_calendar_overlay(RuntimeEngineRequestExecutionInput {
-            engine_request:request, market_data_bundle:input.market_data_bundle,
-            artifact_output_dir:input.artifact_output_dir, artifact_run_id:input.artifact_run_id,
-        })?;
-        control.check_canceled()?;
-        control.emit_candidate_progress(1);
-        return Ok(serde_json::json!({"request_count":1,"execution_mode":"grouped",
-            "shape":"calendar_overlay","request_ids":[id],"result":result}));
+        let ids = input.engine_requests.iter().map(|r| &r.request_id).collect::<Vec<_>>();
+        let result = execute_schedules(&input.engine_requests, &input.market_data_bundle,
+            input.artifact_output_dir.as_deref(), input.artifact_run_id.as_deref(), control)?;
+        return Ok(serde_json::json!({"request_count":ids.len(),"execution_mode":"grouped",
+            "shape":"calendar_overlay","request_ids":ids,"result":result}));
     }
     let mut config = identical_timeline_config(&input.engine_requests)?;
     let first_request = input.engine_requests.first().ok_or_else(|| {
@@ -841,10 +832,192 @@ pub(super) fn execute_calendar_same_session(
     serde_json::to_value(summary).map_err(|error| EngineRuntimeError::Accounting(error.to_string()))
 }
 
+fn execute_schedules(
+    requests: &[EngineRequestV2],
+    history: &RuntimeMarketDataBundle,
+    directory: Option<&str>,
+    run_id: Option<&str>,
+    control: &BatchExecutionControl<'_>,
+) -> Result<Value, EngineRuntimeError> {
+    use super::cash_runtime_v230::portfolio::cash_sources::event_window;
+    use crate::signal_timeline::{ScheduledBatch, ScheduledCandidate, SignalTimelineError};
+    use crate::unified_target_intent::ExecutionPhase as Phase;
+    let mut config = identical_timeline_config(requests)?;
+    let first = &requests[0];
+    let matrix = first.workflow.workflow_id == crate::config::WorkflowId::ParameterMatrix;
+    let years = crate::timeline::weight_replay::period(&first.outputs.requested["weight_receipts"])
+        .map_err(EngineRuntimeError::InvalidRequest)?;
+    let bundle = evaluation_bundle(first, history)?;
+    let close_frame = read_bundle_table(&bundle, "close")?;
+    attach_timeline_session_labels(&mut config, &bundle, &close_frame)?;
+    let open_frame = read_bundle_table(&bundle, "open")?;
+    let dates = aligned_dates(&bundle, &close_frame, &open_frame)?;
+    let labels = official_session_labels(&bundle, &close_frame, &dates)?;
+    let prices = |frame: &crate::arrow_table::ArrowTable| {
+        bundle
+            .symbols
+            .iter()
+            .map(|symbol| Ok((symbol.clone(), table_price_column(frame, symbol)?)))
+            .collect::<Result<BTreeMap<_, _>, EngineRuntimeError>>()
+    };
+    let (open, close) = (prices(&open_frame)?, prices(&close_frame)?);
+    let error = |err| match err {
+        SignalTimelineError::Canceled
+        | SignalTimelineError::Accounting(crate::timeline::TimelineAccountingError::Canceled) => {
+            EngineRuntimeError::Canceled
+        }
+        other => EngineRuntimeError::Accounting(other.to_string()),
+    };
+    let mut batch = ScheduledBatch::new(
+        config,
+        requests.len(),
+        matrix,
+        years,
+        directory,
+        run_id.unwrap_or(&first.strategy.strategy_id),
+    )
+    .map_err(error)?;
+    let progress = |operation: &str, items: usize| {
+        (control.progress)(serde_json::json!({
+            "request_id":control.request_id, "stage":"backtester", "phase":"grouped_timeline_work",
+            "operation":operation, "processed_items":items, "candidate_total":requests.len(),
+            "elapsed_ms":control.started.elapsed().as_millis() as u64,
+        }));
+    };
+    for (index, request) in requests.iter().enumerate() {
+        control.check_canceled()?;
+        if request.simulation.account.balance_mode != first.simulation.account.balance_mode
+            || request.workflow.workflow_id != first.workflow.workflow_id
+            || request.workflow.window != first.workflow.window
+            || request.data_requirements != first.data_requirements
+            || request.outputs.requested["weight_receipts"]
+                != first.outputs.requested["weight_receipts"]
+            || request.strategy.decision_plan.allocation["method"]
+                != first.strategy.decision_plan.allocation["method"]
+        {
+            return Err(EngineRuntimeError::InvalidRequest(
+                "Incompatible scheduled batch".into(),
+            ));
+        }
+        let bound = super::weight_schedule::bind(request, false)
+            .map_err(EngineRuntimeError::InvalidRequest)?;
+        let request = bound.as_ref();
+        let (assets, actions, anchor, audit) =
+            match request.strategy.decision_plan.allocation["method"].as_str() {
+                Some("periodic_weights" | "fixed_expiry_breakout") => {
+                    let plan = super::daily_schedules::compile(request, &bundle, &labels, &close)?;
+                    (plan.assets, plan.actions, Some(plan.anchor), plan.audit)
+                }
+                Some("inverse_volatility") => {
+                    let plan = super::monthly_allocation::compile(request, history, &labels)?;
+                    (
+                        bundle.symbols.clone(),
+                        plan.actions,
+                        Some(plan.anchor),
+                        plan.audit,
+                    )
+                }
+                _ => {
+                    let mut audit = Vec::new();
+                    let targets = event_window::compile(request, history, &labels, &mut audit)?;
+                    if request.simulation.account.balance_mode
+                        == crate::engine_request::BalanceMode::PortfolioWeightsV1
+                    {
+                        for decision in &mut audit {
+                            for key in ["target_weights", "exit_target_weights"] {
+                                if let Some(weights) =
+                                    decision.get_mut(key).and_then(Value::as_object_mut)
+                                {
+                                    weights
+                                        .retain(|_, v| v.as_f64().is_none_or(|w| w.abs() > 1e-12));
+                                }
+                            }
+                        }
+                    }
+                    let mut actions = Vec::with_capacity(targets.len());
+                    for intents in targets {
+                        let mut row = [Vec::new(), Vec::new()];
+                        for intent in intents {
+                            let weights = intent
+                                .weights
+                                .into_iter()
+                                .map(|(symbol, value)| {
+                                    value
+                                        .as_f64()
+                                        .map(|number| (symbol, number))
+                                        .ok_or_else(|| {
+                                            EngineRuntimeError::InvalidAllocation(
+                                                "invalid scheduled weight".into(),
+                                            )
+                                        })
+                                })
+                                .collect::<Result<_, _>>()?;
+                            row[usize::from(intent.phase == Phase::Close)].push(
+                                crate::timeline::TimelineActionInput {
+                                    action: "set_target_weights".into(),
+                                    target_weights: weights,
+                                    reason: Some(intent.schedule.selection.to_string()),
+                                },
+                            );
+                        }
+                        actions.push(row);
+                    }
+                    (
+                        bundle.symbols.clone(),
+                        actions,
+                        event_window::opening_anchor(request, &labels)?,
+                        audit,
+                    )
+                }
+            };
+        batch
+            .append(
+                ScheduledCandidate {
+                    assets,
+                    actions,
+                    anchor,
+                    audit,
+                    id: request.strategy.strategy_id.clone(),
+                    parameters: resolved_params(request),
+                },
+                &dates,
+                &open,
+                &close,
+                control.canceled,
+                &progress,
+            )
+            .map_err(error)?;
+        control.emit_candidate_progress(index + 1);
+    }
+    let mut response = batch.finish(control.canceled, &progress).map_err(error)?;
+    if !matrix
+        && first
+            .strategy
+            .decision_plan
+            .rebalance
+            .get("event_window")
+            .is_some()
+    {
+        response["event_window_snapshots"] = response["allocation_decisions"].take();
+        response
+            .as_object_mut()
+            .unwrap()
+            .remove("allocation_decisions");
+    }
+    Ok(response)
+}
+
 pub(super) fn execute_calendar_overlay(
     input: RuntimeEngineRequestExecutionInput,
 ) -> Result<Value, EngineRuntimeError> {
     let request = &input.engine_request;
+    if request.simulation.account.balance_mode == crate::engine_request::BalanceMode::PortfolioWeightsV1
+        || request.strategy.decision_plan.rebalance.get("event_window").is_some()
+    {
+        return execute_schedules(std::slice::from_ref(request), &input.market_data_bundle,
+            input.artifact_output_dir.as_deref(), input.artifact_run_id.as_deref(),
+            &BatchExecutionControl::disabled(1, 0));
+    }
     let evaluation = evaluation_bundle(request, &input.market_data_bundle)?;
     let bundle = &evaluation;
     let mut config = timeline_accounting_config(request)?;
@@ -862,58 +1035,6 @@ pub(super) fn execute_calendar_overlay(
         .iter()
         .map(|symbol| Ok((symbol.clone(), table_price_column(&close_frame, symbol)?)))
         .collect::<Result<BTreeMap<_, _>, EngineRuntimeError>>()?;
-    let years=crate::timeline::weight_replay::period(&request.outputs.requested["weight_receipts"])
-        .map_err(EngineRuntimeError::InvalidRequest)?;
-    if matches!(request.strategy.decision_plan.allocation["method"].as_str(),Some("periodic_weights"|"fixed_expiry_breakout")){
-        let labels=official_session_labels(bundle,&close_frame,&dates)?;
-        let plan=super::daily_schedules::compile(request,bundle,&labels,&close)?;
-        let (result,receipts)=crate::signal_timeline::run_scheduled_overlay(config,plan.assets,dates,
-            &open,&close,plan.actions,request.strategy.strategy_id.clone(),input.artifact_output_dir,
-            input.artifact_run_id,Some(plan.anchor),years).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
-        let mut response=serde_json::to_value(result).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
-        if let Some(value)=receipts {response["weight_receipts"]=value;}
-        response["allocation_decisions"]=Value::Array(plan.audit);
-        return Ok(response);
-    }
-    if request.strategy.decision_plan.allocation["method"] == "inverse_volatility" {
-        let labels = official_session_labels(bundle, &close_frame, &dates)?;
-        let plan = super::monthly_allocation::compile(request, &input.market_data_bundle, &labels)?;
-        let (result,receipts) = crate::signal_timeline::run_scheduled_overlay(config, bundle.symbols.clone(), dates,
-            &open, &close, plan.actions, request.strategy.strategy_id.clone(), input.artifact_output_dir,
-            input.artifact_run_id, Some(plan.anchor), years).map_err(|err| EngineRuntimeError::Accounting(err.to_string()))?;
-        let mut response = serde_json::to_value(result).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
-        if let Some(value)=receipts {response["weight_receipts"]=value;}
-        response["allocation_decisions"] = Value::Array(plan.audit);
-        return Ok(response);
-    }
-    if request.strategy.decision_plan.rebalance.get("event_window").is_some() {
-        use super::cash_runtime_v230::portfolio::cash_sources::event_window;
-        use crate::unified_target_intent::ExecutionPhase as Phase;
-        let labels = official_session_labels(bundle, &close_frame, &dates)?;
-        let mut audit = Vec::new();
-        let targets = event_window::compile(request, &input.market_data_bundle, &labels, &mut audit)?;
-        let mut actions = Vec::with_capacity(targets.len());
-        for intents in targets {
-            let mut row = [Vec::new(), Vec::new()];
-            for intent in intents {
-                let weights = intent.weights.into_iter().map(|(symbol, value)| value.as_f64()
-                    .map(|number|(symbol,number)).ok_or_else(|| EngineRuntimeError::InvalidAllocation("invalid scheduled weight".into())))
-                    .collect::<Result<_,_>>()?;
-                row[usize::from(intent.phase == Phase::Close)].push(crate::timeline::TimelineActionInput {
-                    action: "set_target_weights".into(), target_weights: weights, reason: Some(intent.schedule.selection.to_string()),
-                });
-            }
-            actions.push(row);
-        }
-        let (result,receipts) = crate::signal_timeline::run_scheduled_overlay(config, bundle.symbols.clone(), dates,
-            &open, &close, actions, request.strategy.strategy_id.clone(), input.artifact_output_dir, input.artifact_run_id,
-            event_window::opening_anchor(request,&labels)?, years)
-            .map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
-        let mut response = serde_json::to_value(result).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
-        if let Some(value)=receipts {response["weight_receipts"]=value;}
-        response["event_window_snapshots"] = serde_json::json!(audit);
-        return Ok(response);
-    }
     let (baseline_weights, event_weights) = calendar_overlay_weights(request)?;
     let candidate = calendar_overlay_candidate(request, request.strategy.strategy_id.clone())?;
     let summary = run_calendar_overlay_batch(CalendarOverlayBatchInput {

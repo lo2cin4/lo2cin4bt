@@ -27,6 +27,7 @@ pub(super) fn timeline_accounting_config(
         .unwrap_or("reject")
         .to_string();
     Ok(TimelineAccountingConfig {
+        sparse_weights: request.simulation.account.balance_mode == crate::engine_request::BalanceMode::PortfolioWeightsV1,
         starting_equity: accounting.starting_equity,
         cost_rate: accounting.cost_rate,
         max_gross_exposure: accounting.max_gross_exposure,

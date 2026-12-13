@@ -212,7 +212,11 @@ pub(super) fn compile(
                     };
                     plan.actions[i][0]
                         .push(target(BTreeMap::from([(asset.clone(), weight)]), reason));
-                    plan.audit.push(json!({"execution":date,"phase":"open","action":reason,"time_ns":open,"asset":asset,"weight":weight}));
+                    // Zero is an instruction to flatten. The position snapshot
+                    // has the same sparse semantics as the daily ledger.
+                    let weights = if weight == 0.0 { json!({}) } else { json!({(asset.clone()):weight}) };
+                    plan.audit.push(json!({"execution":date,"phase":"open","action":reason,"time_ns":open,
+                        "asset":asset,"weight":weight,"weights":weights}));
                 }
                 if let Some(j) = i.checked_sub(delay) {
                     let observed = windows

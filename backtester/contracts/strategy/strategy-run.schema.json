@@ -817,7 +817,10 @@
         "initial_entry": {"enum": ["full", "partial"], "default": "full", "description": "Applies whenever all actual pre-rebalance positions are zero."},
         "trigger": {"type":"object","allOf":[
           {"if":{"required":["op"],"properties":{"op":{"const":"calendar.month_nth_trading_day"}}},
-           "then":{"required":["ordinal"],"properties":{"ordinal":{"type":"integer","minimum":1}}}},
+           "then":{"required":["ordinal"],"properties":{"ordinal":{"oneOf":[
+             {"type":"integer","minimum":1},
+             {"type":"object","required":["param_ref"],"additionalProperties":false,"properties":{"param_ref":{"type":"string","minLength":1}}}
+           ]}}}},
           {"if":{"required":["op"],"properties":{"op":{"const":"calendar.weekday"}}},
            "then":{"required":["weekday"],"properties":{"weekday":{"enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]},
              "window":{"type":"object","additionalProperties":false,"required":["offset_days"],"properties":{

@@ -221,6 +221,13 @@ fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value,
     }
     let single = workflow_id == "single_backtest" && scope == "single";
     let matrix = workflow_id == "parameter_matrix" && scope == "matrix_batch";
+    if account == "portfolio_weights_v1" && !(single && count == 1 || matrix) {
+        return Err(Diagnostic::new(
+            "execution_capability_unsupported_account_model_combination",
+            "workflow",
+            "portfolio_weights_v1 requires a single backtest or parameter matrix",
+        ));
+    }
     let mode = opts.requested_materialization.as_deref();
     if let Some(cap) = cash {
         let bounded = (window || input_validation)

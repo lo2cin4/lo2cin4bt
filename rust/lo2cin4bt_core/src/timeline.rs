@@ -76,6 +76,9 @@ pub enum TimelineAccountingError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineAccountingConfig {
+    // Set by the native account adapter only. Inactive positions have no ledger key.
+    #[serde(skip)]
+    pub sparse_weights: bool,
     pub starting_equity: f64,
     pub cost_rate: f64,
     pub max_gross_exposure: f64,
@@ -103,6 +106,7 @@ pub struct TimelineAccountingConfig {
 impl Default for TimelineAccountingConfig {
     fn default() -> Self {
         Self {
+            sparse_weights: false,
             starting_equity: 100.0,
             cost_rate: 0.0,
             max_gross_exposure: 1.0,
@@ -333,7 +337,7 @@ pub(crate) fn run_timeline_accounting_with_control(
         &daily_events,
         &risk_gate_events,
         &settlement_events,
-        &config.session_label_by_event_time,
+        &config,
         canceled,
         progress,
     )?;
@@ -400,10 +404,11 @@ fn build_result_tables(
     daily_events: &[TimelineDailyEvent],
     risk_gate_events: &[TimelineRiskGateEvent],
     settlement_events: &[SettlementEvent],
-    session_label_by_event_time: &crate::session_labels::SessionLabelMap,
+    config: &TimelineAccountingConfig,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(&str, usize),
 ) -> Result<TimelineResultTables, TimelineAccountingError> {
+    let session_label_by_event_time = &config.session_label_by_event_time;
     let mut execution_assets = BTreeSet::new();
     let mut daily_assets = BTreeSet::new();
     let mut consumed = 0;
@@ -425,7 +430,7 @@ fn build_result_tables(
     Ok(TimelineResultTables {
         schema_version: "rust_timeline_result_tables.v1".to_string(),
         equity_curve: materialize_rows_with_control(daily_events,"result_equity_inputs",false,canceled,progress,
-            |chunk|build_equity_rows(chunk,&daily_assets))?,
+            |chunk|build_equity_rows(chunk,&daily_assets,config.sparse_weights))?,
         execution_equity_curve: materialize_rows_with_control(events,"result_execution_equity_inputs",true,canceled,progress,
             |chunk|build_execution_equity_rows(chunk,session_label_by_event_time,&execution_assets))?,
         holdings: materialize_rows_with_control(events,"result_holdings_inputs",false,canceled,progress,build_holding_rows)?,
@@ -514,7 +519,7 @@ fn build_settlement_rows(events: &[SettlementEvent]) -> Vec<BTreeMap<String, Val
         .collect()
 }
 
-fn build_equity_rows(daily_events: &[TimelineDailyEvent], assets: &BTreeSet<String>) -> Vec<BTreeMap<String, Value>> {
+fn build_equity_rows(daily_events: &[TimelineDailyEvent], assets: &BTreeSet<String>, sparse_weights: bool) -> Vec<BTreeMap<String, Value>> {
     daily_events
         .iter()
         .map(|event| {
@@ -536,7 +541,11 @@ fn build_equity_rows(daily_events: &[TimelineDailyEvent], assets: &BTreeSet<Stri
             for asset in assets {
                 row.insert(
                     format!("Weight_{asset}"),
-                    json!(*event.target_weights.get(asset).unwrap_or(&0.0)),
+                    match event.target_weights.get(asset) {
+                        Some(weight) => json!(weight),
+                        None if sparse_weights => Value::Null,
+                        None => json!(0.0),
+                    },
                 );
                 row.insert(
                     format!("Contribution_{asset}"),

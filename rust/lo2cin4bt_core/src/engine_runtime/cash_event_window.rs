@@ -363,7 +363,9 @@ fn window_contract(request:&EngineRequestV2)->Result<WindowContract,EngineRuntim
         serde_json::from_value(decision.rebalance["event_window"].clone()).map_err(error)?;
     rule.target.validate(&request.data_requirements.symbols, false)?;
     let raw = &decision.rebalance["event_window"];
-    if request.workflow.workflow_id != crate::config::WorkflowId::SingleBacktest
+    let weight_matrix = request.workflow.workflow_id == crate::config::WorkflowId::ParameterMatrix
+        && request.simulation.account.balance_mode == crate::engine_request::BalanceMode::PortfolioWeightsV1;
+    if (!weight_matrix && request.workflow.workflow_id != crate::config::WorkflowId::SingleBacktest)
         || request.simulation.perpetual_execution_spec.is_some()
         || request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|c["schema_version"]!="cash_quantity_execution.v4")
         || matches!(rule.exit_anchor, ExitAnchor::AnnouncedEnd) != raw.get("announcements").is_some() {

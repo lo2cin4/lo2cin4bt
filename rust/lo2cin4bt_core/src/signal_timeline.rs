@@ -1305,38 +1305,8 @@ pub(crate) fn run_single_asset_calendar_same_session_batch_with_control(
     })
 }
 
-/// Execute frozen auction actions with the normal timeline, validator and artifact writer.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_scheduled_overlay(
-    config: TimelineAccountingConfig, assets: Vec<String>, dates: Vec<String>,
-    open: &BTreeMap<String, Vec<f64>>, close: &BTreeMap<String, Vec<f64>>,
-    actions: Vec<[Vec<TimelineActionInput>;2]>, candidate_id: String,
-    directory: Option<String>, run_id: Option<String>,
-    opening_anchor: Option<String>,
-    receipt_years: Option<u32>,
-) -> Result<(SingleAssetSignalBatchSummary, Option<Value>), SignalTimelineError> {
-    let returns = session_returns_by_asset(&assets, open, close)?;
-    let context = checkpoint_recipes::MultiAssetCheckpointContext::new(assets, dates, returns);
-    let config = std::sync::Arc::new(config);
-    let input = context.scheduled(config.clone(), actions, opening_anchor.as_ref().map(|_|close))?;
-    let receipts = receipt_years.map(|years| crate::timeline::weight_replay::verify_restarts(&input,years)).transpose()?;
-    let mut writer = directory.as_deref().map(|dir| StreamingArtifactWriter::new(dir,
-        run_id.as_deref().unwrap_or(&candidate_id), 1)).transpose()?;
-    let spool = writer.as_ref().map(|w| w.candidate_spool_path(0)).transpose()?;
-    let result = financial_result::CandidateFinancialResult::run(input, spool.as_deref(), &||false, &|_,_|{})?;
-    if let Some(replay) = &receipts {
-        let daily=serde_json::to_value(result.daily_events()).map_err(|err|SignalTimelineError::ArtifactExport(err.to_string()))?;
-        if replay["daily"] != daily {
-            let first=replay["daily"].as_array().and_then(|rows|rows.iter().enumerate().find(|(i,v)|daily[*i]!=**v).map(|(i,_)|i));
-            return Err(SignalTimelineError::ArtifactExport(format!("restart daily ledger diverged at row {first:?}")));
-        }
-    }
-    let compact = result.compact_with_anchor(candidate_id, BTreeMap::new(), &config, writer.is_none(),opening_anchor.as_deref())?;
-    if let Some(w) = writer.as_mut() { result.append(w, 0, &compact.candidate_id, &||false, &|_,_|{})?; }
-    result.release(&|_,_|{})?;
-    let artifact_bundle = writer.map(|w|w.finish_with_progress(&||false,&|_,_|{})).transpose()?;
-    Ok((SingleAssetSignalBatchSummary{candidate_count:1,results:vec![compact],artifact_bundle,trusted_timelines:Vec::new()},receipts))
-}
+mod scheduled;
+pub(crate) use scheduled::{ScheduledBatch, ScheduledCandidate};
 
 pub fn run_calendar_overlay_batch(
     input: CalendarOverlayBatchInput,

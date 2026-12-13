@@ -26,6 +26,8 @@ pub(crate) fn period(value: &Value) -> Result<Option<u32>, String> {
 pub(crate) fn verify_restarts(
     input: &TimelineExecutionInput,
     years: u32,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize),
 ) -> Result<Value, TimelineAccountingError> {
     let TimelineExecutionInput::Sequential { config, source } = input else {
         return Err(reject("scheduled checkpoints required"));
@@ -52,6 +54,7 @@ pub(crate) fn verify_restarts(
             .ok_or_else(|| reject("invalid checkpoint year"))
     };
     while let Some(initial) = rows.next() {
+        if canceled() { return Err(TimelineAccountingError::Canceled); }
         let initial = initial?;
         let first_year = year(&initial)?;
         let mut checkpoints = vec![initial];
@@ -79,8 +82,8 @@ pub(crate) fn verify_restarts(
             std::sync::Arc::new(local),
             checkpoints.len(),
             checkpoints.into_iter().map(Ok),
-            &|| false,
-            &|_, _| {},
+            canceled,
+            progress,
             &mut |_| Ok(()),
             false,
             prior,

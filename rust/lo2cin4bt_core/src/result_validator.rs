@@ -1950,12 +1950,17 @@ fn holdings_reconcile_with_cash(
         let Some(cash) = numeric_field(row, &["Cash_weight"]) else {
             return true;
         };
-        let weights = row
-            .iter()
-            .filter(|(name, _)| name.starts_with("Weight_"))
-            .filter_map(|(_, value)| value.as_f64())
-            .collect::<Vec<_>>();
-        weights.is_empty() || (cash + weights.iter().sum::<f64>() - 1.0).abs() <= 1e-8
+        let mut has_weights = false;
+        let mut invested = 0.0;
+        for (_, value) in row.iter().filter(|(name, _)| name.starts_with("Weight_")) {
+            has_weights = true;
+            if value.is_null() {
+                continue;
+            }
+            let Some(weight) = value.as_f64() else { return false };
+            invested += weight;
+        }
+        !has_weights || (cash + invested - 1.0).abs() <= 1e-8
     })
 }
 
@@ -2063,6 +2068,18 @@ fn hash_row_sources_with_progress(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sparse_holdings_still_require_cash_reconciliation() {
+        let check = |cash: f64, weight: Value| holdings_reconcile_with_cash(
+            &[BTreeMap::from([("Cash_weight".into(), json!(cash)), ("Weight_A".into(), weight)])],
+            &[],
+        );
+        assert!(check(1.0, Value::Null));
+        assert!(!check(0.5, Value::Null));
+        assert!(!check(1.0, json!("invalid")));
+        assert!(check(0.25, json!(0.75)));
+    }
 
     #[test]
     fn result_hash_streams_progress_and_preserves_exact_serialization() {

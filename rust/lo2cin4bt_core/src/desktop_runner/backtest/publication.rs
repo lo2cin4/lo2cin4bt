@@ -18,6 +18,7 @@ mod charts;
 mod cash;
 mod detail_index;
 mod matrix;
+mod weights;
 #[cfg(test)]
 mod sealed_matrix;
 mod benchmark;
@@ -601,7 +602,9 @@ fn collect_portfolio<'a>(
     }
     if workflow == "parameter_matrix" {
         rows.sort_by(matrix::summary_order);
-        if let Some(retained) = config["fill_model"]["matrix_result_retention"].as_u64() {
+        if let Some(retained) = config["fill_model"]["matrix_result_retention"].as_u64()
+            .filter(|_| requests[0]["simulation"]["account"]["balance_mode"] != "portfolio_weights_v1")
+        {
             let mut modes = std::collections::BTreeMap::new();
             for (index, row) in rows.iter_mut().enumerate() {
                 let mode = if (index as u64) < retained {
@@ -771,7 +774,14 @@ fn publish(
         records.push(selected_replay::artifact(app, &path, kind, None, canceled)?);
     }
     let result = &envelope["result"];
-    if let Some(audit) = result.get("allocation_decisions").or_else(|| result.get("event_window_snapshots")) {
+    let audit = result.get("allocation_decisions").or_else(|| result.get("event_window_snapshots"));
+    if request["simulation"]["account"]["balance_mode"] == "portfolio_weights_v1" {
+        let path = snapshot.join("weight_evidence.sqlite");
+        weights::write(&path, &matrix, audit.ok_or("Missing allocation decisions")?,
+            workflow == "parameter_matrix", canceled)?;
+        records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
+    }
+    if let Some(audit) = audit {
         let path = snapshot.join("allocation_decisions.json");
         write_json(&path, audit)?;
         records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
@@ -781,7 +791,16 @@ fn publish(
     if yield_rows.is_file() {
         records.push(selected_replay::artifact(app, &yield_rows, "managed_artifact", None, canceled)?);
     }
-    if let Some(receipts) = result.get("weight_receipts").filter(|v| v.is_object()) {
+    if result["weight_receipts_file"] == "weight_receipts.json" {
+        let source = Path::new(charts::string(&result["artifact_bundle"]["locator_path"])?)
+            .with_file_name("weight_receipts.json");
+        if !source.canonicalize().map_err(error)?.starts_with(&managed) {
+            return Err("Weight receipts escape the managed run".into());
+        }
+        let path = snapshot.join("weight_receipts.json");
+        fs::rename(source, &path).map_err(error)?;
+        records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
+    } else if let Some(receipts) = result.get("weight_receipts").filter(|v| v.is_object()) {
         let path = snapshot.join("weight_receipts.json");
         write_json(&path, receipts)?;
         records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
@@ -871,9 +890,12 @@ fn publish(
     } else {
         "Single Backtest"
     };
-    let summary = json!({"display_label":label,"asset_label":asset,
+    let mut summary = json!({"display_label":label,"asset_label":asset,
         "strategy_profile_id":request["strategy"]["strategy_profile_id"],"workflow_id":workflow,
         "workflow_label":if workflow == "parameter_matrix" { "Parameter matrix" } else { "Single backtest" },"parameter_domains":config["parameter_domains"]});
+    if request["simulation"]["account"]["balance_mode"] == "portfolio_weights_v1" {
+        summary["account_model"] = json!("portfolio_weights_v1");
+    }
     let chart = transaction.directory(run_path(app, "chart_payloads", run)?)?;
     let mut charts = charts::Charts {
         app,

@@ -156,7 +156,7 @@ pub(crate) fn run_timeline_to_spool(
         let mut append=|row| {writer.append(&row)?;Ok(())};
         match name {
             "equity_curve"=>visit_materialized_rows_with_control(&kernel.daily_events,name,false,canceled,progress,
-                |batch|build_equity_rows(batch,&daily_assets),&mut append)?,
+                |batch|build_equity_rows(batch,&daily_assets,kernel.config.sparse_weights),&mut append)?,
             "risk_gate_events"=>visit_materialized_rows_with_control(&kernel.risk_gate_events,name,false,canceled,progress,
                 build_risk_gate_rows,&mut append)?,
             _=>visit_materialized_rows_with_control(&kernel.settlement_events,name,false,canceled,progress,

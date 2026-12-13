@@ -31,6 +31,45 @@ scripts. Old module-specific output roots are legacy implementation details, not
 the public app contract. `records/` is no longer part of the active input/output
 path.
 
+## Daily portfolio weight accounts
+
+For `calendar_event_portfolio` with `simulation.account.balance_mode` set to
+`portfolio_weights_v1`, use `platform.workflow_id` of `single_backtest` or
+`parameter_matrix`. Both workflows use the same explicit evaluation window,
+costs and pinned daily inputs. A matrix replaces a schedule value with
+`{"param_ref":"length"}` and declares its domain in `parameter_domains`, for
+example `{"length":[5,10]}`. The supported fields are as follows.
+
+| Schedule | Parameter fields |
+| --- | --- |
+| Monthly event window with restore | `rebalance.trigger.ordinal` |
+| Inverse volatility | `allocation.lookback_sessions` |
+| Fixed expiry breakout | `allocation.lookback_sessions`, `research_delay_bars`, `wait_bars`, `hold_bars` |
+| Periodic allocation | `allocation.period` (`month` or `year`) |
+
+Each candidate retains Full detail. Filter shared Parquet by the exact
+`Backtest_id` in the candidate index. The snapshot's `allocation_decisions.json`
+and optional `weight_receipts.json` contain a single record set for a single
+run and a map keyed by candidate ID for a matrix. The committed
+`weight_evidence.sqlite` index stores candidate parameters, validation hashes
+and metrics in `candidates`, and ordered JSON decisions in `decisions` keyed
+by candidate ID and zero-based ordinal.
+
+A session-close holding is sparse. An inactive asset has no key in the
+receipt's `target_weights` and a null in its nullable Float64 `Weight_<SYMBOL>`
+column in `equity_curve`. An empty map means all cash. The allocation chart
+displays an inactive holding as zero exposure. Numeric execution exposures,
+contributions and explicit zero-weight exit orders retain their own meanings.
+An unavailable decision has no target. Missing input prices still fail validation.
+Signal-only symbols have no portfolio weight column.
+
+Set `outputs.weight_receipts` to `{"version":1,"calendar_years":1}` to replay
+calendar partitions of one to five years from prior close equity, cash and
+holdings. Continuous position IDs are unique within the candidate. Restart
+IDs are local to each segment, including restored positions. Use the segment's
+`first_fill` and `fills` to scope them. Carrying a holding generates no fill.
+Every daily receipt must equal the continuous ledger before publication.
+
 ## Canonical Contract Roots
 
 Backtest contract truth lives under `backtester/contracts/`:

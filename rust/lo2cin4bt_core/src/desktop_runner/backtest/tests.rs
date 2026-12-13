@@ -1,6 +1,8 @@
 use super::*;
 use approx::assert_abs_diff_eq;
 
+mod weights;
+
 const PERPETUAL: &str =
     include_str!("../../../../../tests/fixtures/perpetual/strategy-run-config-binding.json");
 const DROP_HOLD: &str = include_str!("../../../../../backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json");
