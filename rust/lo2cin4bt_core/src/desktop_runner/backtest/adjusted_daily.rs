@@ -1,11 +1,14 @@
 //! Import provider-adjusted OHLCV from hash-pinned per-symbol daily files.
 //! These quotes are an assumption for research, not proof of original publication.
 use super::{static_sessions_in_range, StaticCalendarId, OHLCV};
-use crate::desktop_runner::{market_data_ingress::dataset_path, selected_replay::fenced};
+use crate::desktop_runner::selected_replay::fenced;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
+
+#[path = "daily_sources.rs"]
+mod daily_sources;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,14 +55,23 @@ fn decimal(raw: &str, mode: &str) -> Result<f64, String> {
         Err("nonpositive or nonfinite price".into())
     }
 }
-fn load(
-    root: &Path,
-    input: &Input,
-    mode: &str,
-    start: &str,
-    end: &str,
-) -> Result<BTreeMap<String, [f64; 5]>, String> {
-    let path = fenced(root, dataset_path(&input.file)?)?;
+fn checked_path<'a>(file: &'a str, extension: &str) -> Result<&'a Path, String> {
+    let path = Path::new(file);
+    if !path.starts_with("workspace/datasets")
+        || file.contains(':')
+        || path.extension().and_then(|v| v.to_str()) != Some(extension)
+        || !path
+            .components()
+            .all(|p| matches!(p, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "Expected a {extension} file below workspace/datasets"
+        ));
+    }
+    Ok(path)
+}
+fn pinned(root: &Path, input: &Input, extension: &str) -> Result<Vec<u8>, String> {
+    let path = fenced(root, checked_path(&input.file, extension)?)?;
     let mut buf = Vec::new();
     use std::io::Read;
     let limit = 32 * 1024 * 1024;
@@ -70,10 +82,22 @@ fn load(
         .map_err(|e| e.to_string())?;
     if buf.len() as u64 > limit || format!("{:x}", Sha256::digest(&buf)) != input.sha256 {
         return Err(format!(
-            "{}: daily CSV size or SHA-256 mismatch",
+            "{}: daily file size or SHA-256 mismatch",
             input.file
         ));
     }
+    Ok(buf)
+}
+
+fn load(
+    root: &Path,
+    input: &Input,
+    mode: &str,
+    start: &str,
+    end: &str,
+    multiply_ratio: bool,
+) -> Result<BTreeMap<String, [f64; 5]>, String> {
+    let buf = pinned(root, input, "csv")?;
     let mut csv = csv::Reader::from_reader(&buf[..]);
     let headers = csv.headers().map_err(|e| e.to_string())?;
     let index = |key: &str| -> Result<usize, String> {
@@ -106,7 +130,14 @@ fn load(
         }
         let raw = decimal(&r[cl], mode)?;
         let adj = decimal(&r[ad], mode)?;
-        let price = |i: usize| -> Result<f64, String> { Ok(decimal(&r[i], mode)? * adj / raw) };
+        let price = |i: usize| -> Result<f64, String> {
+            let p = decimal(&r[i], mode)?;
+            Ok(if multiply_ratio {
+                p * (adj / raw)
+            } else {
+                p * adj / raw
+            })
+        };
         let volume = r[vol].parse::<u64>().map_err(|_| "invalid daily volume")?;
         let fields = [price(op)?, price(hi)?, price(lo)?, adj, volume as f64];
         if volume > 1 << 53
@@ -125,8 +156,6 @@ pub(super) fn materialize(
     source: &Value,
     snapshot: &Path,
 ) -> Result<(), String> {
-    let args: Spec = serde_json::from_value(source["spec"].clone())
-        .map_err(|e| format!("data.adjusted_daily: {e}"))?;
     let symbols: Vec<String> =
         serde_json::from_value(source["symbols"].clone()).map_err(|e| e.to_string())?;
     let root = Path::new(
@@ -136,17 +165,6 @@ pub(super) fn materialize(
     );
     let start = source["start"].as_str().ok_or("missing start")?;
     let end = source["end"].as_str().ok_or("missing end")?;
-    if args.version != 1
-        || args.availability != "assumed_close"
-        || args.files.len() != symbols.len()
-        || symbols.is_empty()
-        || symbols.len() > 64
-        || !symbols.iter().all(|s| args.files.contains_key(s))
-    {
-        return Err(
-            "data.adjusted_daily v1 requires one pinned file per symbol and assumed_close".into(),
-        );
-    }
     let cal = StaticCalendarId::parse_strict(source["calendar"].as_str().ok_or("calendar")?)
         .map_err(|e| e.to_string())?;
     let last = crate::exchange_calendar::parse_strict_iso_date(end)
@@ -154,14 +172,34 @@ pub(super) fn materialize(
         .pred_opt()
         .ok_or("invalid end")?;
     let sessions = static_sessions_in_range(
-        cal,
+        cal.clone(),
         crate::exchange_calendar::parse_strict_iso_date(start).map_err(|e| e.to_string())?,
         last,
     )
     .map_err(|e| e.to_string())?;
-    let mut data = Vec::new();
-    for symbol in &symbols {
-        let rows = load(root, &args.files[symbol], &args.reader, start, end)?;
+    let data = if source["daily_inputs"] == true {
+        daily_sources::materialize(&source["spec"], root, cal, &symbols, start, end, snapshot)?
+    } else {
+        let args: Spec = serde_json::from_value(source["spec"].clone())
+            .map_err(|e| format!("data.adjusted_daily: {e}"))?;
+        if args.version != 1
+            || args.availability != "assumed_close"
+            || args.files.len() != symbols.len()
+            || symbols.is_empty()
+            || symbols.len() > 64
+            || !symbols.iter().all(|s| args.files.contains_key(s))
+        {
+            return Err(
+                "data.adjusted_daily v1 requires one pinned file per symbol and assumed_close"
+                    .into(),
+            );
+        }
+        symbols
+            .iter()
+            .map(|s| load(root, &args.files[s], &args.reader, start, end, false))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (symbol, rows) in symbols.iter().zip(&data) {
         for session in &sessions {
             if !rows.contains_key(&session.session_label) {
                 return Err(format!(
@@ -173,7 +211,6 @@ pub(super) fn materialize(
         if rows.len() != sessions.len() {
             return Err(format!("extra non-session bar for {symbol}"));
         }
-        data.push(rows);
     }
     let err = |e: std::io::Error| e.to_string();
     for (idx, field) in OHLCV.iter().enumerate() {
@@ -200,6 +237,18 @@ pub(super) fn materialize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daily_sources_are_fenced_and_format_specific() {
+        assert!(checked_path("workspace/datasets/candles.json", "json").is_ok());
+        for path in [
+            "workspace/datasets/../candles.json",
+            "C:/candles.json",
+            "workspace/datasets/x.json:stream.json",
+            "workspace/datasets/prices.csv",
+        ] {
+            assert!(checked_path(path, "json").is_err());
+        }
+    }
     #[test]
     fn declared_decimal_precision() {
         assert_eq!(

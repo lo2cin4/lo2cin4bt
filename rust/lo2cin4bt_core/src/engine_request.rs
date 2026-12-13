@@ -2117,6 +2117,8 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
         "position_state",
         "calendar_event_overlay",
         "inverse_volatility",
+        "fixed_expiry_breakout",
+        "periodic_weights",
     ];
     ensure(
         executable.contains(&method),
@@ -2137,6 +2139,14 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
                 && request.strategy.decision_plan.rebalance["event_window"]["op"] == "target.event_window"
                 && request.strategy.decision_plan.required_operations.contains(&OperationId::EventWindow),
             "event_window requires calendar_event_portfolio and its declared target operation".to_string(),
+        );
+    }
+    if matches!(method,"fixed_expiry_breakout"|"periodic_weights") {
+        return ensure(
+            request.strategy.strategy_profile_id == StrategyProfileId::CalendarEventPortfolio
+                && request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1
+                && request.strategy.decision_plan.required_operations.contains(&OperationId::CalendarEverySession),
+            "daily schedules require calendar.every_session and portfolio_weights_v1",
         );
     }
     if method == "inverse_volatility" {

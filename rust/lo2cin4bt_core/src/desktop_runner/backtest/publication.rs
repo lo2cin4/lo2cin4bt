@@ -777,6 +777,10 @@ fn publish(
         records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
     }
     let sources = snapshot.join("adjusted_daily_source.json");
+    let yield_rows = snapshot.join("yield_observations.json");
+    if yield_rows.is_file() {
+        records.push(selected_replay::artifact(app, &yield_rows, "managed_artifact", None, canceled)?);
+    }
     if let Some(receipts) = result.get("weight_receipts").filter(|v| v.is_object()) {
         let path = snapshot.join("weight_receipts.json");
         write_json(&path, receipts)?;

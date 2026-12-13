@@ -50,6 +50,7 @@ use runtime_table_access::*;
 mod accounting_inputs;
 pub mod inverse_volatility;
 pub(crate) mod monthly_allocation;
+pub(crate) mod daily_schedules;
 pub mod fixed_expiry;
 pub mod first_breakout;
 pub mod capital_pool;

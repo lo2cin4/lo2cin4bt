@@ -186,7 +186,14 @@ fn prepare(
         let data = &request.data_requirements;
         let model = &data.bar_time.price_model;
         let plan = &request.strategy.decision_plan;
-        if plan.allocation["method"] == "inverse_volatility" {
+        let method=plan.allocation["method"].as_str();
+        let raw=method==Some("fixed_expiry_breakout");
+        if matches!(method,Some("periodic_weights"|"fixed_expiry_breakout")) {
+            crate::engine_runtime::daily_schedules::validate(request)
+                .map_err(|e|Diagnostic::new("invalid_daily_schedule","strategy.decision_plan.allocation",e))?;
+        } else if data.provider_config.get("daily_inputs").is_some() {
+            return Err(Diagnostic::new("invalid_input_binding","data.daily_inputs","Daily signal and synthetic inputs require a declared schedule"));
+        } else if plan.allocation["method"] == "inverse_volatility" {
             crate::engine_runtime::monthly_allocation::contract(request)
                 .map_err(|e| Diagnostic::new("invalid_inverse_volatility","strategy.decision_plan.allocation",e))?;
         } else if plan.rebalance["event_window"]["restore"]["version"] != 1 {
@@ -200,11 +207,11 @@ fn prepare(
             || sim.risk["allow_short"] != false || sim.risk["max_gross_exposure"].as_f64() != Some(1.0)
             || sim.cash_quantity_capability.is_some() || sim.perpetual_execution_spec.is_some()
             || sim.instrument_terms.is_some() || route != RuntimeRoute::CalendarOverlay
-            || model.price_basis != BarPriceBasisV1::SplitDividendAdjusted
-            || model.corporate_action_policy != CorporateActionPolicyV1::ProviderApplied
+            || if raw {model.price_basis!=BarPriceBasisV1::Raw || model.corporate_action_policy!=CorporateActionPolicyV1::NotAvailable}
+               else {model.price_basis!=BarPriceBasisV1::SplitDividendAdjusted || model.corporate_action_policy!=CorporateActionPolicyV1::ProviderApplied}
         {
             return Err(Diagnostic::new("invalid_weight_account","simulation.account.balance_mode",
-                "portfolio_weights_v1 requires unleveraged long-only cash, adjusted prices, and explicit scheduled allocation with no separate settlement"));
+                "portfolio_weights_v1 requires unleveraged long-only cash, matching price basis, and explicit scheduled allocation with no separate settlement"));
         }
     }
     if let Some(digest) = binance_contract_spec_digest(request)? {

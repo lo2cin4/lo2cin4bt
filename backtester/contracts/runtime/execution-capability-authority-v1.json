@@ -296,7 +296,8 @@
     {
       "capability_id": "canonical_full_candidate_detail.v1",
       "account_models": [
-        "legacy"
+        "legacy",
+        "portfolio_weights_v1"
       ],
       "profile_ids": [
         "selection_timing_portfolio",

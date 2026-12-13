@@ -864,6 +864,17 @@ pub(super) fn execute_calendar_overlay(
         .collect::<Result<BTreeMap<_, _>, EngineRuntimeError>>()?;
     let years=crate::timeline::weight_replay::period(&request.outputs.requested["weight_receipts"])
         .map_err(EngineRuntimeError::InvalidRequest)?;
+    if matches!(request.strategy.decision_plan.allocation["method"].as_str(),Some("periodic_weights"|"fixed_expiry_breakout")){
+        let labels=official_session_labels(bundle,&close_frame,&dates)?;
+        let plan=super::daily_schedules::compile(request,bundle,&labels,&close)?;
+        let (result,receipts)=crate::signal_timeline::run_scheduled_overlay(config,plan.assets,dates,
+            &open,&close,plan.actions,request.strategy.strategy_id.clone(),input.artifact_output_dir,
+            input.artifact_run_id,Some(plan.anchor),years).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
+        let mut response=serde_json::to_value(result).map_err(|err|EngineRuntimeError::Accounting(err.to_string()))?;
+        if let Some(value)=receipts {response["weight_receipts"]=value;}
+        response["allocation_decisions"]=Value::Array(plan.audit);
+        return Ok(response);
+    }
     if request.strategy.decision_plan.allocation["method"] == "inverse_volatility" {
         let labels = official_session_labels(bundle, &close_frame, &dates)?;
         let plan = super::monthly_allocation::compile(request, &input.market_data_bundle, &labels)?;

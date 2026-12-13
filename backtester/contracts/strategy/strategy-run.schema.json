@@ -789,7 +789,9 @@
             "fixed_weights",
             "position_state",
             "calendar_event_overlay",
-            "inverse_volatility"
+            "inverse_volatility",
+            "periodic_weights",
+            "fixed_expiry_breakout"
           ]
         },
         "long_gross_exposure": {

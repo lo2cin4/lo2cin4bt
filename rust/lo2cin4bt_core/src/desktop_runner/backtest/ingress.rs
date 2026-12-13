@@ -214,7 +214,9 @@ pub(in crate::desktop_runner) fn plan(
     };
     let local = matches!(provider, "csv" | "parquet");
     let cash = &request["simulation"]["cash_quantity_capability"];
-    let adjusted = options.get("adjusted_daily");
+    let daily = options.get("daily_inputs");
+    if daily.is_some() && options.get("adjusted_daily").is_some() {return Err("choose one daily reader".into())}
+    let adjusted = options.get("adjusted_daily").or(daily);
     let window = (!local || adjusted.is_some()).then(|| provider_window(request)).transpose()?;
     let source = if adjusted.is_some() {
         if provider!="csv" || request["simulation"]["account"]["balance_mode"]!="portfolio_weights_v1"
@@ -420,7 +422,8 @@ pub(in crate::desktop_runner) fn plan(
         });
     if let Some(spec)=adjusted {
         payload["adjusted_daily"]=json!({"spec":spec, "symbols":requirements["symbols"],
-          "start":requirements["start_date"],"end":requirements["end_date"],"calendar":calendar});
+          "start":requirements["start_date"],"end":requirements["end_date"],"calendar":calendar,
+          "daily_inputs":daily.is_some()});
     }
     Ok(Plan {
         payload,

@@ -188,6 +188,8 @@ fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value,
                 ))
             }
         }
+    } else if simulation["account"]["balance_mode"]=="portfolio_weights_v1" {
+        "portfolio_weights_v1"
     } else {
         "legacy"
     };
