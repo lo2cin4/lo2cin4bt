@@ -121,7 +121,7 @@ impl Rule {
 
 const SCHEMA: &str = "fixed-expiry.v1";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     schema: String,
@@ -132,6 +132,7 @@ struct Snapshot {
     last_exit: Option<u64>,
 }
 
+#[derive(Clone)]
 pub struct Scheduler(Snapshot);
 
 impl Scheduler {

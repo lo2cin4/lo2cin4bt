@@ -5,6 +5,8 @@
 use crate::cash_quantity::Atom;
 use serde::{Deserialize, Serialize};
 
+pub mod listing;
+
 /// Monetary atoms are 10^-9 units, increment one. No float conversion.
 pub const ATOMS_PER_UNIT: Atom = 1_000_000_000;
 
@@ -117,6 +119,7 @@ struct State {
     pending: Option<i64>,
 }
 
+#[derive(Clone)]
 pub struct Pool(State);
 
 impl Pool {

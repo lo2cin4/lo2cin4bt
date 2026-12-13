@@ -1,7 +1,8 @@
 //! Detect the rising edge of a strict breakout at a supplied decision cutoff.
 //! The source layer owns bar alignment, release evidence and revision selection.
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Observation {
     pub bar: u64,
     pub observed_ns: i64,

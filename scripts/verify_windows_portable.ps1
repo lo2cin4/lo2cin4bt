@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Archive)
+param([string]$Archive, [string]$EvidenceRoot)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -14,7 +14,8 @@ if ((Get-Content -LiteralPath "$Archive.sha256" -Raw).Trim() -cne "$hash  $name.
 }
 
 # Keep extracted evidence outside the source tree, including the original PNGs.
-$scratch = Join-Path $cache ("e2e-" + [Guid]::NewGuid().ToString('N').Substring(0, 12))
+if (!$EvidenceRoot) { $EvidenceRoot = $cache }
+$scratch = Join-Path $EvidenceRoot ("e2e-" + [Guid]::NewGuid().ToString('N').Substring(0, 12))
 New-Item -ItemType Directory -Path $scratch | Out-Null
 # The verifier creates a sibling launch directory for each extraction.
 $root = Join-Path $scratch 'extracted'
