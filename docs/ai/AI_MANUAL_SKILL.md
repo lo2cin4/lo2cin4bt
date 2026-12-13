@@ -105,14 +105,8 @@ The current mental model is simple:
   retired flat `frequency`, `interval`, or `timezone` fields. The optional
   `data.calendar`, `data.asset_calendars`, and `data.calendar_overrides`
   control how `indicator.calendar_return` recognizes the final month's
-  last trading day. Execution sessions continue to use `data.bar_time`. For matrix
-  execution, `admission_budget_seconds` is an informational estimate. On the
-  cash matrix route, an explicitly configured `rust_timeout_seconds` sets a
-  deadline for each engine request; without it, that overall deadline is absent.
-  Manual cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
-  bounded logs and retention remain required. Run Center shows elapsed time,
-  stage, latest progress/heartbeat, and estimate/budget when available, with
-  neutral copy such as “運行較久但仍正常”.
+  last trading day. Execution sessions continue to use `data.bar_time`. Monitor matrix runs through Run Center
+  using the reported stage and progress. Cancellation applies to the running batch.
 - Direct daily input remains daily input. A declared higher-timeframe decision
   stream is derived by the shared Rust runtime from the execution stream.
 - `yfinance` supports daily requests only. Intraday provider requests must

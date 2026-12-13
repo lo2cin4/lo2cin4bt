@@ -221,6 +221,7 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
         .local_addr()
         .unwrap()
         .port();
+    let inputs = fixture::configs(root, end);
     let mut desktop = Command::new(root.join("lo2cin4bt.exe"));
     desktop.current_dir(cwd).arg("--headless");
     for (name, _) in env::vars_os() {
@@ -237,6 +238,7 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
         .env("LO2CIN4BT_COPILOT_CONFIG_DIR", cwd.join("copilot"))
         .env("LO2CIN4BT_PORT", port.to_string())
         .env("LO2CIN4BT_BROWSER_EXE", edge)
+        .env("LO2CIN4BT_VERIFICATION_INPUTS", verification_inputs(root, &inputs))
         .env("LO2CIN4BT_YAHOO_BASE_URL", origin);
     #[cfg(windows)]
     {
@@ -314,12 +316,22 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
     assert_eq!(models["ok"], true, "{models}");
     assert_eq!(models["models"][0]["id"], "fixture-chat:latest");
     println!("Copilot clean settings and loopback model discovery passed");
-    fixture::configs(root, end);
+    for (name, content) in inputs {
+        fs::write(root.join(name), content).unwrap();
+    }
     api.workflows().await;
     assert_eq!(api.get("health").await, health);
 }
 
+fn verification_inputs(root: &Path, inputs: &[(&str, String)]) -> String {
+    let pins: Vec<_> = inputs.iter().filter(|(name, _)| *name != fixture::WFA)
+        .map(|(_, content)| format!("{:x}", Sha256::digest(content.as_bytes()))).collect();
+    json!([root, pins]).to_string()
+}
+
 fn verify_research(root: &Path, cwd: &Path, origin: &str) {
+    let matrix = fs::read_to_string(root.join(fixture::MATRIX)).unwrap();
+    let verification = verification_inputs(root, &[(fixture::MATRIX, matrix)]);
     let invoke = |args: &[&str]| {
         let mut cmd = Command::new(root.join("lo2cin4bt.exe"));
         for (key, _) in env::vars_os() {
@@ -329,6 +341,7 @@ fn verify_research(root: &Path, cwd: &Path, origin: &str) {
         }
         cmd.current_dir(cwd)
             .env("LO2CIN4BT_YAHOO_BASE_URL", origin)
+            .env("LO2CIN4BT_VERIFICATION_INPUTS", &verification)
             .env("LO2CIN4BT_COPILOT_CONFIG_DIR", cwd.join("copilot"))
             .args(args).output().unwrap()
     };

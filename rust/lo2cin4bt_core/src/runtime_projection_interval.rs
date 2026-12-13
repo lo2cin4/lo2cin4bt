@@ -381,16 +381,7 @@ pub(crate) fn plan_projection_interval_for_labels(
     )
 }
 
-#[allow(dead_code)]
-pub(crate) fn plan_projection_interval_union(
-    request: &EngineRequestV2,
-    facts: &RuntimeCoverageFactsV1,
-    role_reports: &[StrategyInputRolesV1],
-) -> Result<ProjectionIntervalPlanV1, String> {
-    let requested_labels = labels_for_request(request, &facts.execution_decision_grid)?;
-    plan_projection_interval_union_for_labels(facts, role_reports, requested_labels)
-}
-
+#[cfg(test)]
 pub(crate) fn plan_projection_interval_union_for_labels(
     facts: &RuntimeCoverageFactsV1,
     role_reports: &[StrategyInputRolesV1],

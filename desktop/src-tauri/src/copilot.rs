@@ -907,6 +907,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn copilot_discovers_the_compiler_catalog_and_applies_new_run_admission() {
+        let root = tempfile::tempdir().unwrap();
+        if crate::strategy_compiler::executable(root.path()).is_none() {
+            return;
+        }
+        let gateway = gateway(root.path().to_owned());
+        let call = |name: &str, args: Value| tools::execute(
+            &gateway, "127.0.0.1:2424", name.to_owned(), args.as_object().unwrap().clone()
+        );
+        let catalog = call("lo2cin4bt_strategy_capabilities", json!({})).await.unwrap();
+        assert_eq!(catalog, gateway.strategy_capabilities().await.unwrap());
+        assert!(catalog["operations_by_usage_site"]["multi_asset.indicators"]
+            .as_array().unwrap().contains(&json!("indicator.formula")));
+        let mut config: Value = serde_json::from_str(include_str!(
+            "../../../backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"
+        )).unwrap();
+        let current = call("lo2cin4bt_validate_config", json!({"config_json":config})).await.unwrap();
+        assert_eq!(current["capability_summary"]["account_model"], "cash_spot");
+        config["data"].as_object_mut().unwrap().remove("benchmark");
+        config["data"].as_object_mut().unwrap().remove("tradable_benchmark");
+        config["simulation"] = json!({"account":{"balance_mode":"normalized_equity"}});
+        let old = call("lo2cin4bt_validate_config", json!({"config_json":config})).await.unwrap();
+        assert_eq!(old["valid"], false);
+        assert!(old["message"].as_str().unwrap().contains("normalized_equity_new_run_retired"));
+    }
+
+    #[tokio::test]
     async fn local_tools_use_native_reads_and_reject_retired_indicators() {
         let root = tempfile::tempdir().unwrap();
         for folder in ["outputs/app/run_registry", "outputs/app/result_packages", "workspace/runs"] {
@@ -939,7 +966,7 @@ mod tests {
         let result = session.chat(chat(), |request| {
             assert_eq!(request.url.path(), "/v1/chat/completions");
             assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
-            assert_eq!(request.payload["tools"].as_array().unwrap().len(), 7);
+            assert_eq!(request.payload["tools"].as_array().unwrap().len(), 8);
             assert_eq!(request.payload["tools"][1]["function"]["parameters"], contract().tools[1]["inputSchema"]);
             ready(Ok(if step.fetch_add(1, Ordering::Relaxed) == 0 {
                 json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{

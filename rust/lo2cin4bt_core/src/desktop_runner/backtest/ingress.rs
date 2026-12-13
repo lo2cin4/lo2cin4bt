@@ -231,11 +231,8 @@ pub(in crate::desktop_runner) fn plan(
     if !requirements["request_coverage"].is_null() {
         return Err("Explicit request coverage is unsupported by desktop ingress.".into());
     }
-    let connector = if provider == "yfinance" {
-        crate::yahoo_market_data_ingress::YAHOO_CONNECTOR_ID.to_owned()
-    } else {
-        format!("{provider}_rust_v1")
-    };
+    let connector = crate::provider_authority::active().connectors.get(provider)
+        .ok_or("Missing native connector")?.connector_id.clone();
     let local = matches!(provider, "csv" | "parquet");
     let cash = &request["simulation"]["cash_quantity_capability"];
     let daily = options.get("daily_inputs");
@@ -396,7 +393,7 @@ pub(in crate::desktop_runner) fn plan(
                 feature["source"]["path"].as_str().ok_or("Missing CSV path")?)?;
             let file = super::super::selected_replay::fenced(&submission.repo_root, relative)?;
             if !file.is_file() { return Err(format!("Missing reference CSV for {id}")); }
-            (feature["source"].clone(), "csv_rust_v1")
+            (feature["source"].clone(), crate::provider_authority::active().connectors["csv"].connector_id.as_str())
         } else {
             (json!({"kind":"provider_bars","provider_id":provider,"symbol":feature["source"]["symbol"]}),connector.as_str())
         };

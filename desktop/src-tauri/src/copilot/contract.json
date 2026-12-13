@@ -82,6 +82,15 @@
       }
     },
     {
+      "name": "lo2cin4bt_strategy_capabilities",
+      "description": "Discover native connectors, strategy blocks, operation usage sites and account/workflow combinations. Validate each concrete strategy with lo2cin4bt_validate_config before submission.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "lo2cin4bt_list_configs",
       "description": "List selectable built-in and user strategy/WFA configs available in Run Center.",
       "inputSchema": {

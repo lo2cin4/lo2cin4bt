@@ -71,16 +71,25 @@ pub fn active_provider_connector_authority(
     parse_active_provider_connector_authority(ACTIVE_REGISTRY_JSON)
 }
 
+pub(crate) fn active() -> &'static ProviderConnectorAuthority {
+    static ACTIVE: std::sync::LazyLock<ProviderConnectorAuthority> =
+        std::sync::LazyLock::new(|| {
+            active_provider_connector_authority().expect("embedded active provider authority")
+        });
+    &ACTIVE
+}
 
 pub(crate) fn is_external_provider(name: &str) -> bool {
-    static PROVIDERS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
-        let registry = active_provider_connector_authority().expect("embedded active provider authority");
-        registry.connectors.into_iter()
-            .filter_map(|(name, c)| (c.source_kind == "provider").then_some(name))
-            .chain(registry.aliases.into_iter().filter_map(|(name, a)| (a.source_kind == "provider").then_some(name)))
-            .collect()
-    });
-    PROVIDERS.contains(&name.trim().to_ascii_lowercase())
+    let registry = active();
+    let name = name.trim().to_ascii_lowercase();
+    registry
+        .connectors
+        .get(&name)
+        .is_some_and(|c| c.source_kind == "provider")
+        || registry
+            .aliases
+            .get(&name)
+            .is_some_and(|a| a.source_kind == "provider")
 }
 
 pub fn parse_active_provider_connector_authority(
@@ -119,7 +128,7 @@ pub fn parse_active_provider_connector_authority(
         ));
     }
     let expected: BTreeSet<&str> = [
-        "binance", "coinbase", "yfinance", "futu", "ibkr", "csv", "parquet", "xlsx",
+        "binance", "coinbase", "yfinance", "futu", "ibkr", "csv", "parquet",
     ]
     .into_iter()
     .collect();
@@ -136,7 +145,7 @@ pub fn parse_active_provider_connector_authority(
     }
     let mut connector_ids = BTreeSet::new();
     for (source_id, connector) in &authority.connectors {
-        let expected_source_kind = if matches!(source_id.as_str(), "csv" | "parquet" | "xlsx") {
+        let expected_source_kind = if matches!(source_id.as_str(), "csv" | "parquet") {
             "file_source"
         } else {
             "provider"
@@ -146,43 +155,14 @@ pub fn parse_active_provider_connector_authority(
                 "canonical source {source_id} must have source_kind={expected_source_kind}"
             )));
         }
-        let expected_scopes = if expected_source_kind == "file_source"
-            || authority.bundle_contract == "market_data_bundle.v3"
-        {
-            vec!["execution", "reference"]
-        } else {
-            vec!["execution"]
-        };
-        if connector.supported_scopes != expected_scopes {
-            return Err(ProviderAuthorityError::InvalidRuntime(format!(
-                "canonical source {source_id} scopes do not match the active runtime"
-            )));
-        }
-        if !matches!(connector.language.as_str(), "python" | "rust")
-            || !connector
-                .connector_id
-                .contains(&format!("_{}_", connector.language))
+        if connector.supported_scopes != ["execution", "reference"]
+            || connector.language != "rust"
+            || !connector.connector_id.contains("_rust_")
+            || connector.output_contract.as_deref() != Some("market_data_ingress_batch.v1")
+            || connector.transport_shape != "arrow_record_batch"
         {
             return Err(ProviderAuthorityError::InvalidRuntime(format!(
-                "canonical source {source_id} connector language identity is invalid"
-            )));
-        }
-        let output_is_internal = connector.output_contract.is_none()
-            && matches!(
-                connector.transport_shape.as_str(),
-                "python_dict_of_wide_dataframes" | "python_reference_dataframe"
-            );
-        let output_is_ingress = connector.output_contract.as_deref()
-            == Some("market_data_ingress_batch.v1")
-            && connector.transport_shape == "arrow_record_batch";
-        if !output_is_internal && !output_is_ingress {
-            return Err(ProviderAuthorityError::InvalidRuntime(format!(
-                "canonical source {source_id} output contract and transport do not match"
-            )));
-        }
-        if authority.bundle_contract == "market_data_bundle.v3" && !output_is_ingress {
-            return Err(ProviderAuthorityError::InvalidRuntime(format!(
-                "active v3 source {source_id} must emit Arrow ingress v1"
+                "canonical source {source_id} must provide native Arrow ingress for execution and reference"
             )));
         }
         if connector.activation_state != "active" || connector.executable_authority_count != 1 {

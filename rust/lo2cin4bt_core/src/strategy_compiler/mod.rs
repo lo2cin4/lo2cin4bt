@@ -5,6 +5,7 @@ mod schema;
 pub(crate) mod formula;
 pub(crate) mod blocks;
 
+pub use crate::strategy_sources::AdmissionIntent;
 pub(crate) use plan::axis;
 
 
@@ -14,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write, sync::LazyLock};
 
 const REGISTRY: &str = include_str!("../../../../app/contracts/generated/op-registry-v1.json");
-static OPS: LazyLock<Value> =
+pub(crate) static OPS: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(REGISTRY).expect("operation registry"));
 const CALENDAR_FIELDS: [&str; 3] = ["calendar", "asset_calendars", "calendar_overrides"];
 static CALENDARS: LazyLock<Value> = LazyLock::new(|| {
@@ -28,6 +29,8 @@ static CALENDARS: LazyLock<Value> = LazyLock::new(|| {
 pub enum CompileError {
     #[error("{0}")]
     InvalidConfig(String),
+    #[error("{}", .0["reason"].as_str().unwrap_or("Unsupported desktop request"))]
+    Desktop(Value),
     #[error("This workflow was retired. Use single_backtest, parameter_matrix or a wfa_run wrapper.")]
     UnsupportedWorkflow,
     #[error("Indicator extension {0} was retired. Use a Pure Rust Formula indicator.")]
@@ -40,14 +43,14 @@ fn invalid(message: impl Into<String>) -> CompileError {
     CompileError::InvalidConfig(message.into())
 }
 
-pub fn compile(content: &[u8], new_account_only: bool) -> Result<Value, CompileError> {
+pub fn compile(content: &[u8], admission_intent: AdmissionIntent) -> Result<Value, CompileError> {
     let root = std::env::current_dir().map_err(|err| invalid(err.to_string()))?;
-    compile_in(content, new_account_only, &root)
+    compile_in(content, admission_intent, &root)
 }
 
 pub(crate) fn compile_in(
     content: &[u8],
-    new_account_only: bool,
+    admission_intent: AdmissionIntent,
     root: &std::path::Path,
 ) -> Result<Value, CompileError> {
     let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
@@ -60,7 +63,7 @@ pub(crate) fn compile_in(
     }
     let block_plan = blocks::lower(&mut raw).map_err(invalid)?;
     let formula_sources = formula::normalize(&mut raw, root)?;
-    let mut c = normalize::normalize(raw, new_account_only)?;
+    let mut c = normalize::normalize(raw, admission_intent)?;
     let (mut plan_hash, profile, guard, axes) = plan::build(&c)?;
     if let Some(graph) = &block_plan {
         plan_hash = hash(&json!({"execution_plan":plan_hash,"strategy_blocks":graph["plan_sha256"]}), true);
@@ -73,7 +76,7 @@ pub(crate) fn compile_in(
         false,
         json!({
             "request":request,"rules_version":crate::preflight::RULES_VERSION,
-            "options":{"new_account_only":new_account_only}
+            "options":{"admission_intent":admission_intent}
         }),
         &|| false,
     )
@@ -89,6 +92,7 @@ pub(crate) fn compile_in(
         "parameter_grid_summary":axes,"capability_summary":summary,"engine_request":request,
         "formula_sources":formula_sources,"normalized_config":c
     });
+    response["prepared_plan"] = plan;
     if let Some(graph) = block_plan {
         response["block_plan"] = graph;
     }
@@ -488,6 +492,19 @@ fn collect_ops(v: &Value, out: &mut BTreeSet<String>) -> Result<(), CompileError
         _ => {}
     }
     Ok(())
+}
+
+/// Discoverable building blocks and output combinations. An individual
+/// strategy still has to pass compilation, route and evidence checks.
+pub fn capabilities() -> Value {
+    let mut catalog = crate::preflight::strategy_capabilities();
+    let connections: Map<_, _> = crate::provider_authority::active().connectors.iter()
+        .map(|(provider, c)| (provider.clone(), json!({
+            "connector_id": c.connector_id, "scopes": c.supported_scopes
+        }))).collect();
+    catalog["connectors"] = Value::Object(connections);
+    catalog["strategy_blocks"] = blocks::capabilities();
+    catalog
 }
 
 fn operation(id: &str) -> Result<&'static Value, CompileError> {

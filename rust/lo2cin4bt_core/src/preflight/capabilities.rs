@@ -1,3 +1,4 @@
+use crate::strategy_sources::AdmissionIntent;
 use super::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,12 +9,31 @@ const AUTHORITY_JSON: &str =
     include_str!("../../../../backtester/contracts/runtime/execution-capability-authority-v1.json");
 static AUTHORITY: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(AUTHORITY_JSON).expect("bundled capability authority"));
-static REGISTRY: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../app/contracts/generated/op-registry-v1.json"
-    ))
-    .expect("bundled operation registry")
-});
+use crate::strategy_compiler::OPS as REGISTRY;
+
+pub(crate) fn strategy_capabilities() -> Value {
+    let combinations: Vec<_> = AUTHORITY["output_capabilities"].as_array().unwrap().iter()
+        .filter_map(|cap| {
+            let models: Vec<_> = cap["account_models"].as_array()?.iter()
+                .filter(|model| *model != "legacy").collect();
+            let workflows: Vec<_> = cap["workflow_ids"].as_array()?.iter()
+                .filter(|id| *id != "statanalyser").collect();
+            (!models.is_empty() && !workflows.is_empty()).then(|| json!({
+                "account_models":models, "profile_ids":cap["profile_ids"],
+                "workflow_ids":workflows, "materialization":cap["materialization"]
+            }))
+        }).collect();
+    json!({
+        "schema_version":"strategy_capabilities.v1",
+        "admission_intent":AdmissionIntent::NewRun,
+        "authority_id":AUTHORITY["authority_id"],
+        "profiles":AUTHORITY["profiles"],
+        "output_combinations":combinations,
+        "operations_by_usage_site":AUTHORITY["operation_usage_capabilities"]["pairs_by_usage_site"],
+        "reference_alignment_policies":AUTHORITY["reference_alignment_policies"],
+        "requires_preflight":true
+    })
+}
 
 pub(super) fn authority_digest() -> &'static str {
     use sha2::{Digest, Sha256};
@@ -30,7 +50,7 @@ pub(super) struct Options {
     pub direct_artifacts_enabled: bool,
     pub input_validation: bool,
     pub compilation: bool,
-    pub new_account_only: bool,
+    pub admission_intent: AdmissionIntent,
     pub authority: Option<Value>,
 }
 impl Default for Options {
@@ -41,7 +61,7 @@ impl Default for Options {
             direct_artifacts_enabled: true,
             input_validation: false,
             compilation: false,
-            new_account_only: false,
+            admission_intent: AdmissionIntent::default(),
             authority: None,
         }
     }

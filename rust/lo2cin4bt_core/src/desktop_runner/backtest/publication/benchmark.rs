@@ -140,7 +140,7 @@ pub(super) fn hold_config(config: &Value, primary: &Value, declaration: &Value) 
 
 fn hold_request(config: &mut Value, primary: &Value, id: &str) -> Result<Value, String> {
     config["metadata"]["strategy_id"] = json!(id);
-    let compiled = compile(&serde_json::to_vec(config).map_err(error)?, false).map_err(error)?;
+    let compiled = compile(&serde_json::to_vec(config).map_err(error)?, crate::strategy_compiler::AdmissionIntent::NewRun).map_err(error)?;
     let mut request = compiled["engine_request"].clone();
     request["request_id"] = json!(id);
     request["simulation"]["perpetual_execution_spec"]["account"]["identity"]["execution_id"] =

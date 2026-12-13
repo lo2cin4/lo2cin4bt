@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::candidate_identity::canonical_parameter_suffix;
 use crate::engine_request::EngineRequestV2;
-use crate::strategy_compiler::{self, CompileError};
+use crate::strategy_compiler::{self, AdmissionIntent, CompileError};
 
 pub(super) mod ingress;
 pub(super) mod publication;
@@ -94,10 +94,9 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     let provider = data["provider"]
         .as_str()
         .or_else(|| data["source"].as_str());
-    if !matches!(
-        provider,
-        Some("csv" | "parquet" | "file" | "yfinance" | "binance" | "coinbase" | "futu" | "ibkr")
-    ) {
+    let registry = crate::provider_authority::active();
+    if !provider.is_some_and(|id| registry.connectors.contains_key(id)
+        || registry.file_route_selectors.iter().any(|selector| selector == id)) {
         return Some(rejected(
             "provider_contract",
             "The configured data source has no verified desktop ingress",
@@ -125,7 +124,14 @@ fn application_boundary(raw: &Value) -> Option<Value> {
             "The requested analysis or search is outside this native backtest contract",
         ));
     }
-    if perpetual && !data["tradable_benchmark"].is_null() {
+    None
+}
+
+// Validate the benchmark against the compiler's single-instrument account.
+// Invalid account shapes must retain the more specific compiler diagnostic.
+fn perpetual_benchmark_boundary(raw: &Value) -> Option<Value> {
+    let data = &raw["data"];
+    if !data["tradable_benchmark"].is_null() {
         let benchmark = &data["tradable_benchmark"];
         let weights = benchmark["weights"].as_object();
         let symbols = raw["universe"]["symbols"].as_array();
@@ -151,10 +157,11 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     None
 }
 
-fn prepared_plan(request: &Value) -> Result<Value, crate::preflight::Diagnostic> {
+fn prepared_plan(request: &Value, intent: AdmissionIntent) -> Result<Value, crate::preflight::Diagnostic> {
     crate::preflight::command(
         false,
-        json!({"request":request, "rules_version":crate::preflight::RULES_VERSION}),
+        json!({"request":request, "rules_version":crate::preflight::RULES_VERSION,
+            "options":{"admission_intent":intent}}),
         &|| false,
     )
 }
@@ -361,7 +368,12 @@ pub(crate) fn run(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
+    let intent = match (payload["repo_root"].as_str(), payload["content"].as_str()) {
+        (Some(root), Some(content)) => AdmissionIntent::for_submission(std::path::Path::new(root), content),
+        _ => AdmissionIntent::NewRun,
+    };
     run_with_ingress(
+        intent,
         payload,
         canceled,
         progress,
@@ -372,7 +384,8 @@ pub(crate) fn run(
 type IngressRunner<'a> =
     dyn Fn(Value, &dyn Fn() -> bool, &dyn Fn(Value)) -> Result<Value, String> + 'a;
 
-fn run_with_ingress(
+pub(super) fn run_with_ingress(
+    intent: AdmissionIntent,
     payload: Value,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -390,7 +403,7 @@ fn run_with_ingress(
     if let (Some(repo),Some(path))=(root,payload["config_path"].as_str()) {
         ingress::normalize_inputs(repo,std::path::Path::new(path),&mut raw)?;
     }
-    let compiled = match admit_strategy(raw, root) {
+    let compiled = match admit_strategy(raw, root, intent) {
         Ok(compiled) => compiled,
         Err(outcome) => {
             return Err(format!(
@@ -402,57 +415,71 @@ fn run_with_ingress(
             ))
         }
     };
-    execute_admitted(payload, compiled, canceled, progress, acquire)
+    execute_admitted(payload, compiled, intent, canceled, progress, acquire)
 }
 
-pub(super) fn admit_strategy(mut raw: Value, root: Option<&std::path::Path>) -> Result<Value, Value> {
+/// One data-independent decision for the desktop compiler command, backtests
+/// and WFA. Keep the native compiler diagnostic intact across the service boundary.
+pub(crate) fn compile_submission(
+    mut raw: Value,
+    root: Option<&std::path::Path>,
+    intent: AdmissionIntent,
+) -> Result<Value, CompileError> {
     if let Some(outcome) = application_boundary(&raw) {
-        return Err(outcome);
+        return Err(CompileError::Desktop(outcome));
     }
-    if let Err(reason) = ingress::resolve_file_provider(&mut raw) {
-        return Err(rejected("file_ingress_contract", reason));
-    }
+    ingress::resolve_file_provider(&mut raw)
+        .map_err(|reason| CompileError::Desktop(rejected("file_ingress_contract", reason)))?;
     let content = raw.to_string();
-    let compiled = match match root {
-        Some(root) => strategy_compiler::compile_in(content.as_bytes(), false, root),
-        None => strategy_compiler::compile(content.as_bytes(), false),
-    } {
-        Ok(compiled) => compiled,
-        Err(CompileError::UnsupportedExtension(op)) => {
-            return Err(rejected(
-                "unsupported_extension",
-                format!("Retired indicator {op}. Use a Pure Rust Formula indicator."),
-            ));
-        }
-        Err(error) => return Err(rejected("compiler_contract", error.to_string())),
-    };
+    let compiled = match root {
+        Some(root) => strategy_compiler::compile_in(content.as_bytes(), intent, root),
+        None => strategy_compiler::compile(content.as_bytes(), intent),
+    }?;
     let request = &compiled["engine_request"];
-    let prepared = match prepared_plan(request) {
-        Ok(plan) => plan,
-        Err(diagnostic) => return Err(rejected(diagnostic.code, &diagnostic.message)),
-    };
-    if let Some(outcome) = sidecar_boundary(&prepared, request) {
-        return Err(outcome);
+    if let Some(outcome) = sidecar_boundary(&compiled["prepared_plan"], request) {
+        return Err(CompileError::Desktop(outcome));
     }
-    if request["simulation"]["perpetual_execution_spec"].is_object() && !binance_perpetual(request)
-    {
-        return Err(rejected(
-            "account_publication_contract",
-            "The configured perpetual account is outside the native publication contract",
-        ));
+    if request["simulation"]["perpetual_execution_spec"].is_object() {
+        if !binance_perpetual(request) {
+            return Err(CompileError::Desktop(rejected(
+                "account_publication_contract",
+                "The configured perpetual account is outside the native publication contract",
+            )));
+        }
+        if let Some(outcome) = perpetual_benchmark_boundary(&raw) {
+            return Err(CompileError::Desktop(outcome));
+        }
     }
     Ok(compiled)
+}
+
+pub(super) fn admit_strategy(
+    raw: Value,
+    root: Option<&std::path::Path>,
+    intent: AdmissionIntent,
+) -> Result<Value, Value> {
+    if intent == AdmissionIntent::HistoricalRead {
+        return Err(rejected("read_only_plan", "Historical reads cannot authorize execution"));
+    }
+    compile_submission(raw, root, intent).map_err(|error| match error {
+        CompileError::Desktop(outcome) => outcome,
+        CompileError::UnsupportedExtension(op) => rejected(
+            "unsupported_extension",
+            format!("Retired indicator {op}. Use a Pure Rust Formula indicator."),
+        ),
+        _ => rejected("compiler_contract", error.to_string()),
+    })
 }
 
 fn execute_admitted(
     payload: Value,
     compiled: Value,
+    intent: AdmissionIntent,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
     acquire: &IngressRunner<'_>,
 ) -> Result<Value, String> {
     let request = &compiled["engine_request"];
-    let config = &compiled["normalized_config"];
     let parameters =
         match candidate_parameters(&compiled, payload["content"].as_str().unwrap().as_bytes()) {
             Ok(rows) if !rows.is_empty() => rows,
@@ -472,16 +499,20 @@ fn execute_admitted(
         if !identities.insert(candidate["request_id"].as_str().unwrap().to_owned()) {
             return Err("candidate_contract: Duplicate candidate identity".into());
         }
-        match prepared_plan(&candidate) {
-            Ok(plan) => {
-                if let Some(outcome) = sidecar_boundary(&plan, &candidate) {
-                    return Err(format!(
-                        "unsupported_sidecar: {}",
-                        outcome["reason"].as_str().unwrap_or_default()
-                    ));
-                }
+        // Reuse the template only for an identical request. Parameter binding
+        // can change required evidence, so every distinct candidate is checked.
+        if candidate != *request {
+            let plan = prepared_plan(&candidate, intent)
+                .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
+            if let Some(outcome) = sidecar_boundary(&plan, &candidate) {
+                return Err(format!(
+                    "unsupported_sidecar: {}",
+                    outcome["reason"].as_str().unwrap_or_default()
+                ));
             }
-            Err(diagnostic) => return Err(format!("{}: {}", diagnostic.code, diagnostic.message)),
+            if plan["capability_summary"]["result_materialization"] != compiled["result_materialization"] {
+                return Err("candidate_contract: inconsistent result materialization".into());
+            }
         }
         candidates.push(candidate);
     }
@@ -494,7 +525,7 @@ fn execute_admitted(
     };
     publication::execute(
         &submission,
-        config,
+        &compiled,
         candidates,
         ingress,
         canceled,

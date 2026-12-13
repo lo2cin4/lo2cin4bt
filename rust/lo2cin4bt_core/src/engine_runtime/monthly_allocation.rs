@@ -1,9 +1,9 @@
 //! Rebalance at the next opening auction using information sealed at the
 //! prior month end. History can warm up an estimator but cannot earn P&L.
-use super::cash_runtime_v230::portfolio::cash_sources::event_window::check_session_sequence;
 use super::inverse_volatility::{allocate, Close, Column};
+use super::weight_schedule::{next_open, session_error, target, Period};
 use super::*;
-use crate::timeline::TimelineActionInput;
+use crate::signal_timeline::ScheduledCandidate;
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -34,32 +34,17 @@ fn lookback(spec: &Value) -> Result<usize, String> {
 
 pub(crate) fn contract(request: &EngineRequestV2) -> Result<usize, String> {
     let decision = &request.strategy.decision_plan;
-    let fill = &request.simulation.fill_model;
     let data = &request.data_requirements;
-    if request.simulation.account.balance_mode
-        != crate::engine_request::BalanceMode::PortfolioWeightsV1
+    if !next_open(request)
         || data
             .evaluation_policy
             .as_ref()
             .is_none_or(|p| p.start_mode != EvaluationStartModeV1::Prehistory)
         || decision.rebalance != json!({"trigger":{"op":"calendar.month_end"}})
-        || !decision.computed_fields.is_empty()
-        || decision.signals != json!({})
-        || decision.selection != json!({})
-        || !data.external_features.is_empty()
-        || fill["timing"] != "timeline"
-        || fill["actions"]
-            != json!([{"action":"set_target_weights","signal":"rebalance","price":"open","offset_bars":1}])
     {
         return Err("Monthly inverse volatility requires prehistory and one next-open rebalance from adjusted closes".into());
     }
     lookback(&decision.allocation)
-}
-
-pub(super) struct Schedule {
-    pub actions: Vec<[Vec<TimelineActionInput>; 2]>,
-    pub anchor: String,
-    pub audit: Vec<Value>,
 }
 
 fn invalid(error: impl ToString) -> EngineRuntimeError {
@@ -70,8 +55,9 @@ pub(super) fn compile(
     request: &EngineRequestV2,
     history: &RuntimeMarketDataBundle,
     scores: &[String],
-) -> Result<Schedule, EngineRuntimeError> {
-    let n = contract(request).map_err(invalid)?;
+    n: usize,
+    plan: &mut ScheduledCandidate,
+) -> Result<(), EngineRuntimeError> {
     let calendars = crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements)
         .map_err(invalid)?;
     let calendar = calendars
@@ -83,7 +69,9 @@ pub(super) fn compile(
     let frame = read_bundle_table(history, "close")?;
     let stamps = bundle_time_strings(history, &frame)?;
     let labels = official_session_labels(history, &frame, &stamps)?;
-    check_session_sequence(&labels, calendar)?;
+    calendar
+        .check_session_sequence(&labels)
+        .map_err(session_error)?;
     let first = labels
         .binary_search(
             scores
@@ -146,13 +134,11 @@ pub(super) fn compile(
             .collect::<Result<Vec<_>, EngineRuntimeError>>()?;
         prices.push((symbol, bars));
     }
-    let mut actions = Vec::with_capacity(scores.len());
-    let mut audit = Vec::new();
+    plan.anchor = Some(labels[first - 1].clone());
     for (i, date) in scores.iter().enumerate() {
         let end = first + i;
         let prior = &labels[end - 1];
-        let mut opening = Vec::new();
-        if prior.get(..7) != date.get(..7) {
+        if Period::Month.starts_at(prior, date) {
             let mut trace = json!({"signal":prior,"execution":date,"lookback_sessions":n,"decision_ns":grid[end-1],"status":"warming_up"});
             if end > n {
                 let columns = prices
@@ -176,21 +162,12 @@ pub(super) fn compile(
                 trace["window_start"] = json!(&labels[end - n - 1]);
                 trace["volatility"] = json!(volatility);
                 trace["weights"] = json!(target_weights);
-                opening.push(TimelineActionInput {
-                    action: "set_target_weights".into(),
-                    target_weights,
-                    reason: Some("monthly_inverse_volatility".into()),
-                });
+                plan.actions[i][0].push(target(target_weights, "monthly_inverse_volatility"));
             }
-            audit.push(trace);
+            plan.audit.push(trace);
         }
-        actions.push([opening, Vec::new()]);
     }
-    Ok(Schedule {
-        actions,
-        anchor: labels[first - 1].clone(),
-        audit,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

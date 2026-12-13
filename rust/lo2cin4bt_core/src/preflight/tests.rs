@@ -14,7 +14,7 @@ fn sample() -> Value {
 fn prepare_sample(raw: Value) -> Result<Value, Diagnostic> {
     command(
         false,
-        json!({"rules_version":RULES_VERSION,"request":raw}),
+        json!({"rules_version":RULES_VERSION,"request":raw,"options":{"admission_intent":"compatibility_verification"}}),
         &|| false,
     )
 }
@@ -28,7 +28,7 @@ fn s2_property_preflight_plan_hash() {
         let mut mismatch = original.as_bytes().to_vec();
         let position = rng.below(64) as usize;
         mismatch[position] = if mismatch[position] == b'0' { b'1' } else { b'0' };
-        let mut payload = json!({"request":request,"rules_version":RULES_VERSION,
+        let mut payload = json!({"request":request,"rules_version":RULES_VERSION,"options":{"admission_intent":"compatibility_verification"},
             "plan_hash":String::from_utf8(mismatch).unwrap(),"sealed_manifest":{},"bundle_root":"unused"});
         assert_eq!(command(true, payload.clone(), &|| false).unwrap_err().code, "stale_plan_hash");
         let mut invalid = request.clone();
@@ -40,7 +40,7 @@ fn s2_property_preflight_plan_hash() {
         assert_eq!(prepare_sample(invalid).unwrap_err().field_path, "simulation.fill_model.cost.slippage");
         if case % 2 == 0 {
             payload["plan_hash"] = plan["plan_hash"].clone();
-            payload["options"] = json!({"new_account_only":true});
+            payload["options"] = json!({"admission_intent":"new_run"});
             assert!(command(true, payload, &|| false).is_err());
         }
     });
@@ -63,7 +63,7 @@ fn prepare_has_no_source_or_result_dependency() {
 fn rules_and_request_commitment_rejected_before_source_io() {
     let request = sample();
     let prepared = prepare_sample(request.clone()).unwrap();
-    let mut payload = json!({"request":request,"rules_version":RULES_VERSION,"plan_hash":"forged","sealed_manifest":{},"bundle_root":"unused"});
+    let mut payload = json!({"request":request,"rules_version":RULES_VERSION,"options":{"admission_intent":"compatibility_verification"},"plan_hash":"forged","sealed_manifest":{},"bundle_root":"unused"});
     assert_eq!(
         command(true, payload.clone(), &|| false).unwrap_err().code,
         "stale_plan_hash"
@@ -853,8 +853,7 @@ fn authority_restriction_cannot_replace_a_compiled_evidence_reference() {
         cap[key][0][field] = json!("not_a_compiled_evidence_reference");
         let err = command(
             false,
-            json!({"request":request,"rules_version":RULES_VERSION,
-            "options":{"authority":restriction}}),
+            json!({"request":request,"rules_version":RULES_VERSION,"options":{"admission_intent":"compatibility_verification","authority":restriction}}),
             &|| false,
         )
         .unwrap_err();
@@ -864,7 +863,8 @@ fn authority_restriction_cannot_replace_a_compiled_evidence_reference() {
 
 #[test]
 fn cash_wfa_prepare_requires_a_canonical_window_only_after_slicing() {
-    let prepare_wfa = |mut request: Value, options: Value| {
+    let prepare_wfa = |mut request: Value, mut options: Value| {
+        options["admission_intent"] = json!(AdmissionIntent::CompatibilityVerification);
         let typed: EngineRequestV2 = serde_json::from_value(request.clone()).unwrap();
         request["request_hash"] = json!(typed.computed_hash().unwrap());
         command(
@@ -914,4 +914,82 @@ fn cash_wfa_prepare_requires_a_canonical_window_only_after_slicing() {
             assert_eq!(err.field_path, format!("workflow.window.{expected_field}"));
         }
     }
+}
+
+#[test]
+fn published_capabilities_match_native_contracts() {
+    use crate::engine_service::EngineOperation;
+    use crate::strategy_compiler::{capabilities, OPS};
+    use std::collections::BTreeSet;
+
+    let catalog = capabilities();
+    assert_eq!(catalog["schema_version"], "strategy_capabilities.v1");
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../backtester/contracts/runtime/engine-request-v2.schema.json"
+    )).unwrap();
+    let operations = &schema["$defs"]["decisionPlan"]["properties"]["required_operations"]["items"]["enum"];
+    for ids in catalog["operations_by_usage_site"].as_object().unwrap().values() {
+        for id in ids.as_array().unwrap() {
+            assert_eq!(OPS["alias_map"][id.as_str().unwrap()], *id);
+            assert!(operations.as_array().unwrap().contains(id), "{id}");
+            serde_json::from_value::<crate::engine_request::OperationId>(id.clone()).unwrap();
+        }
+    }
+    for mode in [BalanceMode::Cash, BalanceMode::NormalizedEquity, BalanceMode::PortfolioWeightsV1] {
+        assert!(schema["$defs"]["account"]["properties"]["balance_mode"]["enum"]
+            .as_array().unwrap().contains(&json!(mode)));
+    }
+    let mut services = BTreeSet::new();
+    for operation in EngineOperation::ALL {
+        let value = serde_json::to_value(operation).unwrap();
+        assert!(services.insert(value.as_str().unwrap().to_owned()));
+        assert_eq!(serde_json::from_value::<EngineOperation>(value).unwrap(), *operation);
+    }
+    assert!(services.contains("desktop_backtest_execute") && services.contains("desktop_wfa_execute"));
+    let providers = catalog["connectors"].as_object().unwrap();
+    assert!(!providers.contains_key("xlsx"));
+    assert_eq!(providers["yfinance"]["connector_id"], crate::yahoo_market_data_ingress::YAHOO_CONNECTOR_ID);
+    for id in ["binance", "coinbase", "futu", "ibkr", "csv", "parquet"] {
+        assert_eq!(providers[id]["connector_id"], format!("{id}_rust_v1"));
+    }
+    for item in catalog["output_combinations"].as_array().unwrap() {
+        assert!(!item["account_models"].as_array().unwrap().contains(&json!("legacy")));
+        assert!(!item["workflow_ids"].as_array().unwrap().contains(&json!("statanalyser")));
+    }
+}
+
+#[test]
+fn registry_evidence_and_hashes_resolve_in_a_source_checkout() {
+    use crate::strategy_compiler::OPS;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for op in OPS["ops"].as_array().unwrap() {
+        let mut has_test = false;
+        for evidence in op["evidence_paths"].as_array().unwrap() {
+            let path = evidence.as_str().unwrap();
+            assert!(!path.ends_with(".py") && root.join(path).exists(), "{path}");
+            has_test |= path.ends_with(".rs") && std::fs::read_to_string(root.join(path)).unwrap().contains("#[test]");
+        }
+        assert!(has_test, "{}", op["canonical_id"]);
+        let implementation = &op["implementation"];
+        let mut hashes = Vec::new();
+        for (path, expected) in implementation["source_hashes"].as_object().unwrap() {
+            let source = std::fs::read_to_string(root.join(path)).unwrap().replace("\r\n", "\n");
+            let hash = crate::strategy_sources::digest(source.as_bytes());
+            assert_eq!(*expected, hash, "{path}");
+            hashes.push(format!("{path}:{hash}"));
+        }
+        assert_eq!(implementation["source_hash"], crate::strategy_sources::digest(hashes.join("\n").as_bytes()));
+    }
+}
+
+#[test]
+fn new_runs_reject_historical_accounts_and_plan_intents_cannot_be_swapped() {
+    let request = sample();
+    let mut input = json!({"request":request,"rules_version":RULES_VERSION});
+    assert_eq!(command(false, input.clone(), &|| false).unwrap_err().code, "normalized_equity_new_run_retired");
+    input["options"] = json!({"admission_intent":"historical_read"});
+    let read = command(false, input.clone(), &|| false).unwrap();
+    input["options"] = json!({"admission_intent":"compatibility_verification"});
+    let verify = command(false, input, &|| false).unwrap();
+    assert_ne!(read["plan_hash"], verify["plan_hash"]);
 }

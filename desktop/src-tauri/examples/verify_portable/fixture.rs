@@ -1,6 +1,5 @@
 //! Only the external providers are fixtures. The installed Rust binaries handle
 //! market data ingress, simulation, publication, reads and screenshot capture.
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -70,7 +69,7 @@ pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
     (origin, sessions[85]["date"].clone())
 }
 
-pub fn configs(root: &Path, end: Value) {
+pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 3] {
     let mut strategy = super::read(&root.join("backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"));
     let data = &mut strategy["data"];
     data.as_object_mut().unwrap().remove("benchmark");
@@ -86,19 +85,15 @@ pub fn configs(root: &Path, end: Value) {
     strategy["combo_limits"] = json!({});
     strategy["parameter_domains"] = json!({"short_ma":{"type":"set","values":[2,5]}});
     strategy["computed_fields"][1]["period"] = json!(9);
-    let save = |path: &str, value: &Value| fs::write(root.join(path), value.to_string()).unwrap();
-    save(MATRIX, &strategy);
+    let matrix = strategy.to_string();
     strategy["platform"]["workflow_id"] = json!("single_backtest");
     strategy["platform"]["display_label"] = json!("QQQ | Synthetic SMA cross | yfinance");
     strategy["metadata"]["strategy_id"] = json!("portable_single");
     strategy["computed_fields"][0]["period"] = json!(3);
     strategy["parameter_domains"] = json!({});
-    save(SINGLE, &strategy);
-    save(
-        WFA,
-        &json!({"schema_version":"wfa_run","strategy_run_path":MATRIX,
+    let wfa = json!({"schema_version":"wfa_run","strategy_run_path":MATRIX,
         "platform":{"workflow_id":"walk_forward_analysis","display_label":"QQQ | Rolling SMA grid | yfinance"},
         "optimizer":{"type":"grid","objectives":["total_return"]},
-        "windowing":{"mode":"rolling","size_mode":"fixed","train_size":45,"test_size":20}}),
-    );
+        "windowing":{"mode":"rolling","size_mode":"fixed","train_size":45,"test_size":20}});
+    [(MATRIX, matrix), (SINGLE, strategy.to_string()), (WFA, wfa.to_string())]
 }

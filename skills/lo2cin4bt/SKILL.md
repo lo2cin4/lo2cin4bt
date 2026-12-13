@@ -162,12 +162,8 @@ app runtime API. Canonical artifacts belong to the run-scoped
 must use an explicit caller-owned output directory and must not recreate
 module-specific folders under `outputs/`.
 
-For matrix runs, `admission_budget_seconds` is an informational estimate.
-On the cash matrix route, an explicitly configured `rust_timeout_seconds` sets
-a deadline for each engine request; without it, that overall deadline is absent.
-Manual cancel, idle-heartbeat/stall fail-closed detection, crash recovery, and
-bounded logs/retention remain mandatory. Run Center shows elapsed time, stage,
-latest progress/heartbeat, and estimate/budget when available.
+Monitor matrix runs in Run Center using the reported stage and progress.
+Use the batch cancellation control to stop a run.
 
 ## Result retention and selected replay
 

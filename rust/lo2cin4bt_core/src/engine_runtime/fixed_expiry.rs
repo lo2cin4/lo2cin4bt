@@ -12,7 +12,7 @@ pub enum Phase {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Rule {
+pub struct FixedExpiry {
     /// Additional research assumption in complete bars, not publication proof.
     pub research_delay_bars: u64,
     pub wait_bars: u64,
@@ -20,6 +20,9 @@ pub struct Rule {
     pub hold_bars: u64,
     pub exit_phase: Phase,
 }
+
+/// Retain the original public name for existing Rust callers and checkpoints.
+pub use FixedExpiry as Rule;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,7 +85,14 @@ struct Schedule {
     exit_bar: u64,
 }
 
-impl Rule {
+impl FixedExpiry {
+    pub fn validate(self) -> Result<(), String> {
+        if self.hold_bars == 0 {
+            return Err("holding period must be positive".into());
+        }
+        Ok(())
+    }
+
     fn schedule(self, source: Signal) -> Result<Schedule, String> {
         let entry_bar = source
             .observed_bar
@@ -136,10 +146,8 @@ struct Snapshot {
 pub struct Scheduler(Snapshot);
 
 impl Scheduler {
-    pub fn new(rule: Rule) -> Result<Self, String> {
-        if rule.hold_bars == 0 {
-            return Err("holding period must be positive".into());
-        }
+    pub fn new(rule: FixedExpiry) -> Result<Self, String> {
+        rule.validate()?;
         Ok(Self(Snapshot {
             schema: SCHEMA.into(),
             rule,

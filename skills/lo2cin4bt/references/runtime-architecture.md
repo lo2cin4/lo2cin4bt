@@ -162,7 +162,7 @@ shared core, including returns. Do not add a second calculation path.
 
 The public output root is `outputs/app/`:
 
-- `run_registry/` and `latest_runs.json`
+- `run_registry/<run_id>.json` and `result_packages/<run_id>.json`
 - `stage_status/`
 - `run_snapshots/<run_id>/managed_artifacts/`
 - `artifact_manifests/<run_id>.json`

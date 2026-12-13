@@ -63,7 +63,7 @@ fn all_bundled_wrappers_admit_native_candidates() {
             owner_pid: std::process::id(),
             owner_process_started_at: None,
         };
-        let admitted = admit(&config, &submission, &raw, &bytes, &|| false).unwrap()
+        let admitted = admit(&config, &submission, &raw, &bytes, AdmissionIntent::NewRun, &|| false).unwrap()
             .unwrap_or_else(|reason| panic!("{name}: {reason}"));
         assert!(!admitted.candidates.is_empty(), "{name}");
         assert!(admitted.options.retain_windows, "{name}");
@@ -131,7 +131,7 @@ fn running_wfa_cancellation_discards_every_uncommitted_artifact() {
     let payload = submission(root.path(), &wrapper, &strategy);
     let app = root.path().join("outputs/app");
     let canceled = Cell::new(false);
-    let outcome = run(payload, &|| canceled.get(), &|event| {
+    let outcome = run_with_intent(|_, _| AdmissionIntent::CompatibilityVerification, payload, &|| canceled.get(), &|event| {
         if event["phase"] == "train" {
             assert!(app
                 .join("run_snapshots/wfa-test/market_data_bundle")
@@ -231,7 +231,7 @@ fn g13_wfa_frozen_dependencies() {
             };
             if !late { mutate(); }
             let started = Cell::new(false);
-            let result = run(payload,&|| false,&|event| {
+            let result = run_with_intent(|_, _| AdmissionIntent::CompatibilityVerification, payload,&|| false,&|event| {
                 if !late { panic!("ingress reached after mutation: {event}"); }
                 if event["phase"]=="train" && !started.replace(true) { mutate(); }
             });
@@ -248,6 +248,6 @@ fn g13_wfa_frozen_dependencies() {
 
 pub(crate) fn relocation_fixture(root:&Path) {
     let (wrapper,strategy)=local_strategy(root);
-    let result=run(submission(root,&wrapper,&strategy),&||false,&|_|{}).unwrap();
+    let result=run_with_intent(|_, _| AdmissionIntent::CompatibilityVerification, submission(root,&wrapper,&strategy),&||false,&|_|{}).unwrap();
     assert_eq!(result["status"],"completed","{result}");
 }

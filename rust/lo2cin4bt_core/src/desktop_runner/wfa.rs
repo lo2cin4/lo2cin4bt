@@ -6,6 +6,7 @@ mod execution;
 mod publication;
 
 use super::backtest::{self, rejected, Submission};
+use crate::strategy_sources::AdmissionIntent;
 use crate::wfa_planner;
 
 fn mode(value: &Value) -> String {
@@ -23,35 +24,22 @@ fn wrapper_boundary(config: &Value) -> Result<&str, Value> {
             "The wrapper must use wfa_run",
         ));
     }
-    let optimizer = &config["optimizer"];
-    if mode(&optimizer["type"]) == "optuna" || !optimizer["optuna"].is_null() {
-        return Err(rejected(
-            "optuna_search",
-            "Optuna is unavailable. Use rolling or anchored grid WFA.",
-        ));
+    if let Some(code) = crate::strategy_sources::unsupported_search(config) {
+        return Err(rejected(code, crate::strategy_sources::UNSUPPORTED_SEARCH));
     }
-    if [config, optimizer].into_iter().any(|section| {
-        ["robust_selector", "clustering", "kmeans"]
-            .into_iter()
-            .any(|key| !section[key].is_null() && section[key] != false)
-            || ["selection", "selector", "selection_method"]
-                .into_iter()
-                .any(|key| {
-                    matches!(
-                        mode(&section[key]).as_str(),
-                        "kmeans" | "dense_kmeans" | "cluster_median" | "robust"
-                    )
-                })
-    }) {
-        return Err(rejected(
-            "robust_selection",
-            "Robust clustering is unavailable. Use rolling or anchored grid WFA.",
-        ));
-    }
-    wfa_planner::validate(config).map_err(|reason| rejected("wfa_config_contract", reason))
+    wfa_planner::validate_settings(config).map_err(|reason| rejected("wfa_config_contract", reason))
 }
 
 pub(crate) fn run(
+    payload: Value,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, String> {
+    run_with_intent(AdmissionIntent::for_submission, payload, canceled, progress)
+}
+
+pub(super) fn run_with_intent(
+    resolve_intent: fn(&std::path::Path, &str) -> AdmissionIntent,
     payload: Value,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -91,6 +79,8 @@ pub(crate) fn run(
     if submission.admission.strategy_sha256.as_deref() != Some(&crate::strategy_sources::digest(&bytes)) {
         return Err("wfa_frozen_config_mismatch: strategy changed after admission".into());
     }
+    let content = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    let intent = resolve_intent(&submission.repo_root, content);
     let mut raw: Value = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
         .map_err(|error| error.to_string())?;
     if canceled() {
@@ -99,7 +89,7 @@ pub(crate) fn run(
     // Relative data paths belong to the referenced strategy.
     submission.config_path = strategy;
     backtest::ingress::normalize_inputs(&submission.repo_root,&submission.config_path,&mut raw)?;
-    let admitted = match admit(&config, &submission, &raw, &bytes, canceled)? {
+    let admitted = match admit(&config, &submission, &raw, &bytes, intent, canceled)? {
         Ok(admitted) => admitted,
         Err(outcome) => return Ok(outcome),
     };
@@ -132,9 +122,10 @@ fn admit(
     submission: &Submission,
     raw: &Value,
     bytes: &[u8],
+    intent: AdmissionIntent,
     canceled: &dyn Fn() -> bool,
 ) -> Result<Result<Admitted, Value>, String> {
-    let compiled = match backtest::admit_strategy(raw.clone(), Some(&submission.repo_root)) {
+    let compiled = match backtest::admit_strategy(raw.clone(), Some(&submission.repo_root), intent) {
         Ok(compiled) => compiled,
         Err(outcome) => return Ok(Err(outcome)),
     };
@@ -181,7 +172,7 @@ fn admit(
             variant["parameter_domains"] = native_config["parameter_domains"].clone();
             *target_weights(&mut variant, &config["allocation_search"]).ok_or("Missing WFA allocation target")? =
                 profile["weights"].clone();
-            materialized = match backtest::admit_strategy(variant, Some(&submission.repo_root)) {
+            materialized = match backtest::admit_strategy(variant, Some(&submission.repo_root), intent) {
                 Ok(compiled) => {
                     submission.verify_compilation(&compiled)?;
                     compiled["engine_request"].clone()

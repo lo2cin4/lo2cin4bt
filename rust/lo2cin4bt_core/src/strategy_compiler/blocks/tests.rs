@@ -39,6 +39,33 @@ fn stable_across_declaration_order_not_parameters() {
     assert_eq!(a["computed_fields"].as_array().unwrap().len(), 2);
 }
 #[test]
+fn lowered_cross_uses_shared_computed_fields_and_condition_readiness() {
+    use crate::computed_fields::{compute_fields, ComputedFieldSpec};
+    use crate::daily_rank::{evaluate_condition_at, ConditionTruth, DailyRankConditionInput};
+
+    let mut config = base();
+    config["strategy_blocks"]["nodes"][1]["period"] = json!(1);
+    config["strategy_blocks"]["nodes"][2]["period"] = json!(2);
+    lower(&mut config).unwrap();
+    let specs: Vec<ComputedFieldSpec> =
+        serde_json::from_value(config["computed_fields"].clone()).unwrap();
+    let entry: DailyRankConditionInput =
+        serde_json::from_value(config["signals"]["entry"].clone()).unwrap();
+    let fields = compute_fields(&[3., 2., 4.], &BTreeMap::new(), &[], 3, 1, &specs).unwrap();
+    assert!(fields["slow"][0].is_nan());
+    assert_eq!(fields["slow"][1..], [2.5, 3.]);
+    assert_eq!(
+        evaluate_condition_at(&entry, &fields, 1, 1, 0).unwrap(),
+        ConditionTruth::Unknown
+    );
+    assert_eq!(
+        evaluate_condition_at(&entry, &fields, 2, 1, 0).unwrap(),
+        ConditionTruth::True
+    );
+    assert!(evaluate_condition_at(&entry, &BTreeMap::<String, Vec<f64>>::new(), 0, 1, 0).is_err());
+}
+
+#[test]
 fn malformed_graphs_fail_closed() {
     for (pointer, value, error) in [
         (

@@ -1,10 +1,12 @@
 //! Data-independent admission and request-to-seal identity for native execution.
+use crate::strategy_sources::AdmissionIntent;
 use crate::config::ConfigError;
 use crate::engine_request::{BalanceMode, EngineRequestV2};
 use crate::market_data_kernel::{MarketDataBundleV3, MarketDataBundleV3ReplayInput};
 use crate::runtime_market_data_view::{validate_v3_reference_identity_binding, RuntimeMarketDataBundle};
 use crate::runtime_route::{classify_runtime_route, RuntimeRoute, RuntimeRouteError};
 mod capabilities;
+pub(crate) use capabilities::strategy_capabilities;
 mod terms;
 #[cfg(test)]
 mod tests;
@@ -29,6 +31,25 @@ impl Diagnostic {
             field_path: path.into(),
             message: message.to_string(),
         }
+    }
+}
+
+impl From<crate::engine_runtime::weight_schedule::ScheduleError> for Diagnostic {
+    fn from(error: crate::engine_runtime::weight_schedule::ScheduleError) -> Self {
+        use crate::engine_runtime::weight_schedule::ScheduleError;
+        let allocation = "strategy.decision_plan.allocation";
+        let (code, path) = match &error {
+            ScheduleError::Unsupported(_) => ("invalid_weight_parameter", "workflow.parameter_domains"),
+            ScheduleError::Daily(_) => ("invalid_daily_schedule", allocation),
+            ScheduleError::InputBinding => ("invalid_input_binding", "data.daily_inputs"),
+            ScheduleError::InverseVolatility(_) => ("invalid_inverse_volatility", allocation),
+            ScheduleError::OpeningAllocation => ("invalid_weight_account", "strategy.decision_plan.rebalance"),
+            ScheduleError::EventWindow(_) => (
+                "invalid_event_window",
+                "strategy.decision_plan.rebalance.event_window.target",
+            ),
+        };
+        Self::new(code, path, error)
     }
 }
 
@@ -159,7 +180,7 @@ fn prepare(
     request: &EngineRequestV2,
     version: &str,
     summary: Value,
-    new_account_only: bool,
+    admission_intent: AdmissionIntent,
 ) -> Result<ValidatedPlan, Diagnostic> {
     if version != RULES_VERSION {
         return Err(Diagnostic::new(
@@ -168,7 +189,7 @@ fn prepare(
             "unsupported preflight rules version",
         ));
     }
-    if new_account_only && request.simulation.account.balance_mode == BalanceMode::NormalizedEquity {
+    if admission_intent == AdmissionIntent::NewRun && request.simulation.account.balance_mode == BalanceMode::NormalizedEquity {
         return Err(Diagnostic::new("normalized_equity_new_run_retired", "simulation.account.balance_mode",
             "Choose an explicit cash, margin or perpetual account contract for new strategy runs"));
     }
@@ -180,29 +201,14 @@ fn prepare(
             "Restart receipts require the portfolio_weights_v1 account"));
     }
     if request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1 {
-        use crate::engine_request::{AccountType, BarPriceBasisV1, CorporateActionPolicyV1, PositionMode};
+        use crate::engine_request::{AccountType, PositionMode};
         let bound = crate::engine_runtime::weight_schedule::bind(request, true)
             .map_err(|e| Diagnostic::new("invalid_weight_parameter", "workflow.parameter_domains", e))?;
         let request = bound.as_ref();
         let sim = &request.simulation;
         let account = &sim.account;
-        let data = &request.data_requirements;
-        let model = &data.bar_time.price_model;
-        let plan = &request.strategy.decision_plan;
-        let method=plan.allocation["method"].as_str();
-        let raw=method==Some("fixed_expiry_breakout");
-        if matches!(method,Some("periodic_weights"|"fixed_expiry_breakout")) {
-            crate::engine_runtime::daily_schedules::validate(request)
-                .map_err(|e|Diagnostic::new("invalid_daily_schedule","strategy.decision_plan.allocation",e))?;
-        } else if data.provider_config.get("daily_inputs").is_some() {
-            return Err(Diagnostic::new("invalid_input_binding","data.daily_inputs","Daily signal and synthetic inputs require a declared schedule"));
-        } else if plan.allocation["method"] == "inverse_volatility" {
-            crate::engine_runtime::monthly_allocation::contract(request)
-                .map_err(|e| Diagnostic::new("invalid_inverse_volatility","strategy.decision_plan.allocation",e))?;
-        } else if plan.rebalance["event_window"]["restore"]["version"] != 1 {
-            return Err(Diagnostic::new("invalid_weight_account","strategy.decision_plan.rebalance",
-                "A versioned opening allocation is required"));
-        }
+        let model = &request.data_requirements.bar_time.price_model;
+        let (basis, policy) = crate::engine_runtime::weight_schedule::lower(request)?.price_model();
         if account.account_type != AccountType::Cash || account.leverage_limit != 1.0
             || account.position_mode != PositionMode::Netting || account.starting_balance_atoms.is_some()
             || account.dividend_settlement_policy.is_some() || account.idle_cash_interest_policy.is_some()
@@ -210,8 +216,7 @@ fn prepare(
             || sim.risk["allow_short"] != false || sim.risk["max_gross_exposure"].as_f64() != Some(1.0)
             || sim.cash_quantity_capability.is_some() || sim.perpetual_execution_spec.is_some()
             || sim.instrument_terms.is_some() || route != RuntimeRoute::CalendarOverlay
-            || if raw {model.price_basis!=BarPriceBasisV1::Raw || model.corporate_action_policy!=CorporateActionPolicyV1::NotAvailable}
-               else {model.price_basis!=BarPriceBasisV1::SplitDividendAdjusted || model.corporate_action_policy!=CorporateActionPolicyV1::ProviderApplied}
+            || model.price_basis != basis || model.corporate_action_policy != policy
         {
             return Err(Diagnostic::new("invalid_weight_account","simulation.account.balance_mode",
                 "portfolio_weights_v1 requires unleveraged long-only cash, matching price basis, and explicit scheduled allocation with no separate settlement"));
@@ -254,12 +259,9 @@ fn prepare(
                 "preopen reference signals require one normalized-equity asset and exact entry/exit targets"));
         }
     }
-    if request
-        .strategy
-        .decision_plan
-        .rebalance
-        .get("event_window")
-        .is_some()
+    // Weight schedules have already lowered and checked their bound window.
+    if request.simulation.account.balance_mode != BalanceMode::PortfolioWeightsV1
+        && decision.rebalance.get("event_window").is_some()
     {
         crate::engine_runtime::validate_window_contract(request).map_err(|error| {
             Diagnostic::new(
@@ -334,9 +336,7 @@ fn prepare(
         summary,
         capabilities::authority_digest()
     ]);
-    if new_account_only {
-        identity.as_array_mut().expect("plan identity array").push(json!("new_account_only"));
-    }
+    identity.as_array_mut().expect("plan identity array").push(json!(admission_intent));
     if let Some(futures) = &futures {
         let digest = crate::expiring_futures::exact_digest(futures)
             .map_err(|e| Diagnostic::new("invalid_expiring_futures", "strategy", e))?;
@@ -470,14 +470,22 @@ pub(crate) fn execution_guard(
     manifest: &MarketDataBundleV3,
     prepared: Option<&Admission>,
 ) -> Result<(), Diagnostic> {
-    let defaults = Options::default();
+    // A raw sealed EngineRequest without a prepared plan is the existing replay
+    // contract. Public strategy submissions have already passed NewRun admission.
+    let defaults = Options {
+        admission_intent: AdmissionIntent::CompatibilityVerification,
+        ..Options::default()
+    };
     let options = prepared.map_or(&defaults, |a| &a.options);
+    if options.admission_intent == AdmissionIntent::HistoricalRead {
+        return Err(Diagnostic::new("read_only_plan", "options.admission_intent", "Historical reads cannot authorize execution"));
+    }
     let raw = serde_json::to_value(request)
         .map_err(|e| Diagnostic::new("invalid_request", "request", e))?;
     terms::validate(&raw)?;
     let summary = capabilities::summary(&raw, options)?;
     let version = prepared.map_or(RULES_VERSION, |a| a.rules_version.as_str());
-    let plan = prepare(request, version, summary, options.new_account_only).map_err(|mut diagnostic| {
+    let plan = prepare(request, version, summary, options.admission_intent).map_err(|mut diagnostic| {
         if diagnostic.code == "invalid_computed_field_domain" {
             // A computed field can become unbound because the request removed a
             // reference still present in the seal. Preserve the identity failure.
@@ -605,6 +613,6 @@ fn plan_for(
     let summary = capabilities::summary(&raw, options)?;
     let request: EngineRequestV2 = serde_json::from_value(raw)
         .map_err(|e| Diagnostic::new("invalid_request", "request", e))?;
-    let plan = prepare(&request, version, summary, options.new_account_only)?;
+    let plan = prepare(&request, version, summary, options.admission_intent)?;
     Ok((request, plan))
 }

@@ -60,6 +60,15 @@ pub fn validate(config: &Value) -> Result<&str, String> {
     if config["schema_version"] != "wfa_run" {
         return Err("Expected a canonical wfa_run config.".into());
     }
+    if crate::strategy_sources::unsupported_search(config).is_some() {
+        return Err(crate::strategy_sources::UNSUPPORTED_SEARCH.into());
+    }
+    validate_settings(config)
+}
+
+/// Callers first check the wrapper version and search kind so their public
+/// error codes stay specific to the submission interface.
+pub(crate) fn validate_settings(config: &Value) -> Result<&str, String> {
     let workflow = lower(&config["platform"]["workflow_id"], "");
     if !matches!(
         workflow.as_str(),
@@ -289,7 +298,7 @@ pub fn plan(root: &Path, wrapper: &Path, timeline: Timeline) -> Result<Value, St
     let raw_strategy = read_config(&path)?;
     let strategy = match crate::strategy_compiler::compile_in(
         &serde_json::to_vec(&raw_strategy).map_err(|error| error.to_string())?,
-        false,
+        crate::strategy_compiler::AdmissionIntent::NewRun,
         &root,
     ) {
         Ok(mut compiled) => compiled["normalized_config"].take(),

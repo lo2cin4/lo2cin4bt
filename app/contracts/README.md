@@ -67,7 +67,6 @@ results. It does not import arbitrary folders under `outputs/`.
 ## App Storage Layout
 Managed run outputs use:
 - `outputs/app/run_registry/{run_id}.json`
-- `outputs/app/latest_runs.json`
 - `outputs/app/run_snapshots/{run_id}/...`
 - `outputs/app/artifact_manifests/{run_id}.json`
 - `outputs/app/chart_payloads/{run_id}/...`

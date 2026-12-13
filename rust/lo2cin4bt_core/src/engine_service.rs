@@ -1,3 +1,4 @@
+use crate::strategy_sources::AdmissionIntent;
 use crate::runtime_coverage::{
     run_market_data_bundle_v3_coverage_probe, MarketDataBundleV3CoverageProbeInput,
 };
@@ -82,9 +83,20 @@ pub enum EngineServiceCommand {
     Shutdown,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum EngineOperation {
+// The exhaustive dispatch match and the serialized capability list share this enum.
+macro_rules! engine_operations {
+    ($($variant:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+        #[serde(rename_all = "snake_case")]
+        pub enum EngineOperation { $($variant),+ }
+
+        impl EngineOperation {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+        }
+    };
+}
+
+engine_operations! {
     StrategyCompositionSavedProjection,
     StrategyCompositionTableView,
     StrategyCompositionFiles,
@@ -510,31 +522,12 @@ where
         ),
         EngineServiceCommand::Capabilities => identity.success(serde_json::json!({
             "strategy_blocks": crate::strategy_compiler::blocks::capabilities(),
+            "strategy_capabilities": crate::strategy_compiler::capabilities(),
             "engine_request_schema_version": crate::engine_request::ENGINE_REQUEST_SCHEMA_VERSION,
             "engine_request_contract_id": crate::engine_request::ENGINE_REQUEST_CONTRACT_ID,
             "market_data_bundle_schema_version": MARKET_DATA_BUNDLE_V3_SCHEMA_VERSION,
             "market_data_bundle_contract_id": MARKET_DATA_BUNDLE_V3_CONTRACT_ID,
-            "operations": [
-                "strategy_composition_saved_projection",
-                "strategy_composition_table_view",
-                "strategy_composition_files",
-                "strategy_composition_analysis_files",
-                "strategy_composition_benchmark_files",
-                "accounting", "timeline_accounting", "signal_timeline",
-                "signal_timeline_batch", "calendar_same_session_batch",
-                "calendar_overlay_batch", "reset_timer_batch", "metrics_batch",
-                "metrics_parquet_preflight", "metrics_parquet", "metrics_parquet_files", "rank_selection", "daily_rank_accounting",
-                "daily_rank_batch", "plot_bundle", "cash_price_source", "perpetual_trade_report", "perpetual_equity_report", "cash_analysis", "perpetual_benchmark_report", "market_price_reference", "backtest_detail_bundle",
-                "csv_market_data_ingress", "parquet_market_data_ingress", "composition_benchmark_import",
-                "desktop_composition_admission", "desktop_composition_run", "desktop_selected_replay",
-                "desktop_market_data_ingress",
-                "python_connector_ingress",
-                "market_data_ingress_timeline",
-                "reference_ingress_validate",
-                "market_data_bundle_v3_replay", "market_data_bundle_v3_seal",
-                "market_data_bundle_v3_coverage_probe",
-                "market_data_bundle_v3_atomic_ingress_seal"
-            ],
+            "operations": EngineOperation::ALL,
             "commands": ["health", "capabilities", "prepare", "bind_sealed", "validate_engine_request", "compile_strategy_config", "validate_wfa_config", "execute", "execute_engine_request", "execute_engine_request_batch", "cancel", "shutdown"]
         })),
         EngineServiceCommand::ValidateWfaConfig => {
@@ -549,14 +542,20 @@ where
             struct Input {
                 content: String,
                 #[serde(default)]
-                new_account_only: bool,
+                admission_intent: AdmissionIntent,
             }
             let input = match serde_json::from_value::<Input>(payload) {
                 Ok(input) => input,
                 Err(error) => return identity.failure("invalid_request", error.to_string()),
             };
             use crate::strategy_compiler::{compile, CompileError};
-            match compile(input.content.as_bytes(), input.new_account_only) {
+            let result = match input.admission_intent {
+                AdmissionIntent::NewRun | AdmissionIntent::CompatibilityVerification => serde_json::from_str(input.content.trim_start_matches('\u{feff}'))
+                    .map_err(|e| CompileError::InvalidConfig(e.to_string()))
+                    .and_then(|raw| crate::desktop_runner::backtest::compile_submission(raw, None, input.admission_intent)),
+                intent => compile(input.content.as_bytes(), intent),
+            };
+            match result {
                 Ok(result) => identity.success(result),
                 Err(CompileError::Preflight(error)) => identity.diagnostic(error),
                 Err(error @ CompileError::UnsupportedWorkflow) => {

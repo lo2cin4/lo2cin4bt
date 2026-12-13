@@ -530,6 +530,12 @@ export function RunCenterPage() {
     }
   }, [])
 
+  const capabilities = useQuery({
+    queryKey: ['strategy-capabilities'],
+    queryFn: api.strategyCapabilities,
+    enabled: Boolean(draft),
+    staleTime: Infinity,
+  })
   const configsQuery = useQuery({
     queryKey: ['run-center-configs'],
     queryFn: api.runCenterConfigs,
@@ -1098,6 +1104,13 @@ export function RunCenterPage() {
           </div>
           {draft && <div className="run-editor run-enter">
             <label htmlFor="strategy-config-editor-content" title={draft.path}>{t('runCenter.configJson')}</label>
+            {capabilities.data?.schema_version === 'strategy_capabilities.v1' && <details>
+              <summary>{language === 'zh-Hant' ? '策略積木與資料來源' : 'Strategy blocks and data sources'}</summary>
+              <p>{Object.keys(capabilities.data.connectors).join(', ')}</p>
+              {Object.entries(capabilities.data.operations_by_usage_site).map(([site, operations]) =>
+                <p key={site}><strong>{site}</strong> {operations.join(', ')}</p>)}
+              <p>{language === 'zh-Hant' ? '請先驗證設定，確認所選組合可執行。' : 'Run preflight to check your specific combination.'}</p>
+            </details>}
             <textarea id="strategy-config-editor-content" className="text-input" value={draft.content}
               readOnly={editorBusy} spellCheck={false} rows={12} onChange={event => {
                 setEditorFeedback('')

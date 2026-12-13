@@ -188,7 +188,7 @@ fn checkpoint(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 
 pub(super) fn execute(
     submission: &Submission,
-    config: &Value,
+    compiled: &Value,
     mut candidates: Vec<Value>,
     ingress: super::ingress::Plan,
     canceled: &dyn Fn() -> bool,
@@ -196,6 +196,8 @@ pub(super) fn execute(
     acquire: &IngressRunner<'_>,
 ) -> Result<Value, String> {
     checkpoint(canceled)?;
+    let config = &compiled["normalized_config"];
+    let materialization = charts::string(&compiled["result_materialization"])?;
     let created_at = chrono::Utc::now().to_rfc3339();
     let run = &submission.run_id;
     if !valid_run_id(run) {
@@ -283,8 +285,6 @@ pub(super) fn execute(
             "contract_refs":{},"execution_plan":{},"app_runtime":{"module":"autorunner","entrypoint":"app-run-center"}
         }),
     )?;
-    let prepare = super::prepared_plan(candidate).map_err(|diagnostic| diagnostic.message)?;
-    let materialization = charts::string(&prepare["capability_summary"]["result_materialization"])?;
     let storage_id = if native_perpetual {
         let id = if matrix {
             format!(

@@ -22,7 +22,7 @@ fn config() -> Value {
 #[test]
 fn lower_into_existing_authoritative_plan() {
     let mut doc = config();
-    let first = compile(doc.to_string().as_bytes(), true).unwrap();
+    let first = compile(doc.to_string().as_bytes(), lo2cin4bt_core::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     let req = &first["engine_request"];
     assert_eq!(
         req["strategy"]["decision_plan"]["signals"]["entry"]["field"],
@@ -34,10 +34,10 @@ fn lower_into_existing_authoritative_plan() {
         .as_array_mut()
         .unwrap()
         .reverse();
-    let second = compile(doc.to_string().as_bytes(), true).unwrap();
+    let second = compile(doc.to_string().as_bytes(), lo2cin4bt_core::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     assert_eq!(first, second);
     doc["strategy_blocks"]["nodes"][3]["period"] = json!(16);
-    let third = compile(doc.to_string().as_bytes(), true).unwrap();
+    let third = compile(doc.to_string().as_bytes(), lo2cin4bt_core::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     assert_ne!(
         req["lineage"]["plan_hash"],
         third["engine_request"]["lineage"]["plan_hash"]
@@ -48,6 +48,6 @@ fn lower_into_existing_authoritative_plan() {
 fn reject_current_open_before_preflight() {
     let mut doc = config();
     doc["fill_model"]["actions"][0]["offset_bars"] = json!(0);
-    let error = compile(doc.to_string().as_bytes(), true).unwrap_err();
+    let error = compile(doc.to_string().as_bytes(), lo2cin4bt_core::strategy_compiler::AdmissionIntent::NewRun).unwrap_err();
     assert!(error.to_string().contains("lookahead"));
 }

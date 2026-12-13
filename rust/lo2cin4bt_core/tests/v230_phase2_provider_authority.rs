@@ -7,32 +7,35 @@ fn rust_reads_the_same_active_registry_and_rejects_the_blueprint() {
     let authority = active_provider_connector_authority().expect("active registry must parse");
     assert_eq!(authority.registry_role, "active_runtime");
     assert_eq!(authority.bundle_contract, "market_data_bundle.v3");
-    assert_eq!(
-        authority.connectors["binance"].connector_id,
-        "binance_rust_v1"
-    );
-    assert_eq!(authority.connectors["csv"].source_kind, "file_source");
-    assert_eq!(
-        authority.connectors["xlsx"].supported_scopes,
-        ["execution", "reference"]
-    );
-    for source_id in ["binance", "coinbase", "yfinance", "futu", "ibkr"] {
-        assert_eq!(authority.connectors[source_id].source_kind, "provider");
+    assert_eq!(authority.connectors.len(), 7);
+    assert!(!authority.connectors.contains_key("xlsx"));
+    assert!(!authority.aliases.contains_key(".xlsx"));
+    for (source_id, connector_id) in [
+        ("binance", "binance_rust_v1"),
+        ("coinbase", "coinbase_rust_v1"),
+        ("yfinance", "yahoo_v8_rust_v1"),
+        ("futu", "futu_rust_v1"),
+        ("ibkr", "ibkr_rust_v1"),
+        ("csv", "csv_rust_v1"),
+        ("parquet", "parquet_rust_v1"),
+    ] {
+        let connector = &authority.connectors[source_id];
+        assert_eq!(connector.connector_id, connector_id);
+        assert_eq!(connector.language, "rust");
+        let kind = match source_id {
+            "csv" | "parquet" => "file_source",
+            _ => "provider",
+        };
+        assert_eq!(connector.source_kind, kind);
         assert_eq!(
-            authority.connectors[source_id].supported_scopes,
+            connector.supported_scopes,
             ["execution", "reference"]
         );
         assert_eq!(
-            authority.connectors[source_id].output_contract.as_deref(),
+            connector.output_contract.as_deref(),
             Some("market_data_ingress_batch.v1")
         );
-        assert_eq!(
-            authority.connectors[source_id].transport_shape,
-            "arrow_record_batch"
-        );
-    }
-    for source_id in ["csv", "parquet", "xlsx"] {
-        assert_eq!(authority.connectors[source_id].source_kind, "file_source");
+        assert_eq!(connector.transport_shape, "arrow_record_batch");
     }
 
     let blueprint = include_str!(
@@ -79,17 +82,23 @@ fn target_schema_fields_reach_activation_prerequisite_validation() {
 fn active_v3_requires_every_connector_to_emit_arrow_ingress() {
     let active =
         include_str!("../../../backtester/contracts/runtime/provider-connector-authority-v1.json");
-    let mut value: serde_json::Value = serde_json::from_str(active).unwrap();
-    value["connectors"]["binance"]["output_contract"] = serde_json::Value::Null;
-    value["connectors"]["binance"]["transport_shape"] =
-        serde_json::json!("python_dict_of_wide_dataframes");
-    let error = parse_active_provider_connector_authority(&value.to_string())
-        .expect_err("v3 cannot retain an internal v2 connector transport");
-    assert!(error.to_string().contains("must emit Arrow ingress v1"));
-
-    for connector in value["connectors"].as_object_mut().unwrap().values_mut() {
-        connector["output_contract"] = serde_json::json!("market_data_ingress_batch.v1");
-        connector["transport_shape"] = serde_json::json!("arrow_record_batch");
+    let value: serde_json::Value = serde_json::from_str(active).unwrap();
+    for source in value["connectors"].as_object().unwrap().keys() {
+        for field in ["output_contract", "transport_shape"] {
+            let mut invalid = value.clone();
+            invalid["connectors"][source][field] = match field {
+                "output_contract" => serde_json::Value::Null,
+                _ => serde_json::json!("unsupported_transport"),
+            };
+            let error = parse_active_provider_connector_authority(&invalid.to_string())
+                .expect_err("v3 requires Arrow ingress for every native connector");
+            assert!(
+                error.to_string().contains(&format!(
+                    "canonical source {source} must provide native Arrow ingress"
+                )),
+                "{source}.{field}: {error}"
+            );
+        }
     }
     parse_active_provider_connector_authority(&value.to_string())
         .expect("all-Arrow active v3 registry must be valid");

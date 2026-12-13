@@ -131,7 +131,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -256,19 +256,17 @@
         "display_name": "Event Date"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs",
+        "rust/lo2cin4bt_core/src/preflight/tests.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs",
+        "source_hash": "e24457efc47734454610dc02ab0f45018d4488f41761ccc0ab08806eb5a3290e",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "5edd1b3d97acca78c83d49fc6391081fcadee12ed7ebf212e5de6b9b6a466854"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "explicit_session_targets"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -405,19 +403,17 @@
         "display_name": "Every Session"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs",
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs",
+        "source_hash": "c8b0829d2e65d49991d8e2e247f630bab2bb1591a4662909847f44b0da83aef5",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs": "456f2a53e211ec502c407fcf4b35fb2244e9ca019179bd5e8aa7b5cf9e800889"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "request_schedule"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -531,19 +527,17 @@
         "display_name": "First Session"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs",
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs",
+        "source_hash": "c8b0829d2e65d49991d8e2e247f630bab2bb1591a4662909847f44b0da83aef5",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs": "456f2a53e211ec502c407fcf4b35fb2244e9ca019179bd5e8aa7b5cf9e800889"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "request_schedule"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -656,19 +650,17 @@
         "display_name": "Last Weekday Of Month"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/preflight/tests.rs",
+        "rust/lo2cin4bt_core/src/engine_request.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_request.rs",
+        "source_hash": "d75c5d25ec7b4f1a51059aadb5d079a8581b7f6048c9ba63f82cfe6423d6fc67",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "7777c8bc71fe8ea43d8eed71cdaa2fdf1c3ba9ba4a86a0b629937c6da88d3280"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "OperationId"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -741,7 +733,7 @@
         "type": "object"
       },
       "safety_warnings": [
-        "Calendar support is session-date support, not intraday fill proof."
+        "Request vocabulary only. A registry entry alone does not establish an executable calendar route."
       ],
       "spec_version": "1.0",
       "stability": "core",
@@ -836,19 +828,16 @@
         "display_name": "Month End"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "boundary_flags"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -989,19 +978,17 @@
         "display_name": "Month Filter"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/preflight/tests.rs",
+        "rust/lo2cin4bt_core/src/engine_request.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_request.rs",
+        "source_hash": "d75c5d25ec7b4f1a51059aadb5d079a8581b7f6048c9ba63f82cfe6423d6fc67",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "7777c8bc71fe8ea43d8eed71cdaa2fdf1c3ba9ba4a86a0b629937c6da88d3280"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "OperationId"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -1047,7 +1034,7 @@
         "type": "object"
       },
       "safety_warnings": [
-        "Calendar support is session-date support, not intraday fill proof."
+        "Request vocabulary only. A registry entry alone does not establish an executable calendar route."
       ],
       "spec_version": "1.0",
       "stability": "core",
@@ -1142,8 +1129,7 @@
         "display_name": "Nth Trading Day of Month"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/calendar_schedule.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
@@ -1246,19 +1232,16 @@
         "display_name": "Month Start"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "boundary_flags"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -1399,19 +1382,17 @@
         "display_name": "Nth Weekday Of Month"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_runtime/calendar_execution.rs",
+        "source_hash": "ae5371c83cc0562dee76339fe5b849e6f9413b99bab8bee7c74627bc2f5ad4db",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_runtime/calendar_execution.rs": "96c341d4e096d43c83ae35c237b6c148e0cc0442923e191c3be4c1bfd164d542"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "calendar_same_session_signal"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -1602,19 +1583,16 @@
         "display_name": "Quarter End"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "boundary_flags"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -1755,19 +1733,16 @@
         "display_name": "Quarter Start"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "boundary_flags"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -1908,19 +1883,17 @@
         "display_name": "Session Offset From Month End"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_runtime/calendar_execution.rs",
+        "source_hash": "ae5371c83cc0562dee76339fe5b849e6f9413b99bab8bee7c74627bc2f5ad4db",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_runtime/calendar_execution.rs": "96c341d4e096d43c83ae35c237b6c148e0cc0442923e191c3be4c1bfd164d542"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "calendar_session_offset_signal"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -2058,8 +2031,7 @@
         "display_name": "Official Session Weekday"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/calendar_schedule.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
@@ -2191,19 +2163,17 @@
         "display_name": "Weekday Filter"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/preflight/tests.rs",
+        "rust/lo2cin4bt_core/src/engine_request.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/engine_request.rs",
+        "source_hash": "d75c5d25ec7b4f1a51059aadb5d079a8581b7f6048c9ba63f82cfe6423d6fc67",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "7777c8bc71fe8ea43d8eed71cdaa2fdf1c3ba9ba4a86a0b629937c6da88d3280"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "OperationId"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -2250,7 +2220,7 @@
         "type": "object"
       },
       "safety_warnings": [
-        "Calendar support is session-date support, not intraday fill proof."
+        "Request vocabulary only. A registry entry alone does not establish an executable calendar route."
       ],
       "spec_version": "1.0",
       "stability": "core",
@@ -2345,19 +2315,16 @@
         "display_name": "Year End"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "boundary_flags"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -2498,19 +2465,16 @@
         "display_name": "Year Start"
       },
       "evidence_paths": [
-        "tests/test_multi_asset_portfolio_engine.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/accounting_inputs.rs"
       ],
       "implementation": {
-        "path": "utils/calendar_events.py",
-        "source_hash": "9c038d6dd3c4caab66c8e85b5b10fc6d1d1f2993d778751ad9a2a0698c9f34b7",
+        "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
+        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
         "source_hashes": {
-          "utils/calendar_events.py": "16733d6129807f7edd8c9e0c3d2123853389d8346b2463ab9621bc243fda08bb"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
         },
         "symbols": [
-          "CalendarEventResolver.materialize",
-          "CalendarEventResolver.trigger_sessions",
-          "CalendarEventResolver.event_frame"
+          "boundary_flags"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -2654,7 +2618,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -2771,9 +2735,9 @@
         "display_name": "Cross-Section Percentile"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
@@ -2905,9 +2869,9 @@
         "display_name": "Cross-Section Rank"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
@@ -3039,9 +3003,9 @@
         "display_name": "Cross-Section Winsorize"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
@@ -3175,9 +3139,9 @@
         "display_name": "Cross-Section Z-Score"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/cross_section.rs",
@@ -3299,7 +3263,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -3419,7 +3383,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -3539,7 +3503,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -3659,7 +3623,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -3777,9 +3741,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -3788,8 +3753,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields",
-          "average_true_range"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -3929,9 +3893,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -3940,7 +3905,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -4074,9 +4039,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -4085,7 +4051,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_dates_and_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -4215,9 +4181,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -4226,7 +4193,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -4359,7 +4326,8 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/formula_indicator.rs",
-        "workspace/indicators/custom/dual_threshold.json"
+        "workspace/indicators/custom/dual_threshold.json",
+        "rust/lo2cin4bt_core/src/desktop_runner/market_data_ingress/broker/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/formula_indicator.rs",
@@ -4484,9 +4452,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -4495,7 +4464,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -4642,9 +4611,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -4653,7 +4623,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -4786,9 +4756,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -4797,7 +4768,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -4921,9 +4892,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -4932,7 +4904,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -5072,9 +5044,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -5083,7 +5056,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -5216,9 +5189,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -5227,7 +5201,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -5364,9 +5338,10 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -5375,7 +5350,7 @@
           "rust/lo2cin4bt_core/src/computed_fields/indicators.rs": "5fe0211f3b951571b5e752e8e5fe6e903c3f5f2c9456bbb7ecd5d0a1de8d27e1"
         },
         "symbols": [
-          "compute_feature_fields_with_market_fields"
+          "compute"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -5510,7 +5485,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -5630,7 +5605,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -5747,9 +5722,9 @@
         "display_name": "Absolute Value"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -5868,9 +5843,9 @@
         "display_name": "Add"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -6008,9 +5983,9 @@
         "display_name": "Clip"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -6140,9 +6115,9 @@
         "display_name": "Divide"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -6280,9 +6255,9 @@
         "display_name": "Multiply"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -6420,9 +6395,9 @@
         "display_name": "Negate"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -6541,9 +6516,9 @@
         "display_name": "Subtract"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/math.rs",
@@ -6684,7 +6659,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -6802,7 +6777,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -6918,7 +6893,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -7044,9 +7019,11 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
-        "tests/test_engine_request_rust_runtime.py",
         "skills/lo2cin4bt/references/strategy-config-fields.md",
-        "skills/lo2cin4bt/references/indicator-recipes.md"
+        "skills/lo2cin4bt/references/indicator-recipes.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs",
+        "rust/lo2cin4bt_core/src/computed_fields/returns.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/returns.rs",
@@ -7171,9 +7148,9 @@
         "display_name": "Rolling Correlation"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -7321,9 +7298,9 @@
         "display_name": "Rolling Maximum"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -7470,9 +7447,9 @@
         "display_name": "Rolling Median"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -7619,9 +7596,9 @@
         "display_name": "Rolling Minimum"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -7768,9 +7745,9 @@
         "display_name": "Rolling Sum"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs",
@@ -7918,18 +7895,18 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/signal_timeline.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/calendar_execution.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime.rs",
-        "source_hash": "9458eea2520fa3a0165482082597ed1e2dbc3340ecdcd7468f6dfe809b9ea6c9",
+        "source_hash": "8a526974a564a6ab56681cfa3b136da2d18c21c16f56fbbddc7b1200e384c738",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime.rs": "ec7acfa2a8d0ebdb7bf2236efe8949ae95401cfb6e883d361d26f35fc2de0647"
+          "rust/lo2cin4bt_core/src/engine_runtime.rs": "fef00c3d98432fae032856ce42c397c98b20faa1527c50ad273db4d55bd7ad27"
         },
         "symbols": [
-          "execute_calendar_same_session_request_batch",
-          "execute_calendar_same_session",
-          "calendar_same_session_candidate"
+          "execute_runtime_engine_request"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -8035,7 +8012,7 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "tests/test_engine_request_rust_runtime.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/tests.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
@@ -8044,7 +8021,6 @@
           "rust/lo2cin4bt_core/src/daily_rank.rs": "bf4034f71f89722a5871e5030fdda3e99690d100284276576103604212c803cb"
         },
         "symbols": [
-          "materialize_rust_producer_fields",
           "target_change_flags"
         ]
       },
@@ -8135,13 +8111,14 @@
         "display_name": "Target Event Window"
       },
       "evidence_paths": [
-        "tests/test_w2b_event_window.py"
+        "rust/lo2cin4bt_core/src/engine_runtime/window_checks.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/weights.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_event_window.rs",
-        "source_hash": "76a67b0812d00680792433efba859212a31d04e8db56df15bdea720744308b03",
+        "source_hash": "cd6ab7b561dabbbca0e6e95c1bce5ead9b604d6ae1421b9cd2a4523b193bc07e",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime/cash_event_window.rs": "6765b68772d43e526568afc3963d10ab9645091a5fe1edca0326010beb4e004c"
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_event_window.rs": "09f6f020d319fd783f6717c591eac1306eabc662d8f54b0ccfc6f59aa3fe1fd9"
         },
         "symbols": [
           "compile"
@@ -8460,8 +8437,8 @@
         "display_name": "Cross-Market Reference Signed Target"
       },
       "evidence_paths": [
-        "tests/test_engine_request_rust_runtime.py",
-        "tests/test_v230_phase6_templates_frontend_acceptance.py"
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs"
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-kospi-sndk-yfinance-daily-same-session-example.json",
@@ -8706,8 +8683,8 @@
         "display_name": "Fixed-Allocation Rebalance"
       },
       "evidence_paths": [
-        "tests/test_strategy_run_config.py",
-        "tests/test_multi_asset_portfolio_engine.py"
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs"
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-vti-avuv-vxus-sgol-dbmf-yfinance-yearly-rebalance-example.json",
@@ -8936,8 +8913,8 @@
         "display_name": "Intraday Drop And Hold"
       },
       "evidence_paths": [
-        "tests/test_v230_phase4_large_minute_matrix_wfa.py",
-        "tests/test_v230_phase6_templates_frontend_acceptance.py"
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs"
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-1m-drop-2-5pct-hold-1-20-matrix-example.json",
@@ -9200,8 +9177,8 @@
         "display_name": "Momentum Rotation"
       },
       "evidence_paths": [
-        "tests/test_strategy_run_config.py",
-        "tests/test_unified_portfolio_wfa_runner.py"
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs"
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json",
@@ -9594,8 +9571,8 @@
         "display_name": "Monthly Calendar Same-Session"
       },
       "evidence_paths": [
-        "tests/test_strategy_run_config.py",
-        "tests/test_strategy_run_examples_runtime.py"
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs"
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-btcusdt-binance-monthly-nth-weekday-same-session-matrix-example.json",
@@ -9883,8 +9860,8 @@
         "display_name": "Single-Asset MA Cross"
       },
       "evidence_paths": [
-        "tests/test_strategy_run_config.py",
-        "tests/test_app_runtime_smoke.py"
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs"
       ],
       "implementation": {
         "path": "backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json",
@@ -10142,9 +10119,9 @@
         "display_name": "Fill Missing"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/transforms.rs",
@@ -10267,9 +10244,9 @@
         "display_name": "Lag"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/transforms.rs",
@@ -10416,9 +10393,9 @@
         "display_name": "Conditional Select"
       },
       "evidence_paths": [
-        "rust/lo2cin4bt_core/src/computed_fields/",
-        "tests/test_engine_request_rust_runtime.py",
-        "skills/lo2cin4bt/references/computed-field-building-blocks.md"
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/src/computed_fields/mod.rs",
+        "rust/lo2cin4bt_core/src/daily_rank.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/computed_fields/transforms.rs",

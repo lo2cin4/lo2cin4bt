@@ -68,7 +68,7 @@ fn cash_fixture(root: &Path) {
         }
         let path = root.join(format!("{id}.json"));
         fs::write(&path, config.to_string()).unwrap();
-        let result=run_with_ingress(json!({"content":config.to_string(),"repo_root":root,"run_id":id,
+        let result=run_with_ingress(AdmissionIntent::NewRun, json!({"content":config.to_string(),"repo_root":root,"run_id":id,
             "admission":test_admission(root,&config,None),"config_path":path,
             "config_filename":format!("{id}.json"),"server_session_id":"test","owner_pid":std::process::id()}),
             &||false,&|_|{},&|plan,cancel,progress|market_data_ingress::run_with_yahoo_transport(plan,cancel,progress,&mut Stock)

@@ -100,6 +100,7 @@ pub(super) async fn execute(
         "lo2cin4bt_health" => {
             Ok(json!({"base_url": format!("http://{host}"), "health": gateway.health()}))
         }
+        "lo2cin4bt_strategy_capabilities" => gateway.strategy_capabilities().await.map_err(str::to_owned),
         "lo2cin4bt_list_configs" => {
             let raw = gateway.run_center_configs().await?;
             let module = args["module"].as_str().unwrap_or("all");
@@ -173,10 +174,10 @@ fn validate_config(root: &std::path::Path, product: &std::path::Path, args: &Val
             (Some(source), content)
         }
     };
-    match strategy_compiler::compile(root, &content, false) {
+    match strategy_compiler::compile(root, &content) {
         Ok(compiled) => {
             let mut result = fields(&compiled, &["valid","strategy_id","workflow_id","profile_id",
-                "result_materialization","request_hash","symbols","provider"]);
+                "result_materialization","request_hash","symbols","provider","capability_summary"]);
             result["source"] = json!(source);
             Ok(result)
         }

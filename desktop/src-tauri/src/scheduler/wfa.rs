@@ -1,51 +1,17 @@
 use super::*;
 
-const UNSUPPORTED: &str = "Optuna and robust-clustering WFA are unavailable in Pure Rust v2.4.0. Use Rust rolling or anchored grid WFA.";
-
-fn unsupported_search(config: &Value) -> bool {
-    fn legacy_mode(value: &Value) -> bool {
-        let mode = value
-            .as_str()
-            .or_else(|| value["type"].as_str())
-            .unwrap_or_default();
-        matches!(
-            mode.trim().to_ascii_lowercase().replace('-', "_").as_str(),
-            "optuna"
-                | "kmeans"
-                | "dense_kmeans"
-                | "cluster_median"
-                | "robust"
-                | "robust_clustering"
-        )
-    }
-    let optimizer = &config["optimizer"];
-    legacy_mode(optimizer)
-        || [config, optimizer].into_iter().any(|section| {
-            [
-                "optuna",
-                "robust_selector",
-                "robust_clustering",
-                "clustering",
-                "kmeans",
-            ]
-            .iter()
-            .any(|key| !section[*key].is_null() && section[*key] != false)
-                || ["selection", "selector", "selection_method"]
-                    .iter()
-                    .any(|key| legacy_mode(&section[*key]))
-        })
-}
+use crate::strategy_sources::{unsupported_search, UNSUPPORTED_SEARCH};
 
 pub(super) fn strategy_reference<'a>(
     root: &Path,
     compiler: &strategy_compiler::Compiler,
     config: &'a Value,
 ) -> Result<&'a str, AdmissionError> {
-    if unsupported_search(config) {
+    if unsupported_search(config).is_some() {
         return Err(AdmissionError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported_wfa",
-            UNSUPPORTED.into(),
+            UNSUPPORTED_SEARCH.into(),
         ));
     }
     if config["schema_version"] != "wfa_run" {

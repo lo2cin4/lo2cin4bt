@@ -33,7 +33,7 @@ fn tie_uses_false_branch_and_missing_input_skips() {
 fn monthly_decision_comparison() {
     let env = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let raw = fs::read(env("LO2CIN4BT_CONFIG")).unwrap();
-    let compiled = crate::strategy_compiler::compile(&raw, true).unwrap();
+    let compiled = crate::strategy_compiler::compile(&raw, crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     let request: EngineRequestV2 =
         serde_json::from_value(compiled["engine_request"].clone()).unwrap();
     let window = window_contract(&request).unwrap();
@@ -76,7 +76,7 @@ fn monthly_decision_comparison() {
     let labels: Vec<_> = series[0].keys().cloned().collect();
     assert_eq!(labels.first().unwrap(), start);
     assert_eq!(labels.last().unwrap(), end);
-    check_session_sequence(&labels, &calendars[0]).unwrap();
+    calendars[0].check_session_sequence(&labels).unwrap();
     assert!(series.iter().all(|s| s.keys().eq(labels.iter())));
     let close: Vec<_> = labels
         .iter()

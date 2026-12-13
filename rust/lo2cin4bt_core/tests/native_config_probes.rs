@@ -11,7 +11,7 @@ fn compile(config: Value) -> EngineServiceResponse {
         serde_json::from_value(json!({
             "protocol_version":"engine_service.v1","request_id":"native-probe",
             "command":"compile_strategy_config",
-            "payload":{"content":config.to_string(),"new_account_only":true}
+            "payload":{"content":config.to_string(),"admission_intent":"new_run"}
         }))
         .unwrap(),
     )

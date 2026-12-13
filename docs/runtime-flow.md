@@ -111,10 +111,27 @@ are internal optimizations. They are not public strategy-family paths.
 
 詳見[原生功能、資料來源及公式指標](rust-fast-path-coverage.md)。
 
+## Admission and capability discovery
+
+Run Center preflight, Copilot validation, queue admission and native execution
+share the desktop compiler decision. New runs require an explicit native cash,
+margin, perpetual or supported portfolio weight contract. Opening an existing
+file never grants permission to submit a historical account. Historical reads
+cannot authorize execution. The portable verifier runs its synthetic historical
+fixtures under explicit compatibility verification, scoped to the verifier's
+workspace and exact strategy bytes. An edit invalidates that scope.
+
+`GET /api/app/run-center/strategy-capabilities` and the Copilot tool
+`lo2cin4bt_strategy_capabilities` return `strategy_capabilities.v1` from
+the engine. The catalog lists native connectors, profiles, operation usage
+sites and output combinations. Preflight checks the requested route, account
+and required evidence before acquisition. Concrete candidates and their sealed
+inputs still undergo execution checks.
+
 ## App-Managed Output Boundary
 
 The desktop pages use the run registry. Metrics Overview, Backtests,
-Parameter Matrix, and WFA read app-managed runs from `outputs/app/latest_runs.json`,
+Parameter Matrix, and WFA read app-managed runs from
 `outputs/app/run_registry/`, artifact manifests, snapshots, and chart payloads.
 
 Run snapshots live under `outputs/app/run_snapshots/<run_id>/`, including

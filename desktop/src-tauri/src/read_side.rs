@@ -27,7 +27,7 @@ use http_body_util::Full;
 use hyper::{Method, StatusCode, Uri};
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use crate::strategy_sources::{content_hash, digest};
 
 use self::catalog::{Catalog, CatalogQuery};
 use self::filesystem::{file_generation, read, safe_directory, Generation};
@@ -389,10 +389,6 @@ fn exact_json_numbers(raw: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 struct Package {
     workflow: String,
     registry_commit_hash: Option<String>,
@@ -473,7 +469,7 @@ fn track_registry_commit(root: &Path, run: &str, package: &Package, evidence: &m
         let stamp = series::track(root, &path, evidence)?;
         let raw = read(root, &path, stamp)?;
         let row = decode(&raw)?;
-        if *hash != format!("sha256:{}", digest(&raw))
+        if *hash != content_hash(&raw)
             || row["run_id"] != run || row["status"] != "completed" {
             return None;
         }
@@ -514,7 +510,7 @@ impl Reviews {
         let raw = read(root, &registry, stamp[1])?;
         let entry = decode(&raw)?;
         if package.registry_commit_hash.as_ref().is_some_and(|hash| {
-            *hash != format!("sha256:{}", digest(&raw)) || entry["status"] != "completed"
+            *hash != content_hash(&raw) || entry["status"] != "completed"
         }) {
             return None;
         }
@@ -533,7 +529,7 @@ impl Reviews {
             return None;
         }
         let bytes = read(root, &review, stamp[2])?;
-        if record["content_hash"].as_str()? != format!("sha256:{}", digest(&bytes)) {
+        if record["content_hash"].as_str()? != content_hash(&bytes) {
             return None;
         }
         let value = decode(&bytes)?;
@@ -632,7 +628,7 @@ mod tests {
         json!({
             "relative_path": path, "artifact_type": kind, "schema_version": schema,
             "size_bytes": bytes.len(), "row_count": 1,
-            "content_hash": format!("sha256:{}", digest(bytes)),
+            "content_hash": content_hash(bytes),
         })
     }
 

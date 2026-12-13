@@ -127,7 +127,7 @@ mod tests {
             "admission":crate::desktop_runner::test_admission(&root,&config,None),"config_filename":"strategy_run.json","run_id":"test_ref","server_session_id":"test",
             "owner_pid":std::process::id(),"content":config.to_string()
         })).unwrap();
-        let compiled = crate::desktop_runner::backtest::admit_strategy(config, None).unwrap();
+        let compiled = crate::desktop_runner::backtest::admit_strategy(config, None, crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
         let plan = crate::desktop_runner::backtest::ingress::plan(
             &submission,
             &compiled["engine_request"],

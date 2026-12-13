@@ -26,6 +26,7 @@ use crate::{authoring, catalog, copilot, http_server, read_side, screenshots};
 const HEALTH: &str = "/api/app/health";
 const FOCUS: &str = "/api/app/ui/focus";
 const EVENTS: &str = "/api/app/ui/events";
+const CAPABILITIES: &str = "/api/app/run-center/strategy-capabilities";
 const CONFIGS: &str = "/api/app/run-center/configs";
 const COPILOT_CONFIG: &str = "/api/app/copilot/config";
 const COPILOT_TEST: &str = "/api/app/copilot/test";
@@ -70,6 +71,7 @@ enum Route {
     FocusPublish,
     Events,
     Configs,
+    Capabilities,
     Copilot(copilot::Action),
     Screenshots,
     Api,
@@ -94,6 +96,7 @@ fn route_for<B>(request: &Request<B>) -> Route {
         (&Method::POST, FOCUS) => Route::FocusPublish,
         (&Method::GET, EVENTS) => Route::Events,
         (&Method::GET, CONFIGS) => Route::Configs,
+        (&Method::GET, CAPABILITIES) => Route::Capabilities,
         (&Method::GET, COPILOT_CONFIG) => Route::Copilot(copilot::Action::ReadConfig),
         (&Method::PUT, COPILOT_CONFIG) => Route::Copilot(copilot::Action::UpdateConfig),
         (&Method::POST, COPILOT_TEST) => Route::Copilot(copilot::Action::Test),
@@ -102,7 +105,7 @@ fn route_for<B>(request: &Request<B>) -> Route {
         (_, COPILOT_CONFIG) => Route::Disallowed("GET, PUT"),
         (_, COPILOT_TEST | COPILOT_MODELS | COPILOT_CHAT) => Route::Disallowed("POST"),
         (_, FOCUS) => Route::Disallowed("GET, POST"),
-        (_, HEALTH | EVENTS | CONFIGS) => Route::Disallowed("GET"),
+        (_, HEALTH | EVENTS | CONFIGS | CAPABILITIES) => Route::Disallowed("GET"),
         (_, path) if path.starts_with("/api/") || path == "/api" => Route::Api,
         (&Method::GET | &Method::HEAD, _) => Route::Static,
         _ => Route::Disallowed("GET, HEAD"),
@@ -214,6 +217,10 @@ impl Gateway {
             Route::FocusSnapshot => json_response(&*self.focus.lock().unwrap()),
             Route::FocusPublish => self.publish_focus(request.into_body()).await,
             Route::Events => self.ui_events(),
+            Route::Capabilities => match self.strategy_capabilities().await {
+                Ok(value) => json_response(&value),
+                Err(message) => error(StatusCode::SERVICE_UNAVAILABLE, message),
+            },
             Route::Configs => match self.run_center_configs().await {
                 Ok(configs) => json_response(&configs),
                 Err(message) => error(StatusCode::INTERNAL_SERVER_ERROR, message),
@@ -317,6 +324,10 @@ impl Gateway {
             "server_started_at": self.started_at,
             "runtime": "rust",
         })
+    }
+
+    pub(crate) async fn strategy_capabilities(&self) -> Result<Value, &'static str> {
+        self.scheduler.strategy_capabilities(self.root.clone()).await
     }
 
     pub(crate) async fn run_center_configs(&self) -> Result<serde_json::Value, &'static str> {
@@ -757,7 +768,7 @@ mod tests {
             "candidates":ids.map(|id|json!({"candidate_id":id,"artifact_refs":[]})),
             "artifacts":[{"relative_path":chart,"artifact_type":"parameter_matrix_payload_json",
                 "schema_version":"3.8","row_count":2,"size_bytes":bytes.len(),"candidate_id":null,
-                "content_hash":format!("sha256:{}",crate::authoring::digest(&bytes))}]});
+                "content_hash":format!("sha256:{}",crate::strategy_sources::digest(&bytes))}]});
         std::fs::write(app.join("result_packages/run.json"),commit.to_string()).unwrap();
         let server = gateway(root);
         let matrix = "/api/app/metrics/run/parameter-matrix";
@@ -797,53 +808,66 @@ mod tests {
         if crate::strategy_compiler::executable(&product).is_none() {
             return;
         }
+        // Isolate the verification pins from concurrently running gateway tests.
         let workspace = tempfile::tempdir().unwrap();
-        let root = crate::catalog::display_path(workspace.path()).unwrap();
-        let gateway = Gateway::new(root.clone(), product.clone());
-        for dir in ["workspace/runs", "workspace/wfa", "outputs/app/run_registry"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        let mut strategy: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/weight_baseline/qqq_sma_cross.json"
-        )).unwrap();
-        strategy["universe"]["symbols"] = json!(["AAA"]);
-        strategy["parameter_domains"] = json!({
-            "short_ma":{"type":"set","values":[1,2]},"long_ma":{"type":"set","values":[3]}
-        });
-        strategy["combo_limits"] = json!({});
-        strategy["simulation"]["account"]["balance_mode"] = json!("normalized_equity");
-        let data = &mut strategy["data"];
-        data.as_object_mut().unwrap().remove("benchmark");
-        data["provider"] = json!("csv");
-        data["start_date"] = json!("2024-03-08");
-        data["end_date"] = json!("2024-07-06");
-        data["bar_time"]["streams"][0]["source"] = json!({"kind":"external","provider_id":"csv"});
-        std::fs::copy(product.join("tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet"),root.join("sessions.parquet")).unwrap();
-        data["session_window_authority"] = json!({
-            "calendar_id":"XNYS","rules_version":"fixture-2024-v1",
-            "logical_rows_hash":"5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
-            "table_path":"sessions.parquet"
-        });
-        for (name, value) in [("open",100),("high",102),("low",98),("close",101),("volume",1000)] {
-            let path = root.join(format!("{name}.csv"));
-            let rows = ["2024-03-08","2024-03-11","2024-07-03","2024-07-05"]
-                .map(|date| format!("{date},{value}\n")).join("");
-            std::fs::write(&path, format!("Time,AAA\n{rows}")).unwrap();
-            data[name] = json!({"path":path});
-        }
+        let verification = std::env::var_os("LO2CIN4BT_MIXED_TEST_ROOT");
+        let root = crate::catalog::display_path(verification.as_deref().map(Path::new).unwrap_or(workspace.path())).unwrap();
         let config = "workspace/runs/test.json";
         let wrapper = "workspace/wfa/test.json";
-        let formulas = root.join("workspace/indicators/custom");
-        std::fs::create_dir_all(&formulas).unwrap();
-        std::fs::write(formulas.join("fast.json"),r#"{"expression":"sma(CLOSE, short_ma)"}"#).unwrap();
-        let fast = &mut strategy["computed_fields"][0];
-        *fast = json!({"name":fast["name"],"type":"formula","definition":"fast"});
-        let wfa = json!({"schema_version":"wfa_run","strategy_run_path":config,
-            "platform":{"workflow_id":"walk_forward_analysis"},
-            "windowing":{"mode":"rolling","size_mode":"fixed","train_size":2,"test_size":1},
-            "optimizer":{"type":"grid","objectives":["total_return"]}});
-        std::fs::write(root.join(config), strategy.to_string()).unwrap();
-        std::fs::write(root.join(wrapper), wfa.to_string()).unwrap();
+        if verification.is_none() {
+            for dir in ["workspace/runs", "workspace/wfa", "outputs/app/run_registry"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            let mut strategy: Value = serde_json::from_str(include_str!(
+                "../../../tests/fixtures/weight_baseline/qqq_sma_cross.json"
+            )).unwrap();
+            strategy["universe"]["symbols"] = json!(["AAA"]);
+            strategy["parameter_domains"] = json!({
+                "short_ma":{"type":"set","values":[1,2]},"long_ma":{"type":"set","values":[3]}
+            });
+            strategy["combo_limits"] = json!({});
+            strategy["simulation"]["account"]["balance_mode"] = json!("normalized_equity");
+            let data = &mut strategy["data"];
+            data.as_object_mut().unwrap().remove("benchmark");
+            data["provider"] = json!("csv");
+            data["start_date"] = json!("2024-03-08");
+            data["end_date"] = json!("2024-07-06");
+            data["bar_time"]["streams"][0]["source"] = json!({"kind":"external","provider_id":"csv"});
+            std::fs::copy(product.join("tests/fixtures/v230/cross-market-replay-v1/tables/session_windows_xnys.parquet"),root.join("sessions.parquet")).unwrap();
+            data["session_window_authority"] = json!({
+                "calendar_id":"XNYS","rules_version":"fixture-2024-v1",
+                "logical_rows_hash":"5f70b9e6178b55ed9303217a06abbf21f3145834e57eb1990a180238391ab0d4",
+                "table_path":"sessions.parquet"
+            });
+            for (name, value) in [("open",100),("high",102),("low",98),("close",101),("volume",1000)] {
+                let path = root.join(format!("{name}.csv"));
+                let rows = ["2024-03-08","2024-03-11","2024-07-03","2024-07-05"]
+                    .map(|date| format!("{date},{value}\n")).join("");
+                std::fs::write(&path, format!("Time,AAA\n{rows}")).unwrap();
+                data[name] = json!({"path":path});
+            }
+            let formulas = root.join("workspace/indicators/custom");
+            std::fs::create_dir_all(&formulas).unwrap();
+            std::fs::write(formulas.join("fast.json"),r#"{"expression":"sma(CLOSE, short_ma)"}"#).unwrap();
+            let fast = &mut strategy["computed_fields"][0];
+            *fast = json!({"name":fast["name"],"type":"formula","definition":"fast"});
+            let wfa = json!({"schema_version":"wfa_run","strategy_run_path":config,
+                "platform":{"workflow_id":"walk_forward_analysis"},
+                "windowing":{"mode":"rolling","size_mode":"fixed","train_size":2,"test_size":1},
+                "optimizer":{"type":"grid","objectives":["total_return"]}});
+            std::fs::write(root.join(config), strategy.to_string()).unwrap();
+            std::fs::write(root.join(wrapper), wfa.to_string()).unwrap();
+            let pin = crate::strategy_sources::digest(strategy.to_string().as_bytes());
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "gateway::tests::native_mixed_batch_serves_fresh_indexed_results_when_engine_is_installed"])
+                .env("LO2CIN4BT_MIXED_TEST_ROOT", &root)
+                .env("LO2CIN4BT_VERIFICATION_INPUTS", json!([root, [pin]]).to_string())
+                .output().unwrap();
+            assert!(output.status.success(), "{} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let gateway = Gateway::new(root.clone(), product.clone());
         let body = json!({"module":"mixed","config_paths":[config,wrapper]});
         let batch = payload(gateway.handle(request(Method::POST, "/api/app/batches", &body.to_string())).await).await;
         let path = format!("/api/app/batches/{}", batch["batch_id"].as_str().unwrap());
@@ -858,7 +882,7 @@ mod tests {
         assert_eq!(batch["status"], "completed", "{}", batch["jobs"]);
         let run = batch["jobs"][0]["run_id"].as_str().unwrap();
         let wfa = batch["jobs"][1]["run_id"].as_str().unwrap();
-        let config_hash = |name: &str| crate::authoring::digest(&std::fs::read(root.join(name)).unwrap());
+        let config_hash = |name: &str| crate::strategy_sources::digest(&std::fs::read(root.join(name)).unwrap());
         for (id,source,referenced) in [(run,config,None),(wfa,wrapper,Some(config_hash(config)))] {
             let path = root.join(format!("outputs/app/run_snapshots/{id}/run_snapshot.json"));
             let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -891,12 +915,42 @@ mod tests {
         assert!(bytes.starts_with(b"PK\x03\x04"));
         assert_eq!(&bytes[bytes.len()-22..bytes.len()-18], b"PK\x05\x06");
         let file = root.join(format!("outputs/app/chart_payloads/{run}/backtest_detail_{}.json",
-            crate::authoring::digest(candidate.as_bytes())));
+            crate::strategy_sources::digest(candidate.as_bytes())));
         assert!(file.is_file());
         std::fs::write(file, b"corrupt").unwrap();
         for url in [base, download, format!("{metrics}/portfolio-runs/{id}")] {
             assert_eq!(get(&url).await.status(), StatusCode::NOT_FOUND);
         }
+    }
+
+    #[tokio::test]
+    async fn authoring_and_queue_share_strict_admission_even_for_an_existing_historical_file() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        if crate::strategy_compiler::executable(root).is_none() {
+            return;
+        }
+        let server = gateway(root);
+        let catalog = payload(server.handle(request(Method::GET, CAPABILITIES, "")).await).await;
+        assert_eq!(catalog["schema_version"], "strategy_capabilities.v1");
+        assert_eq!(catalog["admission_intent"], "new_run");
+        assert_eq!(catalog["connectors"]["ibkr"]["connector_id"], "ibkr_rust_v1");
+        let path = "workspace/runs/historical.json";
+        std::fs::create_dir_all(root.join("workspace/runs")).unwrap();
+        let mut config: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/weight_baseline/qqq_sma_cross.json"
+        )).unwrap();
+        config["data"].as_object_mut().unwrap().remove("benchmark");
+        config["simulation"]["account"]["balance_mode"] = json!("normalized_equity");
+        let content = config.to_string();
+        std::fs::write(root.join(path), &content).unwrap();
+        let authoring = reject(&server, "/api/app/run-center/strategy-config/preflight",
+            json!({"content":content,"config_path":path}), StatusCode::BAD_REQUEST, "invalid_request").await;
+        let queue = reject(&server, "/api/app/batches", json!({"module":"autorunner","config_paths":[path]}),
+            StatusCode::BAD_REQUEST, "invalid_request").await;
+        assert_eq!(authoring, queue);
+        assert!(queue.contains("normalized_equity_new_run_retired"), "{queue}");
+        assert!(!root.join("outputs").exists());
     }
 
     #[tokio::test]
@@ -921,7 +975,7 @@ mod tests {
             assert_eq!(detail, preflight);
             let save = reject(&gateway, "/api/app/run-center/strategy-config/save",
                 json!({"content":config.to_string(),"config_path":path,
-                    "expected_current_sha256":authoring::digest(config.to_string().as_bytes())}),
+                    "expected_current_sha256":crate::strategy_sources::digest(config.to_string().as_bytes())}),
                 StatusCode::UNPROCESSABLE_ENTITY, "unsupported_extension").await;
             assert_eq!(save, detail);
             assert_eq!(std::fs::read_dir(root.join("workspace/runs")).unwrap().count(), 1);

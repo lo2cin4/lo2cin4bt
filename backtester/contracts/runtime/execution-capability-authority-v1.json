@@ -8,8 +8,8 @@
     "symbol": "classify_runtime_route"
   },
   "building_block_authority": {
-    "path": "backtester/ops/registry.py",
-    "factory": "build_registry",
+    "path": "rust/lo2cin4bt_core/src/strategy_compiler/mod.rs",
+    "factory": "operation",
     "allowed_usage_sites": [
       "multi_asset.condition",
       "multi_asset.indicators",
@@ -17,7 +17,10 @@
     ]
   },
   "idle_cash_interest_policy": {
-    "day_count": ["ACT/360", "ACT/365"],
+    "day_count": [
+      "ACT/360",
+      "ACT/365"
+    ],
     "rate_unit": "annual_fraction",
     "fixing": "strictly_before_previous_session_close",
     "posting": "next_session_open_before_orders",
@@ -25,20 +28,37 @@
     "evidence": "rust/lo2cin4bt_core/src/idle_cash_interest.rs"
   },
   "rsi_smoothing": {
-    "values": ["simple", "wilder"],
+    "values": [
+      "simple",
+      "wilder"
+    ],
     "default": "simple",
     "evidence": "rust/lo2cin4bt_core/src/computed_fields/indicators.rs"
   },
   "scheduled_target_adjustment": {
-    "parameters": ["adjustment_fraction", "initial_entry"],
-    "initial_entry": ["full", "partial"],
+    "parameters": [
+      "adjustment_fraction",
+      "initial_entry"
+    ],
+    "initial_entry": [
+      "full",
+      "partial"
+    ],
     "default_fraction": 1,
     "reference": "actual_drifted_holdings",
     "evidence": "rust/lo2cin4bt_core/src/rebalance_policy.rs"
   },
   "daily_rank_percentage_selection": {
-    "parameters": ["top_pct", "long_top_pct", "short_bottom_pct"],
-    "rounding": ["floor", "round", "ceil"],
+    "parameters": [
+      "top_pct",
+      "long_top_pct",
+      "short_bottom_pct"
+    ],
+    "rounding": [
+      "floor",
+      "round",
+      "ceil"
+    ],
     "default_rounding": "floor",
     "eligible_population": "eligible_and_finite_score",
     "evidence": "rust/lo2cin4bt_core/src/selection.rs"
@@ -59,8 +79,8 @@
     }
   },
   "timeline_action_authority": {
-    "path": "backtester/ops/support_checker.py",
-    "symbol": "SUPPORTED_TIMELINE_ACTIONS"
+    "path": "rust/lo2cin4bt_core/src/engine_request.rs",
+    "symbol": "TimelineActionId"
   },
   "profiles": {
     "selection_timing_portfolio": {
@@ -159,13 +179,13 @@
   },
   "operation_usage_capabilities": {
     "registry_evidence": {
-      "path": "backtester/ops/registry.py",
-      "symbol": "build_registry"
+      "path": "rust/lo2cin4bt_core/src/strategy_compiler/mod.rs",
+      "symbol": "OPS"
     },
     "acceptance_tests": [
       {
-        "path": "tests/test_execution_capability_preflight.py",
-        "test": "test_operation_usage_authority_exactly_matches_current_registry_support"
+        "path": "rust/lo2cin4bt_core/src/preflight/tests.rs",
+        "test": "published_capabilities_match_native_contracts"
       }
     ],
     "pairs_by_usage_site": {
@@ -271,24 +291,24 @@
     },
     "reader_evidence": [
       {
-        "path": "runtime_contracts/candidate_detail_locator.py",
-        "symbol": "load_candidate_detail_index"
+        "path": "desktop/src-tauri/src/read_side/backtests.rs",
+        "symbol": "detail_index"
       }
     ],
     "writer_evidence": [
       {
-        "path": "runtime_contracts/candidate_detail_locator.py",
-        "symbol": "write_candidate_detail_index"
+        "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/detail_index.rs",
+        "symbol": "write"
       }
     ],
     "acceptance_tests": [
       {
-        "path": "tests/test_execution_capability_preflight.py",
-        "test": "test_full_and_summary_share_one_o1_candidate_detail_index_contract"
+        "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/weights.rs",
+        "test": "g04_weights_matrix_allocation_families"
       },
       {
-        "path": "tests/test_matrix_workload_planner.py",
-        "test": "test_shared_candidate_index_metadata_stays_constant_and_discovers_all_candidates"
+        "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+        "test": "g02_perpetual_single_matrix_replay"
       }
     ]
   },
@@ -318,26 +338,26 @@
       "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
       "producer_evidence": [
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_capture_shared_artifact_metadata"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "execute"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
+          "path": "desktop/src-tauri/src/read_side/backtests.rs",
+          "symbol": "detail_index"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/detail_index.rs",
+          "symbol": "write"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_execution_capability_preflight.py",
-          "test": "test_admitted_archetype_output_combination_round_trips_canonical_index"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/weights.rs",
+          "test": "g04_weights_matrix_allocation_families"
         }
       ]
     },
@@ -356,26 +376,30 @@
       "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
       "producer_evidence": [
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_capture_shared_artifact_metadata"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "execute"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
+          "path": "desktop/src-tauri/src/read_side/backtests.rs",
+          "symbol": "detail_index"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/detail_index.rs",
+          "symbol": "write"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_execution_capability_preflight.py",
-          "test": "test_admitted_archetype_output_combination_round_trips_canonical_index"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/weights.rs",
+          "test": "g04_weights_matrix_allocation_families"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/preflight/tests.rs",
+          "test": "capability_authority_rejects_workflow_output_and_evidence_mismatches"
         }
       ]
     },
@@ -399,64 +423,36 @@
           "symbol": "execute_normal"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_run_perpetual_v3"
-        },
-        {
           "path": "rust/lo2cin4bt_core/src/engine_runtime/perpetual_timeline.rs",
           "symbol": "pub(super) fn prepare_sparse_targets("
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "execute"
         }
       ],
       "validator_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/perpetual_result_artifacts.rs",
           "symbol": "pub fn validate("
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "publication_artifacts"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
-        },
-        {
-          "path": "app/api/perpetual_detail_contract.py",
-          "symbol": "load_summary"
-        },
-        {
-          "path": "app/api/metrics_contract_payload.py",
-          "symbol": "_perpetual_annualization"
+          "path": "desktop/src-tauri/src/read_side/backtests.rs",
+          "symbol": "detail_index"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
-        },
-        {
-          "path": "app/runtime/artifact_store.py",
-          "symbol": "_publish_result_package"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "publish"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_perpetual_public_admission.py",
-          "test": "test_perpetual_public_capability_uses_generic_blocks_and_native_output"
-        },
-        {
-          "path": "tests/test_perpetual_public_stages.py",
-          "test": "test_full_perpetual_result_keeps_its_sole_native_canonical_bundle"
-        },
-        {
-          "path": "tests/test_perpetual_artifact_publication.py",
-          "test": "test_publication_rejects_unvalidated_perpetual_result"
-        },
-        {
-          "path": "tests/test_initial_hold_benchmark.py",
-          "test": "test_perpetual_initial_target_is_not_timer"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+          "test": "g02_perpetual_single_matrix_replay"
         }
       ]
     },
@@ -484,68 +480,40 @@
           "symbol": "execute_normal"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_run_perpetual_v3"
-        },
-        {
           "path": "rust/lo2cin4bt_core/src/engine_runtime/perpetual_timeline.rs",
           "symbol": "pub(super) fn prepare_sparse_targets("
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "execute"
         }
       ],
       "validator_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/perpetual_result_artifacts.rs",
           "symbol": "pub fn validate("
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "publication_artifacts"
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "validated_batch_response"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
-        },
-        {
-          "path": "app/api/perpetual_detail_contract.py",
-          "symbol": "load_summary"
-        },
-        {
-          "path": "app/api/metrics_contract_payload.py",
-          "symbol": "_perpetual_annualization"
+          "path": "desktop/src-tauri/src/read_side/backtests.rs",
+          "symbol": "detail_index"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
-        },
-        {
-          "path": "app/runtime/artifact_store.py",
-          "symbol": "_publish_result_package"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "publish"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_perpetual_public_matrix.py",
-          "test": "test_public_perpetual_matrix_uses_config_window_and_native_output_capability"
-        },
-        {
-          "path": "tests/test_perpetual_public_matrix.py",
-          "test": "test_matrix_metrics_exports_every_owned_native_table_without_recomputation"
-        },
-        {
-          "path": "tests/test_perpetual_public_matrix.py",
-          "test": "test_matrix_canonical_stage_requires_complete_native_report_coverage"
-        },
-        {
           "path": "rust/lo2cin4bt_core/src/engine_runtime/perpetual_preparation.rs",
           "test": "r3_common_native_timeline_composite"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+          "test": "g02_perpetual_single_matrix_replay"
         }
       ]
     },
@@ -574,60 +542,32 @@
           "symbol": "execute_normal"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_try_run_perpetual_validation_batch"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/execution.rs",
+          "symbol": "score_account"
         }
       ],
       "validator_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/perpetual_result_artifacts.rs",
           "symbol": "pub fn validate("
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "publication_artifacts"
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "validated_batch_response"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
-        },
-        {
-          "path": "app/api/perpetual_detail_contract.py",
-          "symbol": "load_summary"
-        },
-        {
-          "path": "app/api/metrics_contract_payload.py",
-          "symbol": "_perpetual_annualization"
-        },
-        {
-          "path": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py",
-          "symbol": "native_result.native_result[\"summary\"][\"performance\"]"
+          "path": "desktop/src-tauri/src/read_side/wfa.rs",
+          "symbol": "get"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
-        },
-        {
-          "path": "app/runtime/artifact_store.py",
-          "symbol": "_publish_result_package"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/publication.rs",
+          "symbol": "execute"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_resume_a_wfa_actual.py",
-          "test": "test_package4_perpetual_full_consumer_contract"
-        },
-        {
-          "path": "tests/test_wfa_admission_boundary.py",
-          "test": "test_perpetual_v2_wfa_native_output_admission"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs",
+          "test": "all_bundled_wrappers_admit_native_candidates"
         }
       ],
       "limitations": [
@@ -658,52 +598,36 @@
           "symbol": "execute_normal"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_run_perpetual_v3"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "execute"
         }
       ],
       "validator_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/perpetual_result_artifacts.rs",
           "symbol": "pub fn validate("
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "publication_artifacts"
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "validated_batch_response"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
-        },
-        {
-          "path": "app/api/perpetual_detail_contract.py",
-          "symbol": "load_summary"
-        },
-        {
-          "path": "app/api/metrics_contract_payload.py",
-          "symbol": "_perpetual_annualization"
+          "path": "desktop/src-tauri/src/read_side/backtests.rs",
+          "symbol": "detail_index"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
-        },
-        {
-          "path": "app/runtime/artifact_store.py",
-          "symbol": "_publish_result_package"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "publish"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_perpetual_summary_replay_public.py",
-          "test": "test_actual_native_retention_and_public_replay"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests.rs",
+          "test": "g02_perpetual_single_matrix_replay"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/preflight/tests.rs",
+          "test": "capability_authority_rejects_workflow_output_and_evidence_mismatches"
         }
       ]
     },
@@ -732,60 +656,36 @@
           "symbol": "execute_normal"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_try_run_perpetual_validation_batch"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/execution.rs",
+          "symbol": "score_account"
         }
       ],
       "validator_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/perpetual_result_artifacts.rs",
           "symbol": "pub fn validate("
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "publication_artifacts"
-        },
-        {
-          "path": "backtester/PerpetualResult_backtester.py",
-          "symbol": "validated_batch_response"
         }
       ],
       "reader_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "load_candidate_detail_index"
-        },
-        {
-          "path": "app/api/perpetual_detail_contract.py",
-          "symbol": "load_summary"
-        },
-        {
-          "path": "app/api/metrics_contract_payload.py",
-          "symbol": "_perpetual_annualization"
-        },
-        {
-          "path": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py",
-          "symbol": "native_result.native_result[\"summary\"][\"performance\"]"
+          "path": "desktop/src-tauri/src/read_side/wfa.rs",
+          "symbol": "get"
         }
       ],
       "writer_evidence": [
         {
-          "path": "runtime_contracts/candidate_detail_locator.py",
-          "symbol": "write_candidate_detail_index"
-        },
-        {
-          "path": "app/runtime/artifact_store.py",
-          "symbol": "_publish_result_package"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/publication.rs",
+          "symbol": "execute"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_perpetual_summary_replay_public.py",
-          "test": "test_actual_native_retention_and_public_replay"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs",
+          "test": "all_bundled_wrappers_admit_native_candidates"
         },
         {
-          "path": "tests/test_wfa_admission_boundary.py",
-          "test": "test_perpetual_v2_wfa_native_output_admission"
+          "path": "rust/lo2cin4bt_core/src/preflight/tests.rs",
+          "test": "capability_authority_rejects_workflow_output_and_evidence_mismatches"
         }
       ],
       "limitations": [
@@ -816,31 +716,31 @@
           "symbol": "execute_retained"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_run_cash_ledger_only_v3"
+          "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs",
+          "symbol": "execute"
         },
         {
-          "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs",
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
           "symbol": "execute"
         }
       ],
       "reader_evidence": [
         {
-          "path": "app/api/cash_financial_detail_contract.py",
-          "symbol": "load_page"
+          "path": "desktop/src-tauri/src/read_side/result_reads.rs",
+          "symbol": "cash_metadata"
         }
       ],
       "writer_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/cash_financial_artifact_writer.rs",
           "symbol": "write_cash_execution_projection"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "publish"
         }
       ],
       "acceptance_tests": [
-        {
-          "path": "tests/test_cash_calendar_same_session.py",
-          "test": "test_cash_calendar_keeps_original_same_session_actions"
-        },
         {
           "path": "rust/lo2cin4bt_core/tests/v230_shared_cash_portfolio.rs",
           "test": "two_assets_one_cash_reservation_cancel_sell_funds_buy"
@@ -852,6 +752,10 @@
         {
           "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs",
           "test": "r1_calendar_open_then_close_reuses_one_wallet_and_phase_matcher"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/portability.rs",
+          "test": "g01_cash_single_matrix_equivalence"
         }
       ]
     },
@@ -875,30 +779,34 @@
           "symbol": "execute_retained"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_run_cash_ledger_only_v3"
-        },
-        {
           "path": "rust/lo2cin4bt_core/src/engine_runtime/batch_plans.rs",
           "symbol": "execute_cash_quantity_batch"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "execute"
         }
       ],
       "reader_evidence": [
         {
-          "path": "app/api/cash_financial_detail_contract.py",
-          "symbol": "load_page"
+          "path": "desktop/src-tauri/src/read_side/result_reads.rs",
+          "symbol": "cash_metadata"
         }
       ],
       "writer_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/cash_financial_artifact_writer.rs",
           "symbol": "write_cash_execution_projection"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "publish"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_cash_calendar_same_session.py",
-          "test": "test_cash_calendar_keeps_original_same_session_actions"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/portability.rs",
+          "test": "g01_cash_single_matrix_equivalence"
         }
       ]
     },
@@ -924,24 +832,28 @@
           "symbol": "execute_retained"
         },
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_run_cash_ledger_only_v3"
+          "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs",
+          "symbol": "execute"
         },
         {
-          "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs",
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
           "symbol": "execute"
         }
       ],
       "reader_evidence": [
         {
-          "path": "app/api/cash_financial_detail_contract.py",
-          "symbol": "load_page"
+          "path": "desktop/src-tauri/src/read_side/result_reads.rs",
+          "symbol": "cash_metadata"
         }
       ],
       "writer_evidence": [
         {
           "path": "rust/lo2cin4bt_core/src/cash_financial_artifact_writer.rs",
           "symbol": "write_cash_execution_projection"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs",
+          "symbol": "publish"
         }
       ],
       "acceptance_tests": [
@@ -950,8 +862,8 @@
           "test": "r2_shared_stock_margin_signed_cycles_and_risk_composite"
         },
         {
-          "path": "tests/test_initial_hold_benchmark.py",
-          "test": "test_initial_hold_strips_strategy_and_allows_zero_weights"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/portability.rs",
+          "test": "g01_cash_single_matrix_equivalence"
         }
       ]
     },
@@ -975,34 +887,26 @@
       "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
       "producer_evidence": [
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_try_run_cash_validation_batch"
-        },
-        {
-          "path": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py",
-          "symbol": "_run_cash_train_candidates"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/execution.rs",
+          "symbol": "score_account"
         }
       ],
       "reader_evidence": [
         {
-          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
-          "symbol": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+          "path": "desktop/src-tauri/src/read_side/wfa.rs",
+          "symbol": "get"
         }
       ],
       "writer_evidence": [
         {
-          "path": "app/runtime/run_orchestration.py",
-          "symbol": "_publish_cash_wfa_child"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/publication.rs",
+          "symbol": "execute"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_unified_portfolio_wfa_runner.py",
-          "test": "test_cash_wfa_training_processes_all_chunks_without_replaying_selected"
-        },
-        {
-          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
-          "test": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs",
+          "test": "all_bundled_wrappers_admit_native_candidates"
         }
       ]
     },
@@ -1025,34 +929,26 @@
       "artifact_contract_id": "lo2cin4bt.candidate_detail_artifact.v1",
       "producer_evidence": [
         {
-          "path": "backtester/UnifiedBacktestRunner_backtester.py",
-          "symbol": "_try_run_cash_validation_batch"
-        },
-        {
-          "path": "validation_workflow/UnifiedPortfolioWFARunner_validation_workflow.py",
-          "symbol": "_run_cash_train_candidates"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/execution.rs",
+          "symbol": "score_account"
         }
       ],
       "reader_evidence": [
         {
-          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
-          "symbol": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+          "path": "desktop/src-tauri/src/read_side/wfa.rs",
+          "symbol": "get"
         }
       ],
       "writer_evidence": [
         {
-          "path": "app/runtime/run_orchestration.py",
-          "symbol": "_publish_cash_wfa_child"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/publication.rs",
+          "symbol": "execute"
         }
       ],
       "acceptance_tests": [
         {
-          "path": "tests/test_unified_portfolio_wfa_runner.py",
-          "test": "test_cash_wfa_training_processes_all_chunks_without_replaying_selected"
-        },
-        {
-          "path": "tests/test_v230_phase2_wfa_app_v3_red.py",
-          "test": "test_cash_wfa_real_canonical_writer_and_package_reader_with_saved_context"
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/wfa/tests.rs",
+          "test": "all_bundled_wrappers_admit_native_candidates"
         }
       ]
     }

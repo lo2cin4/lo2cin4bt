@@ -1389,7 +1389,7 @@ fn computed_field_merkle_key(
     Ok(format!("merkle:{digest:x}"))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn cached_feature_fields(
     close: &[f64],
     market_fields: &BTreeMap<String, Vec<f64>>,

@@ -471,6 +471,12 @@ export const api = {
   compositionDownload: (runId: string, role: string) => `${API_BASE}${compPath(runId, `/tables/${enc(role)}/download`)}`,
   liveStatus: () => getJson<any>('/live-status'),
   commandCenter: (signal?: AbortSignal) => getJson<any>('/command-center', signal),
+  strategyCapabilities: () => getJson<{
+    schema_version: 'strategy_capabilities.v1'
+    connectors: Record<string, { connector_id: string; scopes: string[] }>
+    operations_by_usage_site: Record<string, string[]>
+    output_combinations: Array<{ account_models: string[]; workflow_ids: string[]; profile_ids: string[]; materialization: string }>
+  }>('/run-center/strategy-capabilities'),
   runCenterConfigs: () => getJson<any>('/run-center/configs'),
   readStrategyConfig: (configPath: string) =>
     getJson<{ config_path: string; content: string; content_sha256: string }>(`${CFG}?${qs({ config_path: configPath })}`),

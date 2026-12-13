@@ -96,23 +96,6 @@ struct Announcement {
     end: String,
 }
 
-pub(in crate::engine_runtime) fn check_session_sequence(labels: &[String], calendar: &ExchangeCalendar) -> Result<(), EngineRuntimeError> {
-    let mut previous: Option<NaiveDate> = None;
-    for label in labels {
-        let date = crate::exchange_calendar::parse_strict_iso_date(label).map_err(error)?;
-        if !calendar.is_trading_day(date) { return Err(error("non-session in financial window")); }
-        if let Some(prior) = previous {
-            let mut next = prior.succ_opt().ok_or_else(|| error("session overflow"))?;
-            while !calendar.is_trading_day(next) {
-                next = next.succ_opt().ok_or_else(|| error("session overflow"))?;
-            }
-            if next != date { return Err(error("missing official market session")); }
-        }
-        previous = Some(date);
-    }
-    Ok(())
-}
-
 type PublishedWindows<'a> = BTreeMap<String, Vec<(i64, String, &'a Announcement)>>;
 
 fn published_windows<'a>(
@@ -353,11 +336,11 @@ fn month_end(cal: &ExchangeCalendar, label: &str) -> Result<String, EngineRuntim
     Ok(day.to_string())
 }
 
-struct WindowContract {
+pub(crate) struct WindowContract {
     rule:Window, entry_phase:Phase, exit_phase:Phase, entry_offset:usize, exit_offset:usize,
 }
 
-fn window_contract(request:&EngineRequestV2)->Result<WindowContract,EngineRuntimeError>{
+pub(in crate::engine_runtime) fn window_contract(request:&EngineRequestV2)->Result<WindowContract,EngineRuntimeError>{
     let decision = &request.strategy.decision_plan;
     let rule: Window =
         serde_json::from_value(decision.rebalance["event_window"].clone()).map_err(error)?;
@@ -427,8 +410,18 @@ pub(in crate::engine_runtime) fn compile(
     labels: &[String],
     audit: &mut Vec<Value>,
 ) -> Result<Vec<Vec<CashSessionIntent>>, EngineRuntimeError> {
+    compile_window(window_contract(request)?, request, bundle, labels, audit)
+}
+
+pub(in crate::engine_runtime) fn compile_window(
+    contract: WindowContract,
+    request: &EngineRequestV2,
+    bundle: &RuntimeMarketDataBundle,
+    labels: &[String],
+    audit: &mut Vec<Value>,
+) -> Result<Vec<Vec<CashSessionIntent>>, EngineRuntimeError> {
     let decision = &request.strategy.decision_plan;
-    let WindowContract {rule,entry_phase:ep,exit_phase:xp,entry_offset:ed,exit_offset:xd}=window_contract(request)?;
+    let WindowContract {rule,entry_phase:ep,exit_phase:xp,entry_offset:ed,exit_offset:xd}=contract;
     let calendars = crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements)
         .map_err(error)?;
     let cal = calendars
@@ -495,7 +488,7 @@ pub(in crate::engine_runtime) fn compile(
     let symbols = &bundle.symbols;
     let mut result = vec![Vec::new(); labels.len()];
     if let (Some(restore), Some(first)) = (&rule.restore, labels.first()) {
-        check_session_sequence(labels, cal)?;
+        cal.check_session_sequence(labels).map_err(error)?;
         let opening = sessions.get(first.as_str()).ok_or_else(|| error("missing initial auction"))?;
         let initial = json!({"status":"initial_allocation","entry_session":first,
             "entry_timestamp":opening.open_timestamp,"target_weights":restore.weights});
@@ -503,7 +496,7 @@ pub(in crate::engine_runtime) fn compile(
             "event_window_initial", initial.clone()));
         audit.push(initial);
     }
-    if !rule.announcements.is_empty() { check_session_sequence(labels, cal)?; }
+    if !rule.announcements.is_empty() { cal.check_session_sequence(labels).map_err(error)?; }
     let schedules = published_windows(&rule.announcements, cal)?;
     if matches!(rule.exit_anchor, ExitAnchor::AnnouncedEnd) == schedules.is_empty() {
         return Err(error("announced_end requires announcements exclusively"));

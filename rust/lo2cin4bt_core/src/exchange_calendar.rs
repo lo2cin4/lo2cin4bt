@@ -177,6 +177,29 @@ impl ExchangeCalendar {
         }
     }
 
+    /// Require consecutive official sessions, including any calendar overrides.
+    /// The caller decides which history or scoring range the labels must cover.
+    pub(crate) fn check_session_sequence(&self, labels: &[String]) -> Result<(), String> {
+        let mut previous: Option<NaiveDate> = None;
+        for label in labels {
+            let date = parse_strict_iso_date(label)?;
+            if !self.is_trading_day(date) {
+                return Err("non-session in financial window".into());
+            }
+            if let Some(prior) = previous {
+                let mut next = prior.succ_opt().ok_or("session overflow")?;
+                while !self.is_trading_day(next) {
+                    next = next.succ_opt().ok_or("session overflow")?;
+                }
+                if next != date {
+                    return Err("missing official market session".into());
+                }
+            }
+            previous = Some(date);
+        }
+        Ok(())
+    }
+
     /// True iff `date` is a trading day AND no later calendar date in the same
     /// `(year, month)` is a trading day.
     pub fn is_month_end_trading_day(&self, date: NaiveDate) -> bool {
@@ -662,6 +685,25 @@ mod tests {
         assert!(cal.is_trading_day(d(2024, 3, 30))); // Saturday promoted to trading day
         assert!(cal.is_month_end_trading_day(d(2024, 3, 30)));
         assert!(!cal.is_month_end_trading_day(d(2024, 3, 28)));
+    }
+
+    #[test]
+    fn session_sequence_obeys_overrides_and_rejects_gaps_or_duplicates() {
+        let calendar = ExchangeCalendar::with_overrides(
+            ExchangeCalendarId::Explicit,
+            BTreeSet::from([d(2024, 3, 29)]),
+            BTreeSet::from([d(2024, 3, 30)]),
+        );
+        let check = |labels: &[&str]| {
+            calendar
+                .check_session_sequence(&labels.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        check(&["2024-03-28", "2024-03-30", "2024-04-01"]).unwrap();
+        assert!(check(&["2024-03-28", "2024-04-01"]).is_err());
+        assert!(check(&["2024-03-29"]).is_err());
+        assert!(check(&["2024-03-30", "2024-03-30"]).is_err());
+        assert!(check(&["2024-04-01", "2024-03-30"]).is_err());
+        assert!(check(&["2024-3-28"]).is_err());
     }
 
     #[test]

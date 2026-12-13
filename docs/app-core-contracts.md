@@ -11,7 +11,6 @@ using the registry, manifests and candidate identity. See [runtime flow](runtime
 The app manages only new runs written after rollout.
 The canonical layout is:
 - `outputs/app/run_registry/{run_id}.json`
-- `outputs/app/latest_runs.json`
 - `outputs/app/run_snapshots/{run_id}/...`
 - `outputs/app/artifact_manifests/{run_id}.json`
 - `outputs/app/result_packages/{run_id}.json`

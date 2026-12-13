@@ -51,8 +51,11 @@ assets/readme/                       Reviewed images and provider logos
 - Each Rust crate has its own `Cargo.toml` and `Cargo.lock`. The frontend uses
   `plotter/web/package.json` and `plotter/web/package-lock.json`.
   See [source setup](INSTALL.md#building-from-source-path-b).
-- `autorunner/` retains a template and documentation. `metricstracker/`,
-  `validation_workflow/` and `statanalyser/` retain documentation only.
+- [Run Center](../desktop/src-tauri/src/scheduler.rs) schedules the
+  [bundled examples](../backtester/contracts/strategy/examples/) and custom runs.
+  The native core owns [metrics](../rust/lo2cin4bt_core/src/metrics.rs) and
+  [walk-forward analysis](../rust/lo2cin4bt_core/src/desktop_runner/wfa.rs).
+  The legacy statistical analyser was retired in v2.4.0.
   The legacy extension manifest in the workspace is metadata. The active
   custom indicator format is a JSON formula.
 - [Build](../scripts/build_windows_portable.ps1) and

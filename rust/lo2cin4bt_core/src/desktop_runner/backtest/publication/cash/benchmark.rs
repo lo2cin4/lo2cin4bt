@@ -156,7 +156,7 @@ pub(in crate::desktop_runner::backtest::publication) fn prepare(
         )[..24]
     );
     hold["metadata"]["strategy_id"] = json!(id);
-    let mut request = compile(&serde_json::to_vec(&hold).map_err(error)?, false).map_err(error)?
+    let mut request = compile(&serde_json::to_vec(&hold).map_err(error)?, crate::strategy_compiler::AdmissionIntent::NewRun).map_err(error)?
         ["engine_request"]
         .clone();
     request["request_id"] = json!(id);

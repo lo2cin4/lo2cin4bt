@@ -4,6 +4,42 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+/// The caller chooses the purpose. Strategy JSON never selects its own privileges.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionIntent {
+    #[default]
+    NewRun,
+    HistoricalRead,
+    CompatibilityVerification,
+}
+
+impl AdmissionIntent {
+    /// Only the verification harness supplies out-of-band pins for its synthetic
+    /// historical inputs. A draft edit, another workspace or a missing pin always
+    /// gets normal admission. No field in a strategy can opt into compatibility.
+    pub(crate) fn for_submission(root: &Path, content: &str) -> Self {
+        let Some(pins) = std::env::var_os("LO2CIN4BT_VERIFICATION_INPUTS") else {
+            return Self::NewRun;
+        };
+        let Ok((workspace, hashes)) =
+            serde_json::from_str::<(PathBuf, Vec<String>)>(&pins.to_string_lossy())
+        else {
+            return Self::NewRun;
+        };
+        if workspace.is_absolute()
+            && root
+                .canonicalize()
+                .is_ok_and(|path| workspace.canonicalize().as_ref().ok() == Some(&path))
+            && hashes.contains(&digest(content.as_bytes()))
+        {
+            Self::CompatibilityVerification
+        } else {
+            Self::NewRun
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Admission {
@@ -33,6 +69,55 @@ impl Admission {
 pub(crate) fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
+
+pub(crate) fn content_hash(bytes: &[u8]) -> String {
+    finish_content_hash(Sha256::new_with_prefix(bytes))
+}
+
+pub(crate) fn finish_content_hash(hasher: Sha256) -> String {
+    format!("sha256:{:x}", hasher.finalize())
+}
+
+/// Reject retired searches before reading any referenced strategy or market data.
+pub(crate) fn unsupported_search(config: &serde_json::Value) -> Option<&'static str> {
+    use serde_json::Value;
+    fn kind(value: &Value) -> Option<&'static str> {
+        let name = value.as_str().or_else(|| value["type"].as_str())?;
+        match name.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "optuna" => Some("optuna_search"),
+            "kmeans" | "dense_kmeans" | "cluster_median" | "robust" | "robust_clustering" => {
+                Some("robust_selection")
+            }
+            _ => None,
+        }
+    }
+    let optimizer = &config["optimizer"];
+    kind(optimizer).or_else(|| {
+        [config, optimizer].into_iter().find_map(|section| {
+            let enabled = |key: &str| !section[key].is_null() && section[key] != false;
+            if enabled("optuna") {
+                Some("optuna_search")
+            } else if [
+                "robust_selector",
+                "robust_clustering",
+                "clustering",
+                "kmeans",
+            ]
+            .into_iter()
+            .any(enabled)
+            {
+                Some("robust_selection")
+            } else {
+                ["selection", "selector", "selection_method"]
+                    .into_iter()
+                    .find_map(|key| kind(&section[key]))
+            }
+        })
+    })
+}
+
+pub(crate) const UNSUPPORTED_SEARCH: &str =
+    "Optuna and robust-clustering WFA are unavailable in Pure Rust v2.4.0. Use Rust rolling or anchored grid WFA.";
 
 pub(crate) const EXAMPLES: &str = "backtester/contracts/strategy/examples";
 

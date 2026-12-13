@@ -839,9 +839,7 @@ fn execute_schedules(
     run_id: Option<&str>,
     control: &BatchExecutionControl<'_>,
 ) -> Result<Value, EngineRuntimeError> {
-    use super::cash_runtime_v230::portfolio::cash_sources::event_window;
-    use crate::signal_timeline::{ScheduledBatch, ScheduledCandidate, SignalTimelineError};
-    use crate::unified_target_intent::ExecutionPhase as Phase;
+    use crate::signal_timeline::{ScheduledBatch, SignalTimelineError};
     let mut config = identical_timeline_config(requests)?;
     let first = &requests[0];
     let matrix = first.workflow.workflow_id == crate::config::WorkflowId::ParameterMatrix;
@@ -899,87 +897,10 @@ fn execute_schedules(
                 "Incompatible scheduled batch".into(),
             ));
         }
-        let bound = super::weight_schedule::bind(request, false)
-            .map_err(EngineRuntimeError::InvalidRequest)?;
-        let request = bound.as_ref();
-        let (assets, actions, anchor, audit) =
-            match request.strategy.decision_plan.allocation["method"].as_str() {
-                Some("periodic_weights" | "fixed_expiry_breakout") => {
-                    let plan = super::daily_schedules::compile(request, &bundle, &labels, &close)?;
-                    (plan.assets, plan.actions, Some(plan.anchor), plan.audit)
-                }
-                Some("inverse_volatility") => {
-                    let plan = super::monthly_allocation::compile(request, history, &labels)?;
-                    (
-                        bundle.symbols.clone(),
-                        plan.actions,
-                        Some(plan.anchor),
-                        plan.audit,
-                    )
-                }
-                _ => {
-                    let mut audit = Vec::new();
-                    let targets = event_window::compile(request, history, &labels, &mut audit)?;
-                    if request.simulation.account.balance_mode
-                        == crate::engine_request::BalanceMode::PortfolioWeightsV1
-                    {
-                        for decision in &mut audit {
-                            for key in ["target_weights", "exit_target_weights"] {
-                                if let Some(weights) =
-                                    decision.get_mut(key).and_then(Value::as_object_mut)
-                                {
-                                    weights
-                                        .retain(|_, v| v.as_f64().is_none_or(|w| w.abs() > 1e-12));
-                                }
-                            }
-                        }
-                    }
-                    let mut actions = Vec::with_capacity(targets.len());
-                    for intents in targets {
-                        let mut row = [Vec::new(), Vec::new()];
-                        for intent in intents {
-                            let weights = intent
-                                .weights
-                                .into_iter()
-                                .map(|(symbol, value)| {
-                                    value
-                                        .as_f64()
-                                        .map(|number| (symbol, number))
-                                        .ok_or_else(|| {
-                                            EngineRuntimeError::InvalidAllocation(
-                                                "invalid scheduled weight".into(),
-                                            )
-                                        })
-                                })
-                                .collect::<Result<_, _>>()?;
-                            row[usize::from(intent.phase == Phase::Close)].push(
-                                crate::timeline::TimelineActionInput {
-                                    action: "set_target_weights".into(),
-                                    target_weights: weights,
-                                    reason: Some(intent.schedule.selection.to_string()),
-                                },
-                            );
-                        }
-                        actions.push(row);
-                    }
-                    (
-                        bundle.symbols.clone(),
-                        actions,
-                        event_window::opening_anchor(request, &labels)?,
-                        audit,
-                    )
-                }
-            };
+        let candidate = super::weight_schedule::compile(request, history, &bundle, &labels, &close)?;
         batch
             .append(
-                ScheduledCandidate {
-                    assets,
-                    actions,
-                    anchor,
-                    audit,
-                    id: request.strategy.strategy_id.clone(),
-                    parameters: resolved_params(request),
-                },
+                candidate,
                 &dates,
                 &open,
                 &close,

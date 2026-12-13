@@ -20,13 +20,13 @@ macro_rules! bundled {
 }
 
 fn candidate_ids(content: &str) -> Vec<String> {
-    let compiled = admit_strategy(serde_json::from_str(content).unwrap(), None).unwrap();
+    let compiled = admit_strategy(serde_json::from_str(content).unwrap(), None, AdmissionIntent::NewRun).unwrap();
     candidate_parameters(&compiled, content.as_bytes())
         .unwrap()
         .iter()
         .map(|params| {
             let candidate = resolve_candidate(&compiled["engine_request"], params).unwrap();
-            let plan = prepared_plan(&candidate).unwrap();
+            let plan = prepared_plan(&candidate, AdmissionIntent::NewRun).unwrap();
             assert!(sidecar_boundary(&plan, &candidate).is_none());
             candidate["request_id"].as_str().unwrap().to_owned()
         })
@@ -502,7 +502,7 @@ fn broker_admission_preserves_workflow_and_account_checks() {
     for flag in ["enabled", "enable_statistics_analysis"] {
         let config = json!({"schema_version":"strategy_run","statanalyser":{flag:true}});
         assert!(matches!(
-            strategy_compiler::compile(config.to_string().as_bytes(), false),
+            strategy_compiler::compile(config.to_string().as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun),
             Err(CompileError::UnsupportedWorkflow)
         ));
     }
@@ -540,7 +540,7 @@ fn generic_file_provider_resolves_the_connector_before_request_admission() {
 
 #[test]
 fn resolved_perpetual_candidates_rebind_account_identity_and_hash() {
-    let compiled = strategy_compiler::compile(PERPETUAL.as_bytes(), false).unwrap();
+    let compiled = strategy_compiler::compile(PERPETUAL.as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     let request = &compiled["engine_request"];
     assert_eq!(
         resolve_candidate(request, &BTreeMap::new()).unwrap(),
@@ -551,7 +551,7 @@ fn resolved_perpetual_candidates_rebind_account_identity_and_hash() {
     config["platform"]["workflow_id"] = json!("parameter_matrix");
     config["computed_fields"][0]["period"] = json!({"param_ref":"period"});
     config["parameter_domains"] = json!({"period":{"type":"range","start":20,"end":50,"step":30}});
-    let compiled = strategy_compiler::compile(config.to_string().as_bytes(), false).unwrap();
+    let compiled = strategy_compiler::compile(config.to_string().as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     for period in [20, 50] {
         let row = BTreeMap::from([("period".to_owned(), json!(period))]);
         let result = resolve_candidate(&compiled["engine_request"], &row).unwrap();
@@ -563,7 +563,7 @@ fn resolved_perpetual_candidates_rebind_account_identity_and_hash() {
             assert_eq!(identity[key], id);
         }
         assert_ne!(result["request_hash"], compiled["request_hash"]);
-        prepared_plan(&result).unwrap();
+        prepared_plan(&result, AdmissionIntent::NewRun).unwrap();
     }
 }
 
@@ -626,7 +626,8 @@ fn cancellation_during_ingress_removes_the_owned_snapshot() {
     }
     fs::write(&config_path, config.to_string()).unwrap();
     let canceled = Cell::new(false);
-    let outcome = run(
+    let outcome = run_with_ingress(
+        AdmissionIntent::CompatibilityVerification,
         json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-cancel","admission":crate::desktop_runner::test_admission(root.path(),&config,None),
         "config_path":config_path,"config_filename":"single.json","server_session_id":"test",
         "owner_pid":std::process::id(),"owner_process_started_at":null}),
@@ -636,6 +637,7 @@ fn cancellation_during_ingress_removes_the_owned_snapshot() {
                 canceled.set(true);
             }
         },
+        &super::super::market_data_ingress::run,
     );
     assert!(canceled.get(), "{outcome:?}");
     assert!(outcome.is_err(), "{outcome:?}");
@@ -735,6 +737,7 @@ fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
         write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
     let result = run_with_ingress(
+        AdmissionIntent::CompatibilityVerification,
         json!({"content":config.to_string(),"repo_root":root.path(),"run_id":"native-yahoo","admission":crate::desktop_runner::test_admission(root.path(),&config,None),
             "config_path":config_path,"config_filename":"yahoo.json","server_session_id":"test",
             "owner_pid":std::process::id(),"owner_process_started_at":null}),
@@ -776,3 +779,19 @@ fn yahoo_http_backtest_publishes_a_verified_run_without_python() {
 }
 
 mod portability;
+
+#[test]
+fn historical_accounts_cannot_authorize_new_desktop_runs() {
+    let mut config: Value = serde_json::from_str(bundled!("qqq-yfinance-daily-sma-cross-matrix")).unwrap();
+    config["data"].as_object_mut().unwrap().remove("benchmark");
+    config["data"].as_object_mut().unwrap().remove("tradable_benchmark");
+    for account in [json!({"starting_balance":10000}), json!({"balance_mode":"normalized_equity"})] {
+        config["simulation"] = json!({"account":account});
+        let content = config.to_string();
+        let rejected = compile_submission(config.clone(), None, AdmissionIntent::NewRun).unwrap_err();
+        assert!(rejected.to_string().contains("normalized_equity_new_run_retired"));
+        let reason = run(json!({"content":content}), &|| false, &|_| panic!("reached ingress")).unwrap_err();
+        assert!(reason.contains("normalized_equity_new_run_retired"));
+        assert!(admit_strategy(config.clone(), None, AdmissionIntent::HistoricalRead).is_err());
+    }
+}

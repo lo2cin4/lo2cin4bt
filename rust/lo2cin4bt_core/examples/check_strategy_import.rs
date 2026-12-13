@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let content = fs::read_to_string(&path)?;
         let response = handle_engine_service_request(serde_json::from_value(json!({
             "protocol_version":"engine_service.v1","request_id":"import-check",
-            "command":"compile_strategy_config","payload":{"content":content,"new_account_only":true}
+            "command":"compile_strategy_config","payload":{"content":content,"admission_intent":"new_run"}
         }))?);
         let mut line = json!({"file":path.file_name().unwrap().to_string_lossy(),
             "sha256":format!("{:x}",Sha256::digest(content.as_bytes()))});

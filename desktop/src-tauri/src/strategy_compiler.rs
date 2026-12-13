@@ -1,3 +1,4 @@
+use crate::strategy_sources::AdmissionIntent;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -54,9 +55,8 @@ fn check_features(config: &Value) -> Result<(), Failure> {
 pub(crate) fn compile(
     root: &Path,
     content: &str,
-    new_account_only: bool,
 ) -> Result<Value, Failure> {
-    Compiler::default().compile(root, content, new_account_only)
+    Compiler::default().compile(root, content)
 }
 
 #[derive(Default)]
@@ -74,13 +74,13 @@ impl Compiler {
         &self,
         root: &Path,
         content: &str,
-        new_account_only: bool,
     ) -> Result<Value, Failure> {
         if let Ok(config) = serde_json::from_str::<Value>(content.trim_start_matches('\u{feff}')) {
             check_features(&config)?;
         }
+        let admission_intent = AdmissionIntent::for_submission(root, content);
         decode(self.request(root, "compile_strategy_config", json!({
-            "content":content,"new_account_only":new_account_only
+            "content":content,"admission_intent":admission_intent
         }))?)
     }
 

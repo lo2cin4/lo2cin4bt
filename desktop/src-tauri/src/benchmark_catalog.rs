@@ -8,7 +8,8 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::authoring::{digest, redirected};
+use crate::authoring::redirected;
+use crate::strategy_sources::{content_hash as hash, digest, finish_content_hash};
 use crate::gateway::{json_response, response, GatewayResponse};
 
 mod import;
@@ -127,10 +128,6 @@ fn is_hash(value: &Value) -> bool {
         })
 }
 
-fn hash(bytes: &[u8]) -> String {
-    format!("sha256:{}", digest(bytes))
-}
-
 fn fields(value: &Value, names: &[&str]) -> bool {
     value.as_object().is_some_and(|object| {
         object.len() == names.len() && names.iter().all(|name| object.contains_key(*name))
@@ -156,7 +153,7 @@ fn verify_file(
     }
     let mut bytes = Sha256::new();
     let measured = io::copy(&mut file, &mut bytes).map_err(io_reason)?;
-    let hash = format!("sha256:{:x}", bytes.finalize());
+    let hash = finish_content_hash(bytes);
     if size.is_some_and(|size| measured != size)
         || expected.is_some_and(|expected| expected != &hash)
     {

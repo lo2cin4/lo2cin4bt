@@ -1,7 +1,7 @@
 use super::{invalid, number, object, operation, positive_integer, text, truth, CompileError};
 use serde_json::{json, Value};
 
-pub(super) fn normalize(mut c: Value, new_account: bool) -> Result<Value, CompileError> {
+pub(super) fn normalize(mut c: Value, intent: super::AdmissionIntent) -> Result<Value, CompileError> {
     if !c.is_object() {
         return Err(invalid("Config root must be an object"));
     }
@@ -14,7 +14,7 @@ pub(super) fn normalize(mut c: Value, new_account: bool) -> Result<Value, Compil
         {
             return Err(invalid("simulation.account.balance_mode: portfolio_weights_v1 requires explicit starting_balance and no quantity or perpetual terms"));
         }
-    } else if new_account {
+    } else if intent == super::AdmissionIntent::NewRun {
         if cash == perpetual
             || c["simulation"]["account"]
                 .get("balance_mode")

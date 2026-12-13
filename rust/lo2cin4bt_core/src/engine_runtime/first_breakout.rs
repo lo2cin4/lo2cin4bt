@@ -17,6 +17,42 @@ pub struct Breakout {
     pub first: bool,
 }
 
+/// Stateless trigger over aligned and released history. No order timing or
+/// portfolio sizing is implied by a crossing.
+#[derive(Debug, Clone, Copy)]
+pub struct FirstBreakout {
+    lookback: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BreakoutEvent {
+    pub source: Observation,
+    pub previous_high: f64,
+}
+
+impl FirstBreakout {
+    pub fn new(lookback: usize) -> Result<Self, String> {
+        if lookback == 0 || lookback.checked_add(2).is_none() {
+            return Err("invalid breakout lookback".into());
+        }
+        Ok(Self { lookback })
+    }
+
+    pub fn event(
+        self,
+        prefix: &[Observation],
+        decision_ns: i64,
+    ) -> Result<Option<BreakoutEvent>, String> {
+        let crossing = evaluate_prefix(prefix, self, decision_ns)?.filter(|hit| hit.first);
+        Ok(crossing
+            .zip(prefix.last())
+            .map(|(hit, &source)| BreakoutEvent {
+                source,
+                previous_high: hit.previous_high,
+            }))
+    }
+}
+
 /// Evaluate the last sample in an aligned prefix. Both today's and yesterday's
 /// tests exclude their own observation. None means incomplete warmup; invalid
 /// inputs or values not yet available at the decision are errors.
@@ -25,10 +61,16 @@ pub fn evaluate(
     lookback: usize,
     decision_ns: i64,
 ) -> Result<Option<Breakout>, String> {
-    let required = lookback
-        .checked_add(2)
-        .filter(|_| lookback != 0)
-        .ok_or("invalid breakout lookback")?;
+    evaluate_prefix(prefix, FirstBreakout::new(lookback)?, decision_ns)
+}
+
+fn evaluate_prefix(
+    prefix: &[Observation],
+    trigger: FirstBreakout,
+    decision_ns: i64,
+) -> Result<Option<Breakout>, String> {
+    let lookback = trigger.lookback;
+    let required = lookback + 2;
     let rows = &prefix[prefix.len().saturating_sub(required)..];
     for (i, row) in rows.iter().enumerate() {
         if !row.value.is_some_and(f64::is_finite) {
@@ -152,6 +194,20 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn trigger_returns_only_first_available_crossing_with_source_evidence() {
+        let trigger = FirstBreakout::new(2).unwrap();
+        let mut rows = samples(&[2., 1., 1., 3., 4.]);
+        assert!(trigger.event(&rows[..3], 2).unwrap().is_none());
+        rows[3].available_ns = 4;
+        assert!(trigger.event(&rows[..4], 3).is_err());
+        let first = trigger.event(&rows[..4], 4).unwrap().unwrap();
+        assert_eq!(first.source.bar, 3);
+        assert_eq!(first.source.available_ns, 4);
+        assert_eq!(first.previous_high, 1.);
+        assert!(trigger.event(&rows, 4).unwrap().is_none());
+    }
+
     #[test]
     fn prior_window_is_exclusive_strict_and_edge_triggered() {
         let data = samples(&[3., 2., 1., 3., 3., 4., 5., 4., 6.]);

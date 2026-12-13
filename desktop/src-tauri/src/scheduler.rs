@@ -52,7 +52,7 @@ impl AdmittedFile {
     fn new(path: PathBuf, content: &str) -> Self {
         Self {
             path,
-            digest: crate::authoring::digest(content.as_bytes()),
+            digest: crate::strategy_sources::digest(content.as_bytes()),
         }
     }
 
@@ -61,7 +61,7 @@ impl AdmittedFile {
             return Err("Config location changed after admission. Submit the batch again.".into());
         }
         let content = read_config(&self.path).map_err(|error| error.2)?;
-        if crate::authoring::digest(content.as_bytes()) != self.digest {
+        if crate::strategy_sources::digest(content.as_bytes()) != self.digest {
             return Err("Config changed after admission. Submit the batch again.".into());
         }
         Ok(content)
@@ -269,6 +269,19 @@ impl Scheduler {
 
     pub(crate) fn product_root(&self) -> &Path {
         &self.product
+    }
+
+    pub(crate) async fn strategy_capabilities(&self, root: PathBuf) -> Result<Value, &'static str> {
+        let compiler = self.compiler.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut response = compiler.request(&root, "capabilities", json!({})).ok()?;
+            let catalog = response["result"].get_mut("strategy_capabilities")?.take();
+            (catalog["schema_version"] == "strategy_capabilities.v1").then_some(catalog)
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or("Native strategy capabilities unavailable.")
     }
 
     pub(crate) fn prewarm_compiler(&self, root: &Path) {
@@ -870,7 +883,7 @@ fn compile_strategy(
     compiler: &strategy_compiler::Compiler,
     text: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, AdmissionError> {
-    match compiler.compile(root, text.trim_start_matches('\u{feff}'), false) {
+    match compiler.compile(root, text) {
         Ok(mut compiled) => serde_json::from_value(compiled["formula_sources"].take())
             .map_err(|_| AdmissionError::invalid("Missing compiler dependency record")),
         Err(strategy_compiler::Failure::Unsupported(code, message)) => Err(AdmissionError(

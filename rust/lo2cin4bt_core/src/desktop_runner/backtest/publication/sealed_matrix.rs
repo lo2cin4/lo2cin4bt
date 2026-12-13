@@ -16,7 +16,7 @@ fn sealed_cash_matrix() {
     let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     // This fixture already has a seal. It exercises the service's execution_guard,
     // including reference identity checks, independently of provider acquisition.
-    let compiled = crate::strategy_compiler::compile(&raw, true).unwrap();
+    let compiled = crate::strategy_compiler::compile(&raw, crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     let rows = candidate_parameters(&compiled, &raw).unwrap();
     assert_eq!(compiled["candidate_count"], rows.len());
     assert!(!rows.is_empty());
@@ -95,7 +95,7 @@ fn sealed_cash_matrix() {
 #[ignore = "requires LO2CIN4BT_CONFIG and its desktop sources"]
 fn desktop_source_admission() {
     let raw = fs::read(std::env::var_os("LO2CIN4BT_CONFIG").unwrap()).unwrap();
-    admit_strategy(serde_json::from_slice(&raw).unwrap(), None).unwrap();
+    admit_strategy(serde_json::from_slice(&raw).unwrap(), None, crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn sealed_perpetual_matrix() {
     let root = path.parent().unwrap();
     let out = env("LO2CIN4BT_BATCH_OUT");
     let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let compiled = admit_strategy(serde_json::from_slice(&raw).unwrap(), None).unwrap();
+    let compiled = admit_strategy(serde_json::from_slice(&raw).unwrap(), None, crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     let params = candidate_parameters(&compiled, &raw).unwrap();
     assert_eq!(compiled["candidate_count"], params.len());
     assert!(!params.is_empty());

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::strategy_sources::digest;
 
 use super::checkpoint;
 use super::execution::{self, Options, Results, Workload};
@@ -368,7 +368,7 @@ pub(super) fn execute(
     transaction.json(&json_path(&app, "result_packages", run)?, &json!({
         "schema_version":"result_package_manifest.v1","contract_id":"lo2cin4bt.result_package.v1",
         "status":"committed","run_id":run,"workflow":input.strategy["platform"]["workflow_id"],
-        "registry_commit_hash":format!("sha256:{}", digest(&registry_bytes)),
+        "registry_commit_hash":crate::strategy_sources::content_hash(&registry_bytes),
         "candidates":candidates,"artifacts":records
     }))?;
     transaction.registry(registry_path, &registry_bytes)?;
@@ -389,10 +389,6 @@ pub(super) fn execute(
 
 fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
-}
-
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn write_parquet(path: &Path, rows: &[Value], canceled: &dyn Fn() -> bool) -> Result<bool, String> {

@@ -803,7 +803,7 @@ pub(super) fn execute_with_callbacks(
     let mut interest_schedule = BTreeMap::new();
     if let Some(policy) = &request.simulation.account.idle_cash_interest_policy {
         for cal in crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).map_err(error)? {
-            cash_sources::event_window::check_session_sequence(&financial, &cal)?;
+            cal.check_session_sequence(&financial).map_err(error)?;
         }
         let seed = evaluation_seed_context_for_effective_context(request, bundle.effective_scoring_context.as_ref())?;
         let histories = bundle.window_reference_histories(request, seed.as_ref()).map_err(error)?;

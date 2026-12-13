@@ -226,6 +226,7 @@
               "indicator.calendar_return",
         "return.period_to_date",
               "indicator.ema",
+              "indicator.formula",
               "indicator.macd",
               "indicator.momentum",
               "indicator.percentile",
@@ -2203,6 +2204,7 @@
         "balance_mode": {
           "enum": [
             "normalized_equity",
+            "portfolio_weights_v1",
             "cash"
           ]
         },

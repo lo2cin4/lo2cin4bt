@@ -12,7 +12,7 @@ use hyper::{header, Method, Request, StatusCode};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
+use crate::strategy_sources::digest;
 use tempfile::Builder;
 use uuid::Uuid;
 
@@ -236,19 +236,6 @@ async fn preflight(root: &Path, path: &Path, payload: &Value) -> std::result::Re
 }
 
 fn preflight_content(root: &Path, path: &Path, content: &str) -> std::result::Result<Result<Value>, CompilerFailure> {
-    let old = if path.is_file() {
-        match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) => return Ok(Err(bad(io_detail(path, error)))),
-        }
-    } else {
-        Vec::new()
-    };
-    let historical = serde_json::from_slice::<Value>(old.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&old))
-        .is_ok_and(|c| c["schema_version"] == "strategy_run"
-            && c["simulation"]["account"]["balance_mode"] == "normalized_equity"
-            && c["simulation"].get("cash_quantity_capability").is_none()
-            && c["simulation"].get("perpetual_execution_config").is_none());
     let raw = content.strip_prefix('\u{feff}').unwrap_or(content);
     if let Err(error) = serde_json::from_str::<Value>(raw) {
         let syntax = json_syntax(raw.as_bytes(), &error);
@@ -258,7 +245,7 @@ fn preflight_content(root: &Path, path: &Path, content: &str) -> std::result::Re
         let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         return Ok(Err(bad(format!("{}: line {line} column {column} (char {position})", string(&syntax["ctx"]["error"])))));
     }
-    let compiled = strategy_compiler::compile(root, content, !historical)?;
+    let compiled = strategy_compiler::compile(root, content)?;
     Ok(Ok(json!({"status":"static_preflight_passed_data_pending","config_path":path,
         "content_sha256":digest(content.as_bytes()),"request_hash":compiled["request_hash"],
         "workflow":compiled["workflow_id"],"window":compiled["engine_request"]["workflow"]["window"]})))
@@ -387,10 +374,6 @@ fn string(value: &Value) -> &str {
 
 fn trim(text: &str) -> &str {
     text.trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
-}
-
-pub(crate) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 // Path.resolve(strict=False) also resolves an existing ancestor of a missing path.

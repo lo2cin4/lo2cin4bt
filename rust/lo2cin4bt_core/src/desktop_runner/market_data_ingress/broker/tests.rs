@@ -111,10 +111,12 @@ fn submission(root: &Path, provider: &str, port: u16, matrix: bool) -> Value {
 
 pub(in crate::desktop_runner) fn backtest(provider: &str, port: u16, matrix: bool) {
     let root = tempfile::tempdir().unwrap();
-    let result = super::super::super::backtest::run(
+    let result = super::super::super::backtest::run_with_ingress(
+        crate::strategy_compiler::AdmissionIntent::CompatibilityVerification,
         submission(root.path(), provider, port, matrix),
         &|| false,
         &|_| {},
+        &super::super::run,
     )
     .unwrap();
     assert_eq!(result["status"], "completed", "{result}");
@@ -231,7 +233,7 @@ pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {
     ));
     payload["content"] = json!(config.to_string());
     payload["config_path"] = json!(path);
-    let result = super::super::super::wfa::run(payload, &|| false, &|_| {}).unwrap();
+    let result = super::super::super::wfa::run_with_intent(|_, _| crate::strategy_compiler::AdmissionIntent::CompatibilityVerification, payload, &|| false, &|_| {}).unwrap();
     assert_eq!(result["status"], "completed", "{result}");
     let app = root.path().join("outputs/app");
     let snapshot = app.join("run_snapshots/broker-test");
@@ -294,7 +296,7 @@ fn g06_formula_inline_file_matrix() {
     let payload = submission(root, "futu", 11111, true);
     let mut config: Value = serde_json::from_str(payload["content"].as_str().unwrap()).unwrap();
     let compile = |config: &Value| {
-        crate::strategy_compiler::compile_in(config.to_string().as_bytes(), false, root)
+        crate::strategy_compiler::compile_in(config.to_string().as_bytes(), crate::strategy_compiler::AdmissionIntent::CompatibilityVerification, root)
     };
     let file = compile(&config).unwrap();
     config["computed_fields"][0] = json!({
@@ -345,7 +347,7 @@ fn compile_rejects_invalid_formula_domains_and_workspace_paths() {
         json!({"name":"short_ma","type":"formula","expression":"lag(close, fast)"});
     config["parameter_domains"]["fast"] = json!([0, -1]);
     let compile = |config: &Value| {
-        crate::strategy_compiler::compile_in(config.to_string().as_bytes(), false, root.path())
+        crate::strategy_compiler::compile_in(config.to_string().as_bytes(), crate::strategy_compiler::AdmissionIntent::CompatibilityVerification, root.path())
     };
     assert!(compile(&config)
         .unwrap_err()

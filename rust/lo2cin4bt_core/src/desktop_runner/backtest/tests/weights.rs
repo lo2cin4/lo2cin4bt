@@ -205,7 +205,7 @@ fn g04_weights_matrix_allocation_families() {
         }
     }
     let mut c = inverse_config(root);
-    let compiled = strategy_compiler::compile(c.to_string().as_bytes(), true).unwrap();
+    let compiled = strategy_compiler::compile(c.to_string().as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
     assert_eq!(compiled["candidate_count"], 2);
     assert_eq!(
         compiled["capability_summary"]["account_model"],
@@ -293,14 +293,14 @@ fn weight_matrix_rejects_invalid_domains_and_unbound_parameters() {
         json!({"length":[2,3],"dummy":[1]}),
     ] {
         c["parameter_domains"] = domain;
-        assert!(strategy_compiler::compile(c.to_string().as_bytes(), true).is_err());
+        assert!(strategy_compiler::compile(c.to_string().as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun).is_err());
     }
 }
 
 #[test]
 fn weight_matrix_preserves_cash_and_perpetual_authority() {
     for (content, model) in [(MONTHLY, "cash_spot"), (DROP_HOLD, "usdt_perpetual")] {
-        let compiled = strategy_compiler::compile(content.as_bytes(), true).unwrap();
+        let compiled = strategy_compiler::compile(content.as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
         assert_eq!(compiled["capability_summary"]["account_model"], model);
         assert!(!candidate_ids(content).is_empty());
     }
@@ -403,14 +403,14 @@ fn weight_matrix_binds_typed_event_ordinals_and_periods() {
     c["data"].as_object_mut().unwrap().remove("adjusted_daily");
     let bind = |config: &Value| {
         let bytes = config.to_string();
-        let compiled = strategy_compiler::compile(bytes.as_bytes(), true).unwrap();
+        let compiled = strategy_compiler::compile(bytes.as_bytes(), crate::strategy_compiler::AdmissionIntent::NewRun).unwrap();
         let rows = candidate_parameters(&compiled, bytes.as_bytes()).unwrap();
         assert_eq!(rows.len(), 2);
         rows.iter()
             .map(|params| {
                 let candidate = resolve_candidate(&compiled["engine_request"], params).unwrap();
                 assert_eq!(
-                    prepared_plan(&candidate).unwrap()["capability_summary"]["account_model"],
+                    prepared_plan(&candidate, AdmissionIntent::NewRun).unwrap()["capability_summary"]["account_model"],
                     "portfolio_weights_v1"
                 );
                 let typed: EngineRequestV2 = serde_json::from_value(candidate).unwrap();
