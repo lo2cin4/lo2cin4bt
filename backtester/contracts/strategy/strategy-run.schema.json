@@ -788,7 +788,8 @@
             "equal_weight_long_short",
             "fixed_weights",
             "position_state",
-            "calendar_event_overlay"
+            "calendar_event_overlay",
+            "inverse_volatility"
           ]
         },
         "long_gross_exposure": {

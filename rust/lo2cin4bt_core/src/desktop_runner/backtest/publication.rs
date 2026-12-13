@@ -770,6 +770,16 @@ fn publish(
         write_json(&path, value)?;
         records.push(selected_replay::artifact(app, &path, kind, None, canceled)?);
     }
+    let result = &envelope["result"];
+    if let Some(audit) = result.get("allocation_decisions").or_else(|| result.get("event_window_snapshots")) {
+        let path = snapshot.join("allocation_decisions.json");
+        write_json(&path, audit)?;
+        records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
+    }
+    let sources = snapshot.join("adjusted_daily_source.json");
+    if sources.is_file() {
+        records.push(selected_replay::artifact(app, &sources, "managed_artifact", None, canceled)?);
+    }
     for (path, kind) in [
         (health_path.clone(), "dataloader_health_json"),
         (lineage_path.clone(), "data_lineage_manifest_json"),

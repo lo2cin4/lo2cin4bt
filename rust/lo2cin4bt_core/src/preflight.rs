@@ -179,6 +179,14 @@ fn prepare(
         let account = &sim.account;
         let data = &request.data_requirements;
         let model = &data.bar_time.price_model;
+        let plan = &request.strategy.decision_plan;
+        if plan.allocation["method"] == "inverse_volatility" {
+            crate::engine_runtime::monthly_allocation::contract(request)
+                .map_err(|e| Diagnostic::new("invalid_inverse_volatility","strategy.decision_plan.allocation",e))?;
+        } else if plan.rebalance["event_window"]["restore"]["version"] != 1 {
+            return Err(Diagnostic::new("invalid_weight_account","strategy.decision_plan.rebalance",
+                "A versioned opening allocation is required"));
+        }
         if account.account_type != AccountType::Cash || account.leverage_limit != 1.0
             || account.position_mode != PositionMode::Netting || account.starting_balance_atoms.is_some()
             || account.dividend_settlement_policy.is_some() || account.idle_cash_interest_policy.is_some()
@@ -186,7 +194,6 @@ fn prepare(
             || sim.risk["allow_short"] != false || sim.risk["max_gross_exposure"].as_f64() != Some(1.0)
             || sim.cash_quantity_capability.is_some() || sim.perpetual_execution_spec.is_some()
             || sim.instrument_terms.is_some() || route != RuntimeRoute::CalendarOverlay
-            || request.strategy.decision_plan.rebalance["event_window"]["restore"]["version"] != 1
             || model.price_basis != BarPriceBasisV1::SplitDividendAdjusted
             || model.corporate_action_policy != CorporateActionPolicyV1::ProviderApplied
         {

@@ -154,6 +154,9 @@ fn is_calendar_same_session_request(request: &EngineRequestV2) -> bool {
 fn is_calendar_overlay_request(request: &EngineRequestV2) -> bool {
     let decision = &request.strategy.decision_plan;
     let allocation_method = decision.allocation.get("method").and_then(Value::as_str);
+    if allocation_method == Some("inverse_volatility") {
+        return request.simulation.account.balance_mode == crate::engine_request::BalanceMode::PortfolioWeightsV1;
+    }
     if decision.rebalance.get("event_window").is_some() {
         return allocation_method == Some("calendar_event_overlay")
             && request.simulation.cash_quantity_capability.as_ref().is_none_or(|c| c["schema_version"]=="cash_quantity_execution.v4");

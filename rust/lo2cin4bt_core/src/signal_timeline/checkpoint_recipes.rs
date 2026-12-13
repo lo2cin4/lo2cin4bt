@@ -95,8 +95,9 @@ impl MultiAssetCheckpointContext {
         // The daily opening-allocation contract splits a session only when
         // an opening auction changes quantities. Otherwise mark close to close.
         if let Some(close)=daily_close {
-            if actions.first().is_none_or(|a|a[0].is_empty()) {return Err(SignalTimelineError::InvalidLength)}
-            Arc::make_mut(&mut self.order).retain(|&i|i%2==1 || !actions[i/2][0].is_empty());
+            if actions.is_empty() {return Err(SignalTimelineError::InvalidLength)}
+            // Include the first opening mark even if the account is still warming up in cash.
+            Arc::make_mut(&mut self.order).retain(|&i|i==0 || i%2==1 || !actions[i/2][0].is_empty());
             for (asset,series) in Arc::make_mut(&mut self.returns) {
                 let prices=close.get(asset).ok_or(SignalTimelineError::MissingAsset)?;
                 if prices.len()!=actions.len(){return Err(SignalTimelineError::InvalidLength)}

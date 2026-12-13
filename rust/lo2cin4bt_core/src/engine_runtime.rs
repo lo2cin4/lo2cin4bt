@@ -49,6 +49,7 @@ mod runtime_table_access;
 use runtime_table_access::*;
 mod accounting_inputs;
 pub mod inverse_volatility;
+pub(crate) mod monthly_allocation;
 pub mod fixed_expiry;
 pub mod first_breakout;
 pub mod capital_pool;

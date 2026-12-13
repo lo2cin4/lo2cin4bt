@@ -2116,6 +2116,7 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
         "fixed_weights",
         "position_state",
         "calendar_event_overlay",
+        "inverse_volatility",
     ];
     ensure(
         executable.contains(&method),
@@ -2136,6 +2137,14 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
                 && request.strategy.decision_plan.rebalance["event_window"]["op"] == "target.event_window"
                 && request.strategy.decision_plan.required_operations.contains(&OperationId::EventWindow),
             "event_window requires calendar_event_portfolio and its declared target operation".to_string(),
+        );
+    }
+    if method == "inverse_volatility" {
+        return ensure(
+            request.strategy.strategy_profile_id == StrategyProfileId::CalendarEventPortfolio
+                && request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1
+                && request.strategy.decision_plan.required_operations.contains(&OperationId::CalendarMonthEnd),
+            "inverse_volatility requires a monthly calendar event and portfolio_weights_v1",
         );
     }
     let allowed: &[&str] = match request.strategy.strategy_profile_id {
