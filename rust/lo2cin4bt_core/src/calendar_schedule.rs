@@ -1,6 +1,38 @@
 //! Schedules are keyed by the sealed exchange session, including for UTC event rows.
 use chrono::{Datelike, NaiveDate};
 
+/// Inline, pre-resolved sessions only. Membership in the sealed execution
+/// calendar is checked later, when the active session range is known.
+pub(crate) fn explicit_event_dates(condition: &serde_json::Value) -> Result<Vec<&str>, String> {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EventDate<'a> {
+        op: &'a str,
+        dates: Vec<&'a str>,
+        #[serde(default = "skip")]
+        adjustment_policy: &'a str,
+    }
+    fn skip() -> &'static str {
+        "skip"
+    }
+
+    let event = EventDate::deserialize(condition)
+        .map_err(|e| format!("invalid calendar.event_date: {e}"))?;
+    if event.op != "calendar.event_date" || event.adjustment_policy != "skip" || event.dates.is_empty()
+    {
+        return Err("calendar.event_date requires nonempty inline dates and only supports skip".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for &label in &event.dates {
+        crate::exchange_calendar::parse_strict_iso_date(label)?;
+        if !seen.insert(label) {
+            return Err("calendar.event_date requires unique dates".into());
+        }
+    }
+    Ok(event.dates)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Period {
     Month,
@@ -65,6 +97,13 @@ enum Schedule {
     MonthNth { ordinal: std::num::NonZeroU32 },
     #[serde(rename = "calendar.weekday")]
     Weekday { weekday: String, window: Option<SessionWindow> },
+}
+
+pub(crate) fn validate_schedule_shape(trigger: &serde_json::Value) -> Result<(), String> {
+    use serde::Deserialize;
+    Schedule::deserialize(trigger)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn scheduled_flags(

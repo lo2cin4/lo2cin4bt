@@ -257,16 +257,22 @@
       },
       "evidence_paths": [
         "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs",
-        "rust/lo2cin4bt_core/src/preflight/tests.rs"
+        "rust/lo2cin4bt_core/src/preflight/tests.rs",
+        "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/cash/reports/explicit_calendar.rs"
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs",
-        "source_hash": "e24457efc47734454610dc02ab0f45018d4488f41761ccc0ab08806eb5a3290e",
+        "source_hash": "2dea457add293668a4ea87deb571f3cb9d95f39fef2788a3067981cbe9cb1bdc",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "5edd1b3d97acca78c83d49fc6391081fcadee12ed7ebf212e5de6b9b6a466854"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "df089a74323ec55bcde6a05d1022b534fcbe1200cca3294f76e24c9e4c5c91b6",
+          "rust/lo2cin4bt_core/src/preflight.rs": "bdf8976d06319b50ee8f9cb1b38ba6e5d109119d6e831cbb5df59afdca74596c",
+          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "1be2e515fec0fa14b7dab037e0b5f1e5ddec23161594e7150842f35f52f5a9da"
         },
         "symbols": [
-          "explicit_session_targets"
+          "explicit_session_targets",
+          "explicit_event_dates",
+          "validate_projection_roles"
         ]
       },
       "input_shape": "depends_on_usage_site",
@@ -279,30 +285,28 @@
       "output_shape": "boolean_mask_or_session_list",
       "output_type": "boolean_mask_or_session_list",
       "params_schema": {
-        "additionalProperties": true,
+        "additionalProperties": false,
         "properties": {
           "adjustment_policy": {
             "enum": [
-              "skip",
-              "previous_trading_day",
-              "next_trading_day"
+              "skip"
             ],
-            "type": "string"
-          },
-          "date_column": {
-            "default": "date",
             "type": "string"
           },
           "dates": {
             "items": {
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
               "type": "string"
             },
-            "type": "array"
-          },
-          "path": {
-            "type": "string"
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
           }
         },
+        "required": [
+          "dates"
+        ],
         "type": "object"
       },
       "safety_warnings": [
@@ -317,10 +321,10 @@
         "earliest_trade_time": "runtime execution timing decides open/close/same-session use",
         "lag_bars": 0,
         "leakage_warnings": [
-          "External event-date files must be point-in-time safe before they are used as tradable events."
+          "Declare both entry and exit dates before the session. The cash v4 route accepts inline dates only."
         ],
         "lookback_bars": {
-          "description": "no price lookback; event-date files may add external date provenance",
+          "description": "The calendar signal consumes no price fields. Execution still requires its declared price and capacity evidence.",
           "kind": "calendar"
         },
         "observation_time": "calendar date/session on the caller-provided index",
@@ -333,32 +337,8 @@
           "accepted_names": [
             "calendar.event_date"
           ],
-          "notes": "Calendar condition mask over the multi-asset date index.",
-          "site": "multi_asset.condition",
-          "support": "supported"
-        },
-        {
-          "accepted_names": [
-            "calendar.event_date"
-          ],
-          "notes": "Calendar trigger for multi-asset rebalance dates.",
-          "site": "multi_asset.rebalance_trigger",
-          "support": "supported"
-        },
-        {
-          "accepted_names": [
-            "calendar.event_date"
-          ],
-          "notes": "Calendar event node for event overlay accounting.",
+          "notes": "Single cash v4 run with paired signals.entry and signals.exit. In-range dates must match sealed execution sessions. Dates outside the active range are ignored.",
           "site": "multi_asset.calendar_event_overlay",
-          "support": "supported"
-        },
-        {
-          "accepted_names": [
-            "calendar.event_date"
-          ],
-          "notes": "Calendar condition mask over the event-driven date index.",
-          "site": "event_driven.condition",
           "support": "supported"
         }
       ],
@@ -832,9 +812,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "boundary_flags"
@@ -1133,9 +1113,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "scheduled_flags"
@@ -1236,9 +1216,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "boundary_flags"
@@ -1587,9 +1567,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "boundary_flags"
@@ -1737,9 +1717,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "boundary_flags"
@@ -2035,9 +2015,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "scheduled_flags"
@@ -2319,9 +2299,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "boundary_flags"
@@ -2469,9 +2449,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "11e741b8683b7880f85b4176233a249cdb78662614ab9e50bcd5aa269aecfa5c",
+        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "c657268889aa01c8f5b68ce871e7b3320955bda1b730aa48c87ef5e3ee703f52"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
         },
         "symbols": [
           "boundary_flags"

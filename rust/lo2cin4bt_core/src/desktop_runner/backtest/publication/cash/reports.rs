@@ -10,6 +10,9 @@ use super::{
 };
 use crate::perpetual_equity_report::ValuationRow;
 
+#[cfg(test)]
+mod explicit_calendar;
+
 pub(super) fn table(
     path: &Path,
     names: &[&str],

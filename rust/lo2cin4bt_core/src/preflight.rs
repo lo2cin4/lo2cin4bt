@@ -298,6 +298,13 @@ fn prepare(
             };
             Diagnostic::new(code, "request", error)
         })?;
+    if crate::engine_runtime::projection_admission_required(request)
+        || ["entry", "exit"].iter().any(|key| decision.signals[*key]["op"] == "calendar.event_date")
+    {
+        crate::runtime_input_roles::validate_projection_roles(request).map_err(|error| {
+            Diagnostic::new("unsupported_projection_roles", "strategy.decision_plan", error)
+        })?;
+    }
     let mut required = vec!["execution_rows".to_string(), "session_windows".to_string()];
     required.extend(
         request

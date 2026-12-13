@@ -435,16 +435,8 @@ fn explicit_session_targets(
     }
     let mut result = vec![Vec::new(); labels.len()];
     for signal in ["entry", "exit"] {
-        let condition = &signals[signal];
-        if condition.get("path").is_some()
-            || !matches!(condition.get("adjustment_policy").and_then(Value::as_str), None | Some("skip"))
-        {
-            return unsupported("explicit calendar requires pre-resolved inline session dates");
-        }
-        let dates = condition["dates"]
-            .as_array()
-            .filter(|dates| !dates.is_empty())
-            .ok_or_else(|| error("explicit calendar dates missing"))?;
+        let dates = crate::calendar_schedule::explicit_event_dates(&signals[signal])
+            .map_err(EngineRuntimeError::UnsupportedProfile)?;
         let action = actions.iter().find(|action| action["signal"] == signal)
             .filter(|action| action["offset_bars"].as_u64() == Some(0)
                 && action["action"] == "set_target_weights")
@@ -458,14 +450,7 @@ fn explicit_session_targets(
         if target.keys().any(|symbol| !request.data_requirements.symbols.contains(symbol)) {
             return unsupported("explicit calendar target contains unknown instrument");
         }
-        let mut seen = std::collections::BTreeSet::new();
-        for date in dates {
-            let label = date.as_str().ok_or_else(|| error("invalid explicit session label"))?;
-            let parsed = chrono::NaiveDate::parse_from_str(label, "%Y-%m-%d")
-                .map_err(|_| error("invalid explicit session label"))?;
-            if parsed.to_string() != label || !seen.insert(label) {
-                return unsupported("explicit session labels must be canonical and unique");
-            }
+        for label in dates {
             match labels.binary_search_by(|session| session.as_str().cmp(label)) {
                 Ok(index) => result[index].push(cash_intent(phase, phase == Phase::Open, target.clone(), signal, json!({}))),
                 Err(index) if index == 0 && labels.first().is_some_and(|first| label < first.as_str()) => {}

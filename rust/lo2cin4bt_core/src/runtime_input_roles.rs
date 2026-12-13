@@ -1,8 +1,7 @@
 use crate::computed_fields::dependency_plan::{ConditionReferenceSource, DependencyPlan};
-use crate::computed_fields::{
-    materialize_computed_field_specs, ComputedFieldEvaluationDomain, ComputedFieldSpec,
-};
-use crate::engine_request::EngineRequestV2;
+use crate::computed_fields::{materialize_computed_field_specs, ComputedFieldEvaluationDomain};
+use crate::engine_request::{EngineRequestV2, OperationId, RunScopeId};
+use crate::runtime_route::{classify_runtime_route, RuntimeRoute};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -41,10 +40,7 @@ pub(crate) struct StrategyInputRolesV1 {
 struct RoleAnalysis<'a> {
     request: &'a EngineRequestV2,
     reference_ids: &'a BTreeSet<String>,
-    bundle_id: &'a str,
-    bundle_content_hash: &'a str,
     plan: Option<DependencyPlan>,
-    specs: Vec<ComputedFieldSpec>,
     domains: BTreeMap<String, Option<String>>,
     required_references: BTreeSet<String>,
     required_execution_fields: BTreeSet<String>,
@@ -54,19 +50,11 @@ struct RoleAnalysis<'a> {
 }
 
 impl<'a> RoleAnalysis<'a> {
-    fn new(
-        request: &'a EngineRequestV2,
-        reference_ids: &'a BTreeSet<String>,
-        bundle_id: &'a str,
-        bundle_content_hash: &'a str,
-    ) -> Self {
+    fn new(request: &'a EngineRequestV2, reference_ids: &'a BTreeSet<String>) -> Self {
         Self {
             request,
             reference_ids,
-            bundle_id,
-            bundle_content_hash,
             plan: None,
-            specs: Vec::new(),
             domains: BTreeMap::new(),
             required_references: BTreeSet::new(),
             required_execution_fields: BTreeSet::new(),
@@ -216,17 +204,43 @@ impl<'a> RoleAnalysis<'a> {
             self.unsupported(root_path, "condition must be an object");
             return;
         }
+        // Check the entire shape before collecting fields. A stray "field"
+        // must never turn a malformed calendar node into a price condition.
+        if condition["op"] == "calendar.event_date" {
+            if !matches!(root_path, "signals.entry" | "signals.exit")
+                || !explicit_calendar_route(self.request)
+            {
+                self.unsupported(
+                    root_path,
+                    "calendar.event_date requires paired single-run cash v4 signals",
+                );
+            } else if let Err(error) = crate::calendar_schedule::explicit_event_dates(condition) {
+                self.unsupported(root_path, error);
+            } else {
+                self.reasons.push(StrategyInputRoleReasonV1 {
+                    root: root_path.to_string(),
+                    role: "pure_calendar".into(),
+                    target: "calendar.event_date".into(),
+                    reason: "pre-scheduled inline sessions consume no market fields".into(),
+                });
+            }
+            return;
+        }
+        let pure_calendar =
+            match condition_is_pure_calendar(condition, root_path == "rebalance.trigger") {
+                Ok(pure) => pure,
+                Err(error) => {
+                    self.unsupported(root_path, error);
+                    return;
+                }
+            };
         let mut fields = BTreeSet::new();
         let mut previous = BTreeSet::new();
         condition.collect_dependency_references(&mut fields, &mut previous);
-        if fields.is_empty() && !condition_is_pure_calendar(condition) && !condition.is_null()
-            && !condition
-                .as_object()
-                .is_some_and(|object| object.is_empty())
-            {
-                self.unsupported(root_path, "opaque condition has no typed field roots");
-                return;
-            }
+        if fields.is_empty() && !pure_calendar {
+            self.unsupported(root_path, "opaque condition has no typed field roots");
+            return;
+        }
         let Some(plan) = self.plan.as_ref() else {
             self.unsupported(root_path, "static dependency plan is unavailable");
             return;
@@ -268,13 +282,7 @@ impl<'a> RoleAnalysis<'a> {
             self.collect_condition("selection.eligible", eligible);
         }
         if let Some(trigger) = decision.rebalance.get("trigger") {
-            if !trigger
-                .get("op")
-                .and_then(Value::as_str)
-                .is_some_and(|op| op.starts_with("calendar."))
-            {
-                self.collect_condition("rebalance.trigger", trigger);
-            }
+            self.collect_condition("rebalance.trigger", trigger);
         }
         if let Some(signals) = decision.signals.as_object() {
             for key in ["entry", "exit", "rebalance"] {
@@ -332,7 +340,11 @@ impl<'a> RoleAnalysis<'a> {
         }
     }
 
-    fn finish(mut self) -> Result<StrategyInputRolesV1, String> {
+    fn finish(
+        mut self,
+        bundle_id: &str,
+        bundle_content_hash: &str,
+    ) -> Result<StrategyInputRolesV1, String> {
         let mut comparison_only = BTreeSet::new();
         if self.unresolved_paths.is_empty() {
             for feature in &self.request.data_requirements.external_features {
@@ -365,8 +377,8 @@ impl<'a> RoleAnalysis<'a> {
                 "unsupported".to_string()
             },
             request_hash: self.request.request_hash.clone(),
-            bundle_id: self.bundle_id.to_string(),
-            bundle_content_hash: self.bundle_content_hash.to_string(),
+            bundle_id: bundle_id.to_string(),
+            bundle_content_hash: bundle_content_hash.to_string(),
             required_reference_ids: self.required_references.into_iter().collect(),
             comparison_only_reference_ids: comparison_only.into_iter().collect(),
             required_execution_fields: self.required_execution_fields.into_iter().collect(),
@@ -394,10 +406,68 @@ pub(crate) fn analyze_strategy_input_roles(
     bundle_id: &str,
     bundle_content_hash: &str,
 ) -> Result<StrategyInputRolesV1, String> {
-    let mut analysis = RoleAnalysis::new(request, reference_ids, bundle_id, bundle_content_hash);
+    analyze_structure(
+        request,
+        reference_ids,
+        &request.workflow.resolved_parameters,
+    )
+    .finish(bundle_id, bundle_content_hash)
+}
+
+/// Static admission can verify the same route closure against declared inputs.
+/// Only sealed replay can establish bundle identity and actual coverage.
+pub(crate) fn validate_projection_roles(request: &EngineRequestV2) -> Result<(), String> {
+    let ids = request
+        .data_requirements
+        .external_features
+        .iter()
+        .map(|feature| feature.feature_id.clone())
+        .collect();
+    let workflow = &request.workflow;
+    let template;
+    let parameters =
+        if workflow.run_scope != RunScopeId::Single && workflow.resolved_parameters.is_empty() {
+            // Scalar parameters do not change field names or the dependency graph.
+            // Use a declared value to materialize the template only. Each resolved
+            // candidate goes through prepare again with its actual parameters.
+            template = workflow
+                .parameter_domains
+                .iter()
+                .map(|(name, domain)| {
+                    let (_, values) =
+                        crate::strategy_compiler::axis(domain).map_err(|e| e.to_string())?;
+                    let value = values
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| format!("empty projection parameter domain: {name}"))?;
+                    Ok::<_, String>((name.clone(), value))
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()?;
+            &template
+        } else {
+            &workflow.resolved_parameters
+        };
+    let analysis = analyze_structure(request, &ids, parameters);
+    if analysis.unresolved_paths.is_empty() {
+        Ok(())
+    } else {
+        Err(analysis
+            .diagnostics
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("; "))
+    }
+}
+
+fn analyze_structure<'a>(
+    request: &'a EngineRequestV2,
+    reference_ids: &'a BTreeSet<String>,
+    parameters: &BTreeMap<String, Value>,
+) -> RoleAnalysis<'a> {
+    let mut analysis = RoleAnalysis::new(request, reference_ids);
     match materialize_computed_field_specs(
         &request.strategy.decision_plan.computed_fields,
-        &request.workflow.resolved_parameters,
+        parameters,
     ) {
         Ok(specs) => {
             analysis.domains = specs
@@ -425,7 +495,6 @@ pub(crate) fn analyze_strategy_input_roles(
             match DependencyPlan::from_specs(&market_fields, &initial_fields, &specs) {
                 Ok(plan) => {
                     analysis.plan = Some(plan);
-                    analysis.specs = specs;
                     analysis.collect_routes();
                 }
                 Err(error) => analysis
@@ -437,7 +506,7 @@ pub(crate) fn analyze_strategy_input_roles(
             format!("computed field contract is not statically analyzable: {error}"),
         ),
     }
-    analysis.finish()
+    analysis
 }
 
 fn execution_fields() -> &'static [&'static str] {
@@ -448,44 +517,68 @@ fn normalize(value: &str) -> String {
     value.trim().to_lowercase()
 }
 
-fn condition_is_pure_calendar(value: &Value) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    if object.is_empty() {
-        return true;
-    }
-    let calendar_keys = ["op", "all", "any", "nodes", "not", "node"];
-    if object
-        .keys()
-        .any(|key| !calendar_keys.contains(&key.as_str()))
-    {
-        return false;
-    }
-    if let Some(op) = object.get("op").and_then(Value::as_str) {
-        if !op.starts_with("calendar.") {
-            return false;
-        }
-        return ["all", "any", "nodes"].iter().all(|key| {
-            object
-                .get(*key)
-                .and_then(Value::as_array)
-                .is_none_or(|children| children.iter().all(condition_is_pure_calendar))
-        }) && ["not", "node"]
+fn explicit_calendar_route(request: &EngineRequestV2) -> bool {
+    let decision = &request.strategy.decision_plan;
+    request.workflow.run_scope == RunScopeId::Single
+        && request
+            .simulation
+            .cash_quantity_capability
+            .as_ref()
+            .is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4")
+        && decision.rebalance.get("event_window").is_none()
+        && ["entry", "exit"]
             .iter()
-            .all(|key| object.get(*key).is_none_or(condition_is_pure_calendar));
+            .all(|key| decision.signals[*key]["op"] == "calendar.event_date")
+        && classify_runtime_route(request) == Ok(RuntimeRoute::CalendarOverlay)
+}
+
+fn condition_is_pure_calendar(value: &Value, trigger: bool) -> Result<bool, String> {
+    let Some(object) = value.as_object() else {
+        return Ok(false);
+    };
+    if let Some(op) = value["op"]
+        .as_str()
+        .filter(|op| op.starts_with("calendar."))
+    {
+        return match OperationId::deserialize(&value["op"]) {
+            Ok(OperationId::CalendarEventDate) => {
+                Err("calendar.event_date must be a direct entry or exit signal".into())
+            }
+            Ok(OperationId::CalendarMonthNthTradingDay | OperationId::CalendarWeekday)
+                if trigger =>
+            {
+                crate::calendar_schedule::validate_schedule_shape(value).map(|_| true)
+            }
+            Ok(
+                OperationId::CalendarEverySession
+                | OperationId::CalendarFirstSession
+                | OperationId::CalendarMonthStart
+                | OperationId::CalendarMonthEnd
+                | OperationId::CalendarQuarterStart
+                | OperationId::CalendarQuarterEnd
+                | OperationId::CalendarYearStart
+                | OperationId::CalendarYearEnd,
+            ) if object.len() == 1 => Ok(true),
+            _ => Err(format!("unsupported calendar condition: {op}")),
+        };
     }
-    let structural = ["all", "any", "nodes", "not", "node"];
-    if object.keys().any(|key| !structural.contains(&key.as_str())) {
-        return false;
+    // Visit every child even after a price root, so mixed trees fail closed.
+    let mut pure = true;
+    for (key, child) in object {
+        match key.as_str() {
+            "all" | "any" | "nodes" => {
+                let children = child
+                    .as_array()
+                    .ok_or("condition children must be an array")?;
+                for item in children {
+                    pure &= condition_is_pure_calendar(item, false)?;
+                }
+            }
+            "not" | "node" => pure &= condition_is_pure_calendar(child, false)?,
+            _ => pure = false,
+        }
     }
-    object.iter().all(|(key, child)| match key.as_str() {
-        "all" | "any" | "nodes" => child
-            .as_array()
-            .is_some_and(|children| children.iter().all(condition_is_pure_calendar)),
-        "not" | "node" => condition_is_pure_calendar(child),
-        _ => false,
-    })
+    Ok(pure)
 }
 
 #[cfg(test)]
