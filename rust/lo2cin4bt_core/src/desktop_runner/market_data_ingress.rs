@@ -353,16 +353,10 @@ fn yahoo_execution(
         .map_err(err)?;
         let sha = format!("{:x}", Sha256::digest(response.body.as_bytes()));
         source_hashes.push(json!({"symbol":symbol,"content_hash":format!("sha256:{sha}")}));
-        let data = decode_yahoo_chart_payload(
-            &response.body,
-            &symbol,
-            if input.common_available {
-                YahooNullBarPolicy::SkipAllNullPlaceholders
-            } else {
-                YahooNullBarPolicy::RejectAnyNull
-            },
-        )
-        .map_err(err)?;
+        // A common start can align different histories only after every row has passed validation.
+        let data =
+            decode_yahoo_chart_payload(&response.body, &symbol, YahooNullBarPolicy::RejectAnyNull)
+                .map_err(err)?;
         if data.meta.exchange_timezone_name.as_deref() != Some(stream.timezone.as_str()) {
             return Err(
                 "Yahoo Finance exchange timezone differs from the compiled calendar".into(),

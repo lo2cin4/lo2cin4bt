@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useIsFetching } from '@tanstack/react-query'
+import { useIsFetching, useQuery } from '@tanstack/react-query'
 import type { CSSProperties, PropsWithChildren } from 'react'
 
 import { Link, useRouterState } from '../routing'
 
+import { api } from '../api'
 import { useCopy } from '../i18n'
 import { memberEmbed } from '../memberEmbed'
 import { useAppStore } from '../store'
@@ -30,6 +31,19 @@ const LEFT_SIDEBAR_KEY = 'lo2cin4bt.sidebar.open'
 function AppLoadingProgress() {
   const fetching = useIsFetching({ predicate: query => !pollingQuery.test(String(query.queryKey[0])) })
   return <div className="app-loading-progress" data-active={fetching > 0} aria-hidden="true" />
+}
+
+function RunCenterActivity({ pathname, label }: { pathname: string; label: string }) {
+  const { data: running } = useQuery({
+    queryKey: ['live-status'],
+    queryFn: api.liveStatus,
+    // Command Center and Run Center already refresh this cache entry.
+    enabled: pathname !== '/' && pathname !== '/run-center',
+    staleTime: 1000,
+    refetchInterval: 2000,
+    select: live => (live.resource_snapshot?.active_batch_count ?? live.active_batches?.length) > 0,
+  })
+  return running ? <span className="nav-spinner" role="status" aria-label={label} /> : null
 }
 
 export function AppShell({ children }: PropsWithChildren) {
@@ -167,6 +181,8 @@ export function AppShell({ children }: PropsWithChildren) {
                 <span className="nav-label-full">{t(item.labelKey)}</span>
                 <span className="nav-label-compact">{t(item.compactLabelKey)}</span>
               </> : t(item.labelKey)}
+              {item.to === '/run-center' && showSidebar && !memberEmbed &&
+                <RunCenterActivity pathname={pathname} label={t('commandCenter.running')} />}
             </Link>
           ))}
         </nav>

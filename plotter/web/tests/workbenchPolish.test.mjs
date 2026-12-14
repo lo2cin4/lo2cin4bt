@@ -62,6 +62,25 @@ test('the sidebar identifies the lifetime membership and both free groups in eac
   assert.equal(declarations('.sidebar-promotion :is(.sidebar-cta-kicker,.sidebar-cta-copy,.sidebar-cta-community-title)').display, undefined)
 })
 
+test('the Run Center link shows a spinner only while batches are active', () => {
+  let count = 2
+  const { AppShell } = load('components/AppShell.tsx', {
+    react: { lazy: React.lazy, Suspense: () => null, useCallback: fn => fn, useEffect: noop, useLayoutEffect: noop, useRef: () => ({}), useState },
+    '@tanstack/react-query': {
+      useIsFetching: () => 0,
+      useQuery: ({ select }) => ({ data: select({ resource_snapshot: { active_batch_count: count } }) }),
+    },
+    '../api': { api: {} },
+    '../routing': { Link: ({ to, children }) => React.createElement('a', { href: to }, children), useRouterState: () => '/metrics' },
+    '../store': { useAppStore: select => select({ language: 'zh-Hant' }) },
+    '../i18n': copy,
+  })
+  const render = () => renderToStaticMarkup(AppShell({}))
+  assert.match(render(), /href="\/run-center">執行中心<span class="nav-spinner" role="status" aria-label="執行中"/)
+  count = 0
+  assert.doesNotMatch(render(), /nav-spinner/)
+})
+
 test('a pathname change resets main and document scroll before paint without resetting query changes', () => {
   let location = { pathname: '/metrics', search: { runId: 'first' } }
   let previous

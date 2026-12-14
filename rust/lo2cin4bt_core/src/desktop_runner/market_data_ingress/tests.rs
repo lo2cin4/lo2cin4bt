@@ -239,6 +239,35 @@ fn yahoo_mock_retries_then_seals_and_verifies_the_same_calendar() {
 }
 
 #[test]
+fn yahoo_common_start_rejects_a_null_first_bar_before_alignment() {
+    let root = tempfile::tempdir().unwrap();
+    let mut plan = yahoo_plan(root.path());
+    let Source::Yahoo {
+        common_available, ..
+    } = &mut plan.source
+    else {
+        unreachable!()
+    };
+    *common_available = true;
+    let mut response = chart(200);
+    let mut payload: Value = serde_json::from_str(&response.body).unwrap();
+    let quote = &mut payload["chart"]["result"][0]["indicators"]["quote"][0];
+    for field in ["open", "high", "low", "close", "volume"] {
+        quote[field][0] = Value::Null;
+    }
+    response.body = payload.to_string();
+    let mut mock = MockYahoo {
+        responses: [Ok(response)].into(),
+    };
+    let error = execute(plan, &|| false, &|_| {}, Some(&mut mock), false).unwrap_err();
+    assert!(
+        error.contains("AAA on 2024-03-08 (index 0) has invalid OHLCV: OHLCV row is null"),
+        "{error}"
+    );
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
 fn yahoo_error_and_cancellation_leave_no_publication() {
     let root = tempfile::tempdir().unwrap();
     for (responses, expected) in [

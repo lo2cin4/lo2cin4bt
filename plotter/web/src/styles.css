@@ -462,16 +462,15 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
   background: rgba(255, 255, 255, 0.035);
 
-  color: var(--white);
-
   font-size: 11px;
 
   font-weight: 700;
 
-  text-decoration: none;
+}
 
+.sidebar-cta-community-buttons a,
+.nav-link {
   transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
-
 }
 
 
@@ -544,6 +543,8 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
 
 
+.sidebar-cta-community-buttons a,
+
 .nav-link,
 
 .subnav-link,
@@ -562,19 +563,19 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
 .nav-link {
 
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
   padding: 8px 11px;
 
   border-radius: 10px;
-
-  background: transparent;
 
   border: 1px solid transparent;
 
   color: var(--ink);
 
   font-size: 13.5px;
-
-  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 
 }
 
@@ -5552,8 +5553,7 @@ a.ghost-button { text-decoration: none; }
     gap: 6px;
   }
   .app-sidebar .nav-link {
-    display: grid;
-    place-items: center;
+    justify-content: center;
     min-height: 44px;
     padding: 3px;
     text-align: center;
@@ -5927,7 +5927,7 @@ a.ghost-button { text-decoration: none; }
 .page-loading, .inline-loading { align-items: center; gap: 8px; }
 .page-loading { display: flex; justify-content: center; }
 .inline-loading { display: inline-flex; }
-.page-loading::before, .inline-loading::before {
+.nav-spinner, .page-loading::before, .inline-loading::before {
   content: "";
   box-sizing: border-box;
   width: 14px;
@@ -5938,6 +5938,7 @@ a.ghost-button { text-decoration: none; }
   border-radius: 50%;
   animation: terminal-spin .75s linear infinite;
 }
+.nav-spinner { margin-left: auto; border-width: 1px; border-top-color: var(--gold-soft); }
 .page-loading::before { width: 16px; height: 16px; }
 .custom-select-search { width: calc(100% - 1rem); margin: .5rem; padding: .55rem .7rem; color: var(--white); background: var(--solid); border: var(--edge); border-radius: 6px; }
 .custom-select-wrap { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
@@ -5952,5 +5953,5 @@ a.ghost-button { text-decoration: none; }
     transform: none;
     background: var(--champagne);
   }
-  .page-loading::before, .inline-loading::before { animation: none; }
+  .nav-spinner, .page-loading::before, .inline-loading::before { animation: none; }
 }

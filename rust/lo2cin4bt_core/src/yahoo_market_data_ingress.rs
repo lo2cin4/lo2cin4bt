@@ -84,10 +84,21 @@ pub enum YahooChartError {
     EmptyResult,
     #[error("yahoo chart returned no valid OHLCV bars")]
     EmptyBars,
-    #[error("yahoo chart bar at index {index} has invalid OHLCV: {reason}")]
-    InvalidBar { index: usize, reason: String },
-    #[error("yahoo chart timestamps are not strictly increasing at index {index}")]
-    NonIncreasingTimestamp { index: usize },
+    #[error("yahoo chart bar for {symbol} on {date} (index {index}) has invalid OHLCV: {reason}")]
+    InvalidBar {
+        symbol: String,
+        date: String,
+        index: usize,
+        reason: String,
+    },
+    #[error(
+        "yahoo chart timestamps for {symbol} on {date} (index {index}) are not strictly increasing"
+    )]
+    NonIncreasingTimestamp {
+        symbol: String,
+        date: String,
+        index: usize,
+    },
     #[error("yahoo chart invalid corporate action: {0}")]
     InvalidCorporateAction(String),
 }
@@ -311,21 +322,15 @@ fn parse_utc_seconds(raw: i64, context: &str) -> Result<DateTime<Utc>, YahooChar
         .ok_or_else(|| YahooChartError::PayloadInvalid(format!("invalid unix timestamp {raw} in {context}")))
 }
 
-fn extract_optional_f64(value: &Value, index: usize, field: &str) -> Result<Option<f64>, YahooChartError> {
+fn extract_optional_f64(value: &Value, field: &str) -> Result<Option<f64>, String> {
     if value.is_null() {
         return Ok(None);
     }
     let Some(num) = value.as_f64() else {
-        return Err(YahooChartError::InvalidBar {
-            index,
-            reason: format!("{field} is not numeric"),
-        });
+        return Err(format!("{field} is not numeric"));
     };
     if !num.is_finite() {
-        return Err(YahooChartError::InvalidBar {
-            index,
-            reason: format!("{field} is non-finite"),
-        });
+        return Err(format!("{field} is non-finite"));
     }
     Ok(Some(num))
 }
@@ -564,26 +569,44 @@ pub fn decode_yahoo_chart_payload(
     let mut prev_ts: Option<DateTime<Utc>> = None;
     let mut skipped_all_null_rows = 0usize;
 
-    for idx in 0..timestamps.len() {
-        let raw_ts = timestamps[idx].as_i64().ok_or_else(|| {
-            YahooChartError::InvalidBar {
-                index: idx,
-                reason: "timestamp is not an integer".into(),
-            }
+    for (idx, raw) in timestamps.iter().enumerate() {
+        let timestamp = raw
+            .as_i64()
+            .and_then(|secs| DateTime::from_timestamp(secs, 0));
+        let date = || {
+            timestamp
+                .map(|ts| ts.date_naive().to_string())
+                .unwrap_or_else(|| format!("ts={raw}"))
+        };
+        let invalid_bar = |reason| YahooChartError::InvalidBar {
+            symbol: expected_symbol.to_owned(),
+            date: date(),
+            index: idx,
+            reason,
+        };
+        let ts = timestamp.ok_or_else(|| {
+            invalid_bar(if raw.is_i64() {
+                "timestamp is outside the UTC date range".into()
+            } else {
+                "timestamp is not an integer".into()
+            })
         })?;
-        let ts = parse_utc_seconds(raw_ts, "timestamp")?;
-        if let Some(prev) = prev_ts {
-            if ts <= prev {
-                return Err(YahooChartError::NonIncreasingTimestamp { index: idx });
-            }
+        if prev_ts.is_some_and(|prev| ts <= prev) {
+            return Err(YahooChartError::NonIncreasingTimestamp {
+                symbol: expected_symbol.to_owned(),
+                date: date(),
+                index: idx,
+            });
         }
         prev_ts = Some(ts);
 
-        let o = extract_optional_f64(&opens[idx], idx, "open")?;
-        let h = extract_optional_f64(&highs[idx], idx, "high")?;
-        let l = extract_optional_f64(&lows[idx], idx, "low")?;
-        let c = extract_optional_f64(&closes[idx], idx, "close")?;
-        let v = extract_optional_f64(&volumes[idx], idx, "volume")?;
+        let number =
+            |value: &Value, field: &str| extract_optional_f64(value, field).map_err(invalid_bar);
+        let o = number(&opens[idx], "open")?;
+        let h = number(&highs[idx], "high")?;
+        let l = number(&lows[idx], "low")?;
+        let c = number(&closes[idx], "close")?;
+        let v = number(&volumes[idx], "volume")?;
 
         let all_null = o.is_none() && h.is_none() && l.is_none() && c.is_none() && v.is_none();
         if all_null {
@@ -593,51 +616,35 @@ pub fn decode_yahoo_chart_payload(
                     continue;
                 }
                 YahooNullBarPolicy::RejectAnyNull => {
-                    return Err(YahooChartError::InvalidBar {
-                        index: idx,
-                        reason: "OHLCV row is null".into(),
-                    });
+                    return Err(invalid_bar("OHLCV row is null".into()));
                 }
             }
         }
 
         let (Some(open), Some(high), Some(low), Some(close), Some(volume)) = (o, h, l, c, v) else {
-            return Err(YahooChartError::InvalidBar {
-                index: idx,
-                reason: "partial null OHLCV bar".into(),
-            });
+            return Err(invalid_bar("partial null OHLCV bar".into()));
         };
 
         if low <= 0.0 || open <= 0.0 || high <= 0.0 || close <= 0.0 {
-            return Err(YahooChartError::InvalidBar {
-                index: idx,
-                reason: "OHLC prices must be strictly positive".into(),
-            });
+            return Err(invalid_bar("OHLC prices must be strictly positive".into()));
         }
         if low > open || low > close || high < open || high < close || low > high {
-            return Err(YahooChartError::InvalidBar {
-                index: idx,
-                reason: format!(
-                    "OHLC envelope violated (o={open}, h={high}, l={low}, c={close})"
-                ),
-            });
+            return Err(invalid_bar(format!(
+                "OHLC envelope violated (o={open}, h={high}, l={low}, c={close})"
+            )));
         }
         if volume < 0.0 {
-            return Err(YahooChartError::InvalidBar {
-                index: idx,
-                reason: format!("negative volume {volume}"),
-            });
+            return Err(invalid_bar(format!("negative volume {volume}")));
         }
 
         let adj_close = match adjcloses {
             Some(arr) => {
-                let val = extract_optional_f64(&arr[idx], idx, "adjclose")?;
+                let val = number(&arr[idx], "adjclose")?;
                 if let Some(a) = val {
                     if a <= 0.0 {
-                        return Err(YahooChartError::InvalidBar {
-                            index: idx,
-                            reason: format!("adjclose must be strictly positive, got {a}"),
-                        });
+                        return Err(invalid_bar(format!(
+                            "adjclose must be strictly positive, got {a}"
+                        )));
                     }
                 }
                 val
@@ -991,56 +998,69 @@ mod tests {
     }
 
     #[test]
-    fn fails_closed_on_provider_error_partial_null_and_ohlc_violation() {
+    fn fails_closed_on_provider_error() {
         let provider_err = r#"{"chart":{"result":null,"error":{"code":"Not Found","description":"No data found"}}}"#;
         assert!(matches!(
             decode_yahoo_chart_payload(provider_err, "BAD", YahooNullBarPolicy::RejectAnyNull),
             Err(YahooChartError::ProviderError { .. })
         ));
+    }
 
-        let partial_null = r#"{
-            "chart": {
-                "result": [{
-                    "meta": {"symbol": "SPY"},
-                    "timestamp": [1704205800],
-                    "indicators": {
-                        "quote": [{
-                            "open": [100.0], "high": [105.0], "low": [99.0],
-                            "close": [null], "volume": [1000]
-                        }]
-                    }
-                }],
-                "error": null
+    #[test]
+    fn invalid_bars_report_requested_symbol_utc_date_index_and_reason() {
+        for (field, value, reason) in [
+            ("open", Value::from(468.16), "OHLC envelope violated"),
+            ("close", Value::from(471.20), "OHLC envelope violated"),
+            ("low", Value::from(0), "OHLC prices must be strictly positive"),
+            ("close", Value::Null, "partial null OHLCV bar"),
+            ("volume", Value::from(-1), "negative volume -1"),
+            ("volume", Value::from("bad"), "volume is not numeric"),
+        ] {
+            let mut payload: Value = serde_json::from_str(sample_payload()).unwrap();
+            payload["chart"]["result"][0]["indicators"]["quote"][0][field][1] = value;
+            let json = payload.to_string();
+            for policy in [
+                YahooNullBarPolicy::RejectAnyNull,
+                YahooNullBarPolicy::SkipAllNullPlaceholders,
+            ] {
+                let error = decode_yahoo_chart_payload(&json, "XLK", policy).unwrap_err();
+                assert!(matches!(error, YahooChartError::InvalidBar { index: 1, .. }));
+                let prefix = "yahoo chart bar for XLK on 2024-01-03 (index 1) has invalid OHLCV";
+                assert!(error.to_string().starts_with(&format!("{prefix}: {reason}")), "{error}");
             }
-        }"#;
-        assert!(matches!(
-            decode_yahoo_chart_payload(
-                partial_null,
-                "SPY",
-                YahooNullBarPolicy::SkipAllNullPlaceholders
-            ),
-            Err(YahooChartError::InvalidBar { index: 0, .. })
-        ));
+        }
+    }
 
-        let bad_envelope = r#"{
-            "chart": {
-                "result": [{
-                    "meta": {"symbol": "SPY"},
-                    "timestamp": [1704205800],
-                    "indicators": {
-                        "quote": [{
-                            "open": [100.0], "high": [98.0], "low": [99.0],
-                            "close": [100.0], "volume": [1000]
-                        }]
-                    }
-                }],
-                "error": null
-            }
-        }"#;
-        assert!(matches!(
-            decode_yahoo_chart_payload(bad_envelope, "SPY", YahooNullBarPolicy::RejectAnyNull),
-            Err(YahooChartError::InvalidBar { index: 0, .. })
-        ));
+    #[test]
+    fn non_increasing_timestamp_reports_the_offending_row() {
+        let mut payload: Value = serde_json::from_str(sample_payload()).unwrap();
+        for (seconds, date) in [(1704292200, "2024-01-03"), (1704205800, "2024-01-02")] {
+            payload["chart"]["result"][0]["timestamp"][2] = seconds.into();
+            let error =
+                decode_yahoo_chart_payload(&payload.to_string(), "SPY", YahooNullBarPolicy::RejectAnyNull)
+                    .unwrap_err();
+            assert!(matches!(
+                error,
+                YahooChartError::NonIncreasingTimestamp { index: 2, .. }
+            ));
+            assert_eq!(
+                error.to_string(),
+                format!("yahoo chart timestamps for SPY on {date} (index 2) are not strictly increasing")
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_timestamp_reports_raw_value_instead_of_a_date() {
+        for raw in [Value::Null, Value::from(i64::MAX)] {
+            let mut payload: Value = serde_json::from_str(sample_payload()).unwrap();
+            payload["chart"]["result"][0]["timestamp"][1] = raw.clone();
+            let error =
+                decode_yahoo_chart_payload(&payload.to_string(), "SPY", YahooNullBarPolicy::RejectAnyNull)
+                    .unwrap_err();
+            let location = format!("SPY on ts={raw} (index 1)");
+            assert!(error.to_string().contains(&location), "{error}");
+        }
     }
 
     #[test]
