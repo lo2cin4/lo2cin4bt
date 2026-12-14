@@ -161,6 +161,9 @@ fn is_calendar_overlay_request(request: &EngineRequestV2) -> bool {
         return allocation_method == Some("calendar_event_overlay")
             && request.simulation.cash_quantity_capability.as_ref().is_none_or(|c| c["schema_version"]=="cash_quantity_execution.v4");
     }
+    if allocation_method == Some("event_tranches") {
+        return request.simulation.execution.is_some();
+    }
     let is_overlay_allocation = matches!(
         allocation_method,
         Some("calendar_event_overlay" | "fixed_weights")

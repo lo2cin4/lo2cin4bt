@@ -357,6 +357,9 @@ pub(super) fn apply_workflow_history_window(
         } else if !delayed_static_cash_hold(request)
             && !(request.data_requirements.start_policy.as_deref() == Some("common_available")
                 && (reference_policy == "decision_completed_close"
+                    // The tranche driver checks the actual first-open orders
+                    // and permits bootstrap only when there are none.
+                    || request.simulation.execution.is_some()
                     || (request.simulation.cash_quantity_capability.as_ref()
                         .is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4")
                         && (matches!(classify_runtime_route(request), Ok(RuntimeRoute::ResetTimer))

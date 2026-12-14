@@ -87,6 +87,12 @@ impl<'a> RoleAnalysis<'a> {
 
     fn record_raw(&mut self, root: &str, raw: &str, reason: impl Into<String>) {
         let raw = normalize(raw);
+        if self.request.data_requirements.panel_pit.as_ref().is_some_and(|p|p.contains(&raw)) {
+            self.reasons.push(StrategyInputRoleReasonV1 {
+                root: root.to_string(), role: "required_panel".into(), target: raw, reason: reason.into()
+            });
+            return;
+        }
         if self.reference_ids.contains(&raw) {
             self.record_reference(root, &raw, reason);
             return;
@@ -508,6 +514,8 @@ fn analyze_structure<'a>(
                 .iter()
                 .map(|field| (*field).to_string())
                 .chain(reference_ids.iter().cloned())
+                .chain(request.data_requirements.panel_pit.iter()
+                    .flat_map(|p|p.fields.keys().cloned().chain(std::iter::once("pit_active".into()))))
                 .collect::<Vec<_>>();
             match DependencyPlan::from_specs(&market_fields, &initial_fields, &specs) {
                 Ok(plan) => {

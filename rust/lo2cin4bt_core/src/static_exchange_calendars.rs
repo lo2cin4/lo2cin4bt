@@ -2,7 +2,7 @@
 //!
 //! Eliminates runtime Python `exchange_calendars` initialization overhead by
 //! embedding build-time compiled UTC session windows (`XNYS`, `XKRX`, `XHKG`)
-//! alongside analytic `CRYPTO_24_7` UTC-day windows. Every embedded CSV is
+//! alongside analytic `XBSP` equities and `CRYPTO_24_7` UTC-day windows. Every embedded CSV is
 //! SHA-256 verified against `data/static_calendars/manifest.json` and queried
 //! via `O(log N)` binary search with fail-closed coverage checks.
 
@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod xbsp;
+
 const MANIFEST_JSON: &str = include_str!("../data/static_calendars/manifest.json");
 const XNYS_CSV: &str = include_str!("../data/static_calendars/XNYS.csv");
 const XKRX_CSV: &str = include_str!("../data/static_calendars/XKRX.csv");
@@ -21,7 +23,7 @@ const XHKG_CSV: &str = include_str!("../data/static_calendars/XHKG.csv");
 
 pub const STATIC_CALENDAR_SCHEMA_VERSION: &str = "static_exchange_calendars.v1";
 
-pub const SUPPORTED_STATIC_CALENDAR_IDS: [&str; 4] = ["XNYS", "XKRX", "XHKG", "CRYPTO_24_7"];
+pub const SUPPORTED_STATIC_CALENDAR_IDS: [&str; 5] = ["XNYS", "XKRX", "XHKG", "XBSP", "CRYPTO_24_7"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StaticCalendarId {
@@ -31,6 +33,8 @@ pub enum StaticCalendarId {
     Xkrx,
     #[serde(rename = "XHKG")]
     Xhkg,
+    #[serde(rename = "XBSP")]
+    Xbsp,
     #[serde(rename = "CRYPTO_24_7")]
     Crypto247,
 }
@@ -41,6 +45,7 @@ impl StaticCalendarId {
             "XNYS" => Ok(Self::Xnys),
             "XKRX" => Ok(Self::Xkrx),
             "XHKG" => Ok(Self::Xhkg),
+            "XBSP" => Ok(Self::Xbsp),
             "CRYPTO_24_7" => Ok(Self::Crypto247),
             other => Err(StaticCalendarError::UnknownCalendar(other.to_string())),
         }
@@ -51,6 +56,7 @@ impl StaticCalendarId {
             Self::Xnys => "XNYS",
             Self::Xkrx => "XKRX",
             Self::Xhkg => "XHKG",
+            Self::Xbsp => "XBSP",
             Self::Crypto247 => "CRYPTO_24_7",
         }
     }
@@ -60,6 +66,7 @@ impl StaticCalendarId {
             Self::Xnys => "America/New_York",
             Self::Xkrx => "Asia/Seoul",
             Self::Xhkg => "Asia/Hong_Kong",
+            Self::Xbsp => "America/Sao_Paulo",
             Self::Crypto247 => "UTC",
         }
     }
@@ -306,6 +313,10 @@ fn table_for(id: StaticCalendarId) -> Option<&'static LoadedStaticTable> {
         StaticCalendarId::Xhkg => {
             static TABLE: OnceLock<LoadedStaticTable> = OnceLock::new();
             Some(TABLE.get_or_init(|| load_table("XHKG", XHKG_CSV)))
+        }
+        StaticCalendarId::Xbsp => {
+            static TABLE: OnceLock<LoadedStaticTable> = OnceLock::new();
+            Some(TABLE.get_or_init(xbsp::compile))
         }
         StaticCalendarId::Crypto247 => None,
     }

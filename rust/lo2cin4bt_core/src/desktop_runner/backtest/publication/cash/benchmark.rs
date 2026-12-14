@@ -97,6 +97,10 @@ pub(in crate::desktop_runner::backtest::publication) fn prepare(
     } else {
         legacy_hold_config(config, primary, declaration)?
     };
+    // A static benchmark shares the price seal and costs, never strategy
+    // disclosures, membership or factor inputs.
+    hold.as_object_mut().unwrap().remove("execution");
+    hold["data"].as_object_mut().unwrap().remove("panel_pit");
     let cap = &mut hold["simulation"]["cash_quantity_capability"];
     if explicit {
         cap["raw_price_source"]["execution_price_field"] = json!("close");
@@ -172,6 +176,7 @@ pub(in crate::desktop_runner::backtest::publication) fn prepare(
         Some((path, manifest))
     } else {
         request["data_requirements"] = primary["data_requirements"].clone();
+        request["data_requirements"].as_object_mut().unwrap().remove("panel_pit");
         None
     };
     let (bundle, manifest) = external_source
@@ -265,6 +270,7 @@ fn legacy_hold_config(
 
 fn comparison_terms(request: &Value) -> Value {
     let mut sim = super::super::benchmark::comparison_terms(request);
+    sim.as_object_mut().unwrap().remove("execution");
     sim.as_object_mut()
         .unwrap()
         .remove("perpetual_execution_spec");

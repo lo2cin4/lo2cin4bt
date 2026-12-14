@@ -1149,7 +1149,7 @@ impl ExecutionMatcher {
         &mut self,
         event: MatchingEvent,
     ) -> Result<ActivationOutcome, MatcherError> {
-        self.activate_internal(event, false)
+        self.activate_internal(event, false, None)
     }
 
     /// Consume an execution bar's own open as the outcome for orders activated
@@ -1159,13 +1159,25 @@ impl ExecutionMatcher {
         &mut self,
         event: MatchingEvent,
     ) -> Result<ActivationOutcome, MatcherError> {
-        self.activate_internal(event, true)
+        self.activate_internal(event, true, None)
+    }
+
+    /// A request-bound impact quote applies to this activation only. Prior
+    /// reservations retain their reference quote, never the future fill price.
+    pub(crate) fn activate_with_impact(&mut self, event: MatchingEvent, nano_bps: Atom)
+        -> Result<ActivationOutcome, MatcherError> {
+        self.ensure_journal_healthy()?;
+        if self.journal.is_some() || !(0..10_000_000_000_000).contains(&nano_bps) {
+            return Err(MatcherError::InvalidValue);
+        }
+        self.activate_internal(event, true, Some(nano_bps))
     }
 
     fn activate_internal(
         &mut self,
         event: MatchingEvent,
         allow_fill_at_activation: bool,
+        impact: Option<Atom>,
     ) -> Result<ActivationOutcome, MatcherError> {
         let matching_domain = self.matching_domain_key(&event.event_id);
         let matching_payload = self.matching_payload(&event);
@@ -1249,10 +1261,10 @@ impl ExecutionMatcher {
                 continue;
             }
             let allowed = remaining.min(capacity_left);
-            let execution_price = effective_price(
+            let execution_price = effective_price_nano_bps(
                 event.raw_price,
                 order.side,
-                self.cost_model.slippage.bps,
+                impact.unwrap_or(self.cost_model.slippage.bps * 1_000_000_000),
                 self.config.scales.price_increment,
             )?;
             let other_cash = planning_reserved_buy_cash
@@ -1671,17 +1683,25 @@ pub(crate) fn effective_price(
     slippage_bps: Atom,
     price_increment: Atom,
 ) -> Result<Atom, MatcherError> {
+    effective_price_nano_bps(raw_price, side, slippage_bps.checked_mul(1_000_000_000)
+        .ok_or(MatcherError::InvalidValue)?, price_increment)
+}
+
+pub(crate) fn effective_price_nano_bps(
+    raw_price: Atom, side: Side, nano_bps: Atom, price_increment: Atom,
+) -> Result<Atom, MatcherError> {
+    const DENOM: i128 = 10_000_000_000_000;
     let factor = match side {
-        Side::Buy => 10_000_i128.checked_add(slippage_bps as i128),
-        Side::Sell => 10_000_i128.checked_sub(slippage_bps as i128),
+        Side::Buy => DENOM.checked_add(nano_bps as i128),
+        Side::Sell => DENOM.checked_sub(nano_bps as i128),
     }
     .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
     let product = (raw_price as i128)
         .checked_mul(factor)
         .ok_or(MatcherError::Reducer(ReducerError::Overflow))?;
     let adjusted = match side {
-        Side::Buy => (product + 9_999) / 10_000,
-        Side::Sell => product / 10_000,
+        Side::Buy => (product + DENOM - 1) / DENOM,
+        Side::Sell => product / DENOM,
     };
     if price_increment <= 0 {
         return Err(MatcherError::InvalidValue);

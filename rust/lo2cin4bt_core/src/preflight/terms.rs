@@ -424,7 +424,7 @@ fn validate_calendar_window_start(
 ) -> Result<(), Diagnostic> {
     use chrono::{DateTime, Datelike, Utc};
     let start = raw.trim();
-    if start.is_empty() || !matches!(calendar, "XNYS" | "XKRX" | "CRYPTO_24_7") {
+    if start.is_empty() || !matches!(calendar, "XNYS" | "XKRX" | "XBSP" | "CRYPTO_24_7") {
         return Ok(());
     }
     let invalid = || {

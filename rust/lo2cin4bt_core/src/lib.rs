@@ -78,6 +78,8 @@ pub(crate) mod runtime_projection_interval;
 mod runtime_route;
 pub mod selection;
 mod cross_sectional;
+pub mod panel_pit;
+pub mod execution_policy;
 pub mod session_labels;
 mod session_progress;
 pub mod signal_timeline;

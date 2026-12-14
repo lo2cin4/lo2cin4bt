@@ -123,15 +123,30 @@ fn run_matrix(root: &Path, c: &Value, id: &str) -> Result<(Value, Value, Value),
 }
 
 fn inverse_config(root: &Path) -> Value {
-    use crate::static_exchange_calendars::{static_is_trading_day, StaticCalendarId};
+    inverse_config_for(
+        root,
+        crate::static_exchange_calendars::StaticCalendarId::Xnys,
+        ["AAA", "BBB"],
+    )
+}
+
+fn inverse_config_for(
+    root: &Path,
+    calendar: crate::static_exchange_calendars::StaticCalendarId,
+    symbols: [&str; 2],
+) -> Value {
+    use crate::static_exchange_calendars::static_is_trading_day;
     let mut c = config();
+    c["universe"]["symbols"] = json!(symbols);
+    c["data"]["bar_time"]["session_model"]["calendar_id"] = json!(calendar.as_str());
+    c["data"]["bar_time"]["session_model"]["timezone"] = json!(calendar.timezone());
     let mut files = json!({});
-    for (symbol, step) in [("AAA", 5), ("BBB", 11)] {
+    for (symbol, step) in symbols.into_iter().zip([5, 11]) {
         let mut csv = String::from("Date,Open,High,Low,Close,Adj Close,Volume\n");
         let mut d = NaiveDate::from_ymd_opt(2023, 11, 16).unwrap();
         let mut i = 0;
         while d <= NaiveDate::from_ymd_opt(2024, 2, 6).unwrap() {
-            if static_is_trading_day(StaticCalendarId::parse_strict("XNYS").unwrap(), d).unwrap() {
+            if static_is_trading_day(calendar, d).unwrap() {
                 let price = 100 + (i * step) % 17;
                 csv.push_str(&format!("{d},{price},120,90,{price},{price},1000\n"));
                 i += 1;
@@ -147,6 +162,38 @@ fn inverse_config(root: &Path) -> Value {
 
 pub(super) fn golden_fixture(root: &Path) {
     run_matrix(root, &inverse_config(root), "weights-matrix").unwrap();
+}
+
+#[test]
+fn xbsp_local_matrix_preflight_seal_and_month_end() {
+    use crate::static_exchange_calendars::StaticCalendarId;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut c = inverse_config_for(root, StaticCalendarId::Xbsp, ["PETR3", "PETR4"]);
+    c["simulation"]["account"]["base_currency"] = json!("BRL");
+    let (_, audit, receipts) = run_matrix(root, &c, "xbsp").unwrap();
+    assert_eq!(audit.as_object().unwrap().len(), 2);
+    for (id, decisions) in audit.as_object().unwrap() {
+        assert_eq!(decisions[1]["signal"], "2023-12-28");
+        assert!(decisions[1]["weights"]["PETR3"].is_number());
+        assert!(decisions[1]["weights"]["PETR4"].is_number());
+        let days = receipts[id]["daily"].as_array().unwrap();
+        assert!(days.iter().all(|row| row["date"] != "2023-12-29"));
+        assert!(days.iter().any(|row| row["date"] == "2024-01-25"));
+    }
+    let rejected = |config: &Value| {
+        strategy_compiler::compile(
+            config.to_string().as_bytes(),
+            crate::strategy_compiler::AdmissionIntent::NewRun,
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    let mut wrong = c.clone();
+    wrong["data"]["bar_time"]["session_model"]["timezone"] = json!("UTC");
+    assert!(rejected(&wrong).contains("America/Sao_Paulo"));
+    c["universe"]["symbols"] = json!(["PETR3", "PETR3.SA"]);
+    assert!(rejected(&c).contains("duplicate XBSP listing"));
 }
 
 #[test]

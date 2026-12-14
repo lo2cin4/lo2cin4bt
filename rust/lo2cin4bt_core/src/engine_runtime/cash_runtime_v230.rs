@@ -3473,7 +3473,11 @@ pub(super) fn publish_financial_artifact<'a>(
                 seed_key: request.request_id.clone(),
                 build_key: request.request_hash.clone(),
                 account_scope: identity.account_id.clone(),
-                cost_scope: "request_bound_fixed_bps_slippage".into(),
+                cost_scope: if request.simulation.cost_model.is_some() {
+                    "request_bound_liquidity_impact"
+                } else {
+                    "request_bound_fixed_bps_slippage"
+                }.into(),
                 reservation_scope: "single_candidate_prior_capacity_ioc".into(),
             },
             expected_financial_digest: financial_digest.clone(),

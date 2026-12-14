@@ -815,6 +815,12 @@ pub(super) fn capture_evidence(
             let session = required_string(batch, row, spec, "session_label")?;
             let open = required_timestamp(batch, row, spec, "open_timestamp")?;
             let close = required_timestamp(batch, row, spec, "close_timestamp")?;
+            if calendar_id == "XBSP" {
+                crate::static_exchange_calendars::xbsp::validate_session(
+                    session, open, close, required_string(batch, row, spec, "session_kind")?,
+                    last_order_keys.get("session:XBSP").map(|(_, label)| label.as_str()),
+                )?;
+            }
             validate_scoped_order(
                 last_order_keys,
                 format!("session:{calendar_id}"),

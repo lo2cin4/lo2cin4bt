@@ -172,6 +172,39 @@
             "null"
           ]
         },
+        "panel_pit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256",
+            "fields"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "fields": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^pit_[a-z0-9_]+$",
+                "not": {
+                  "const": "pit_active"
+                }
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
         "sealed_bundle_reuse": {
           "type": "object",
           "required": [
@@ -266,7 +299,7 @@
         },
         "calendar": {
           "description": "Default month-end calendar for computed fields. Execution sessions use bar_time.",
-          "enum": ["CRYPTO_24_7", "XNYS", "XHKG", "WEEKDAY_ONLY", "EXPLICIT"]
+          "enum": ["CRYPTO_24_7", "XNYS", "XHKG", "XBSP", "WEEKDAY_ONLY", "EXPLICIT"]
         },
         "asset_calendars": {
           "type": "object",
@@ -276,6 +309,7 @@
               "CRYPTO_24_7",
               "XNYS",
               "XHKG",
+              "XBSP",
               "WEEKDAY_ONLY",
               "EXPLICIT"
             ]
@@ -824,6 +858,7 @@
             "calendar_event_overlay",
             "inverse_volatility",
             "periodic_weights",
+            "event_tranches",
             "fixed_expiry_breakout"
           ]
         },
@@ -844,7 +879,9 @@
     },
     "rebalance": {
       "type": "object",
+      "allOf": [{"if":{"required":["partial_adjustment_rate"]},"then":{"not":{"anyOf":[{"required":["adjustment_fraction"]},{"required":["initial_entry"]}]}}}],
       "properties": {
+        "partial_adjustment_rate": {"type":"number","exclusiveMinimum":0,"maximum":1,"description":"Fraction of drifted-to-target distance, including initial entry."},
         "force_rebalance_on_unchanged_membership": {"type":"boolean","description":"True restores the scheduled targets even for unchanged signed membership. False suppresses unchanged membership. Omit for ordinary scheduled execution."},
         "adjustment_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 1},
         "event_window": {"$ref":"#/$defs/eventWindow"},
@@ -861,6 +898,107 @@
              "offset_days":{"type":"array","minItems":1,"items":{"type":"integer","minimum":-2147483648,"maximum":2147483647}},
              "same_week":{"type":"boolean"},"same_month":{"type":"boolean"}}}}}}
         ]}
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "overlapping_tranches"
+      ],
+      "properties": {
+        "overlapping_tranches": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tranche_hold_sessions",
+            "events"
+          ],
+          "properties": {
+            "tranche_hold_sessions": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "events": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "tranche_id",
+                  "symbol",
+                  "available_at",
+                  "direction",
+                  "shares"
+                ],
+                "properties": {
+                  "tranche_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "symbol": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "available_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "UTC Z, strictly before entry open"
+                  },
+                  "direction": {
+                    "enum": [
+                      "long",
+                      "short"
+                    ]
+                  },
+                  "shares": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "cost_model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "liquidity_impact"
+      ],
+      "properties": {
+        "liquidity_impact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lookback_sessions",
+            "base_bps",
+            "impact_coeff",
+            "cap_bps"
+          ],
+          "properties": {
+            "lookback_sessions": {
+              "type": "integer",
+              "minimum": 2
+            },
+            "base_bps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "impact_coeff": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "cap_bps": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "exclusiveMaximum": 10000
+            }
+          }
+        }
       }
     },
     "simulation": {

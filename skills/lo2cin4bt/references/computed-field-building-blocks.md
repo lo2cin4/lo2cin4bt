@@ -175,3 +175,14 @@ the causal reference quote, then round once to the venue lot increment.
 策略可在既有 `target.event_window` 使用 `exit_anchor: announced_end`，提交含 `event_id`、`published_at`、`start`、`end` 的公告修訂紀錄。每個決策收市只讀取此前已公布的最新修訂。入場拍賣落在開始日前一個官方交易日，退場拍賣使用當時鎖定的結束日。同一事件完成決策後不再排程。
 
 現金帳戶可選用 `simulation.account.idle_cash_interest_policy`。以 `rate_feature_id` 指向含顯式發布時間的封存外部欄位，單位為年化小數（精度至十億分之一），以 `day_count` 指定 ACT/360 或 ACT/365。引擎從評分期首列起，以上一收市前已公布且在有效期內的利率，按實際曆日數計算相鄰收市後自由現金的單利，下個交易日開市處理委託前入帳。首列沒有上一期，因此沒有期初利息。共用帳戶每期只入帳一次，金額按貨幣最小增量取最接近的偶數。支援即時交割的 v4／v5 共用帳。未啟用計息的設定維持原有帳本語義。
+
+### 截面資料與交易執行
+
+| 操作 | 使用方式 |
+| --- | --- |
+| `data.panel_pit` | 以相對路徑及 SHA-256 固定 `workspace/datasets/` 內的 `panel_pit.v1`。將 `fields` 中以 `pit_` 開頭的欄位名稱對應至指標。日線排名只使用正式收市時已知且生效的修訂，並按歷史成分股及退市時間篩選。 |
+| `execution.overlapping_tranches` | 股票保證金 v5 帳戶使用 `event_tranches`。每筆事件在 `available_at` 後首次開市獨立成交，入場日為第一日，在第 `tranche_hold_sessions` 個交易日收市平倉。 |
+| `cost_model.liquidity_impact` | 將固定滑點設為零，以先前完整交易日的平均成交金額、波動率及委託金額計算平方根衝擊，並按 `cap_bps` 設上限。 |
+| `rebalance.partial_adjustment_rate` | 每次依實際持倉與目標的差距調整指定比例，首次入場亦適用。不得同時設定 `adjustment_fraction` 或 `initial_entry`。 |
+
+巴西 B3 普通股票交易時段使用 `XBSP` 及 `America/Sao_Paulo`。日曆涵蓋 2016 至 2026 年。資料要求、帳戶限制及成交核對見[設定與契約](../../../docs/backtest-config-and-contracts.md#point-in-time-panels-and-historical-universe-constituents)。

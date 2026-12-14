@@ -1,7 +1,7 @@
 //! Deterministic exchange trading-day calendars and month-end detection.
 //!
-//! Supports five canonical calendars (`CRYPTO_24_7`, `WEEKDAY_ONLY`, `XNYS`,
-//! `XHKG`, `EXPLICIT`) plus per-calendar or per-symbol `extra_holidays` and
+//! Supports six canonical calendars (`CRYPTO_24_7`, `WEEKDAY_ONLY`, `XNYS`,
+//! `XHKG`, `XBSP`, `EXPLICIT`) plus per-calendar or per-symbol `extra_holidays` and
 //! `extra_trading_days` overrides.
 
 use std::collections::BTreeSet;
@@ -10,11 +10,13 @@ use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::engine_request::DataRequirementsV2;
+use crate::static_exchange_calendars::xbsp;
 
-pub const SUPPORTED_CALENDAR_IDS: [&str; 5] = [
+pub const SUPPORTED_CALENDAR_IDS: [&str; 6] = [
     "CRYPTO_24_7",
     "XNYS",
     "XHKG",
+    "XBSP",
     "WEEKDAY_ONLY",
     "EXPLICIT",
 ];
@@ -29,6 +31,8 @@ pub enum ExchangeCalendarId {
     Xnys,
     #[serde(rename = "XHKG")]
     Xhkg,
+    #[serde(rename = "XBSP")]
+    Xbsp,
     #[serde(rename = "EXPLICIT")]
     Explicit,
 }
@@ -41,6 +45,7 @@ impl ExchangeCalendarId {
             "WEEKDAY_ONLY" => Ok(Self::WeekdayOnly),
             "XNYS" => Ok(Self::Xnys),
             "XHKG" => Ok(Self::Xhkg),
+            "XBSP" => Ok(Self::Xbsp),
             "EXPLICIT" => Ok(Self::Explicit),
             other => Err(format!(
                 "unsupported exchange calendar id '{other}'; supported values: {}",
@@ -58,6 +63,7 @@ impl ExchangeCalendarId {
             "WEEKDAY_ONLY" => Some(Self::WeekdayOnly),
             "XNYS" | "NYSE" => Some(Self::Xnys),
             "XHKG" | "HKEX" => Some(Self::Xhkg),
+            "XBSP" => Some(Self::Xbsp),
             "EXPLICIT" => Some(Self::Explicit),
             _ => None,
         }
@@ -69,6 +75,7 @@ impl ExchangeCalendarId {
             Self::WeekdayOnly => "WEEKDAY_ONLY",
             Self::Xnys => "XNYS",
             Self::Xhkg => "XHKG",
+            Self::Xbsp => "XBSP",
             Self::Explicit => "EXPLICIT",
         }
     }
@@ -174,7 +181,21 @@ impl ExchangeCalendar {
             ExchangeCalendarId::WeekdayOnly | ExchangeCalendarId::Explicit => !is_weekend(date),
             ExchangeCalendarId::Xnys => !is_weekend(date) && !is_xnys_holiday(date),
             ExchangeCalendarId::Xhkg => !is_weekend(date) && !is_xhkg_holiday(date),
+            ExchangeCalendarId::Xbsp => xbsp::is_trading_day(date),
         }
+    }
+
+    /// Stop at the start of a bounded exchange calendar even if the caller
+    /// requests a lag or a previous period beyond its published coverage.
+    pub(crate) fn previous_session(&self, date: NaiveDate) -> Option<NaiveDate> {
+        let mut day = date.pred_opt()?;
+        while !self.is_trading_day(day) {
+            if self.id == ExchangeCalendarId::Xbsp && !xbsp::covered(day) {
+                return None;
+            }
+            day = day.pred_opt()?;
+        }
+        Some(day)
     }
 
     /// Require consecutive official sessions, including any calendar overrides.
@@ -188,7 +209,7 @@ impl ExchangeCalendar {
             }
             if let Some(prior) = previous {
                 let mut next = prior.succ_opt().ok_or("session overflow")?;
-                while !self.is_trading_day(next) {
+                while next < date && !self.is_trading_day(next) {
                     next = next.succ_opt().ok_or("session overflow")?;
                 }
                 if next != date {
@@ -244,6 +265,7 @@ impl ExchangeCalendar {
 pub fn validate_data_requirements_calendars(
     data_requirements: &DataRequirementsV2,
 ) -> Result<(), String> {
+    xbsp::validate_requirements(data_requirements)?;
     if let Some(calendar) = data_requirements.calendar.as_deref() {
         ExchangeCalendarId::parse_strict(calendar)
             .map_err(|err| format!("data_requirements.calendar: {err}"))?;

@@ -109,10 +109,7 @@ fn published_windows<'a>(
         if event.event_id.trim().is_empty() || start > end || !calendar.is_trading_day(end) {
             return Err(error("invalid announced event identity or dates"));
         }
-        let mut entry = start.pred_opt().ok_or_else(|| error("event date underflow"))?;
-        while !calendar.is_trading_day(entry) {
-            entry = entry.pred_opt().ok_or_else(|| error("event date underflow"))?;
-        }
+        let entry = calendar.previous_session(start).ok_or_else(|| error("event date underflow"))?;
         let published = parse_utc_nanos(&event.published_at).map_err(error)?;
         schedules.entry(event.event_id.clone()).or_default().push((published, entry.to_string(), event));
     }

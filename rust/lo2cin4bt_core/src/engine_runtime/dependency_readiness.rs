@@ -70,6 +70,8 @@ pub(super) fn admit_rank<F: AsRef<[f64]>>(
     }
     let rank_by = rank_by.trim().to_lowercase();
     for col in 0..cols {
+        if request.data_requirements.panel_pit.is_some() && fields.get("pit_active")
+            .and_then(|v|v.as_ref().get(row * cols + col)) == Some(&0.0) {continue;}
         let score = fields
             .get(&rank_by)
             .and_then(|values| values.as_ref().get(row * cols + col))

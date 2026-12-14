@@ -40,6 +40,7 @@ type CashPortfolioProof<'a> = (
     &'a BTreeMap<String, crate::cash_quantity::ReducerConfig>,
     &'a BTreeMap<String, crate::cash_quantity::ReducerSnapshot>,
     &'a [crate::cash_financial_artifact_writer::CashValuationSeriesRow],
+    &'a BTreeMap<String,Vec<SourceBar>>,
 );
 
 /// Validate actual cash events and NAV against the sealed raw source. This
@@ -61,7 +62,7 @@ pub(crate) fn validate_cash_account_projection<'a>(
     use crate::cash_quantity::cash_event_sink::verify_canonical_event_payload;
     let sink = journal.into().open().map_err(cash_validation_error)?;
     sink.validate_posting_ownership().map_err(cash_validation_error)?;
-    let configs = portfolio.map(|(configs, _, _)| configs.clone()).unwrap_or_else(|| BTreeMap::from([(config.identity.instrument.clone(), config.clone())]));
+    let configs = portfolio.map(|(configs, _, _, _)| configs.clone()).unwrap_or_else(|| BTreeMap::from([(config.identity.instrument.clone(), config.clone())]));
     let mut stock_policies=BTreeMap::new();let mut financial_stock=BTreeMap::new();
     for (symbol,cfg) in &configs {
         let mut policy=reinvestment_request.and_then(|request|request.simulation.cash_quantity_capability.as_ref())
@@ -88,6 +89,16 @@ pub(crate) fn validate_cash_account_projection<'a>(
         crate::stock_margin_source::same_session_directions(reinvestment_request.unwrap(),manifest,std::path::Path::new(root)).map_err(cash_validation_error)?
     }else{BTreeMap::new()};
     let mut stock_reservations:BTreeMap<String,StockReplayReservation>=BTreeMap::new();
+    let events=reinvestment_request.and_then(|r|r.simulation.execution.as_ref());
+    let impact_model=reinvestment_request.and_then(|r|r.simulation.cost_model.as_ref());
+    let splits=crate::execution_policy::split_history(stock);
+    let mut tranche_volume=BTreeMap::new();
+    let mut tranches=if let Some(exec)=events {
+        let (_,_,marks,bars)=portfolio.ok_or_else(||ResultValidationError("tranche evidence missing".into()))?;
+        let sessions=marks.iter().map(|row|sources.get(&row.source_row_id).map(|s|s.session_label.clone())
+            .ok_or_else(||ResultValidationError("tranche mark source missing".into()))).collect::<Result<Vec<_>,_>>()?;
+        Some(crate::execution_policy::tranches::Book::new(Some(exec),&sessions,bars,&config.scales).map_err(cash_validation_error)?)
+    } else {None};
     let mut last_completed_nav=config.initial_cash;
     let adjustment = reinvestment_request
         .map(|request| crate::rebalance_policy::RebalancePolicy::from_contract(&request.strategy.decision_plan.rebalance))
@@ -102,7 +113,7 @@ pub(crate) fn validate_cash_account_projection<'a>(
     let mut interest_due = interest_schedule.cloned().unwrap_or_default();
     let mut stock_borrow_due=std::collections::BTreeSet::new();
     let mut last_global_time = None;
-    let global_marks = portfolio.map(|(_, _, rows)| rows.iter().map(|row| (row.stable_mark_event_id.as_str(), row)).collect::<BTreeMap<_,_>>()).unwrap_or_default();
+    let global_marks = portfolio.map(|(_, _, rows, _)| rows.iter().map(|row| (row.stable_mark_event_id.as_str(), row)).collect::<BTreeMap<_,_>>()).unwrap_or_default();
     let mut global_mark_count = 0;
     let marks = rows.iter().map(|row| (row.stable_mark_event_id.as_str(), row)).collect::<BTreeMap<_, _>>();
     let fills = lineage.iter().map(|row| (row.fill_id.as_str(), row)).collect::<BTreeMap<_, _>>();
@@ -231,7 +242,11 @@ pub(crate) fn validate_cash_account_projection<'a>(
                             Some("decision_completed_close") if field == "close" && reference.session_label == source.session_label && prepared == activation => {},
                             _ => return Err(ResultValidationError("target reference policy/source differs".into())),
                         }
-                        if margin.is_some() {
+                        if events.is_some() {
+                            if target["reason"]!="event_tranches" || (field=="open")!=(target["reference_policy"]=="previous_completed_close") {
+                                return Err(ResultValidationError("tranche order timing differs".into()));
+                            }
+                        } else if margin.is_some() {
                             let selection=&target["selection"];
                             if target["reason"]=="stock_maintenance_reduce_only" {
                                 if field!="close" || target["target_weights"][&config.identity.instrument]!=serde_json::json!(0) || selection["maintenance_trigger"]["maintenance_breached"]!=true {return Err(ResultValidationError("stock maintenance target must be reduce-only published close".into()));}
@@ -298,7 +313,27 @@ pub(crate) fn validate_cash_account_projection<'a>(
                         return Err(ResultValidationError("cash fill exceeds prior completed source volume".into()));
                     }
                     let fee = number(&event.fee_decimal)?;
-                    if price != crate::cash_execution_matcher::effective_price(raw_atoms, side, cost.slippage.bps, config.scales.price_increment).map_err(cash_validation_error)?
+                    let expected_price=if let Some(model)=impact_model {
+                        let bars=portfolio.and_then(|p|p.3.get(&config.identity.instrument)).ok_or_else(||ResultValidationError("liquidity history missing".into()))?;
+                        let order=replay.order(&order_id()?).ok_or_else(||ResultValidationError("liquidity order missing".into()))?;
+                        let quote=model.liquidity_impact.quote(bars,splits.get(&config.identity.instrument),&source.session_label,order.requested,raw_atoms,&config.scales).map_err(cash_validation_error)?;
+                        if target.and_then(|t|t.get("liquidity_impact"))!=Some(&serde_json::json!(quote)) {
+                            return Err(ResultValidationError("liquidity evidence differs from sealed history".into()));
+                        }
+                        crate::cash_execution_matcher::effective_price_nano_bps(raw_atoms,side,quote.nano_bps(),config.scales.price_increment)
+                    }else{
+                        crate::cash_execution_matcher::effective_price(raw_atoms,side,cost.slippage.bps,config.scales.price_increment)
+                    }.map_err(cash_validation_error)?;
+                    if let Some(book)=&mut tranches {
+                        let total=tranche_volume.entry((config.identity.instrument.clone(),envelope.effective_time)).or_insert(0i128);
+                        *total+=i128::from(quantity);
+                        if *total>capacity {return Err(ResultValidationError("tranche executions exceed prior capacity".into()));}
+                        let selection=target.and_then(|t|t.get("selection")).ok_or_else(||ResultValidationError("missing tranche source".into()))?;
+                        let gross=price_quantity_to_money(price,quantity,&config.scales).map_err(cash_validation_error)?;
+                        book.fill(&source.session_label,open_fill,&config.identity.instrument,selection,
+                            if side==Side::Buy {quantity} else {-quantity},gross,fee).map_err(cash_validation_error)?;
+                    }
+                    if price != expected_price
                         || fee != crate::cash_execution_matcher::fill_fee(price, quantity, &config.scales, &cost.fee).map_err(cash_validation_error)? {
                         return Err(ResultValidationError("cash fill price/cost differs from raw source and request".into()));
                     }
@@ -529,6 +564,10 @@ pub(crate) fn validate_cash_account_projection<'a>(
                     }
                     if !stock_borrow_due.is_empty() {return Err(ResultValidationError("held short session borrow event missing".into()));}
                     last_completed_nav=wallet.equity().map_err(cash_validation_error)?;
+                    if let Some(book)=&tranches {
+                        book.reconcile(&source.session_label,global.positions.as_ref().unwrap(),&config.scales,config.initial_cash,
+                            wallet.cash(),last_completed_nav).map_err(cash_validation_error)?;
+                    }
                     global_mark_count += 1;
                 }
             }
@@ -538,7 +577,7 @@ pub(crate) fn validate_cash_account_projection<'a>(
     if !interest_due.is_empty() { return Err(ResultValidationError("cash interest event missing".into())); }
     if global_mark_count != global_marks.len() {return Err(ResultValidationError("portfolio common session coverage differs".into()));}
     let state = replays.get(&config.identity.instrument).ok_or_else(|| ResultValidationError("cash terminal instrument missing".into()))?.snapshot();
-    if let Some((_, terminals, _)) = portfolio {
+    if let Some((_, terminals, _, _)) = portfolio {
         for (symbol, expected) in terminals {
             let actual = replays.get(symbol).ok_or_else(|| ResultValidationError("cash terminal position missing".into()))?.snapshot();
             if !cash_terminals_match(&actual, expected) {
@@ -554,7 +593,7 @@ pub(crate) fn validate_cash_account_projection<'a>(
     let mut identity = serde_json::json!({"request_hash":request_hash,"source_hash":source_hash,"financial_digest":financial_digest,
         "identity":config.identity,"terminal_cash":state.cash,"terminal_quantity":state.position.quantity,
         "nav":rows.iter().map(|r|serde_json::json!([r.source_row_id,r.nav_atoms,r.cash_atoms,r.position_quantity_atoms])).collect::<Vec<_>>()});
-    if let Some((_, terminals, _)) = portfolio {
+    if let Some((_, terminals, _, _)) = portfolio {
         identity["positions"] = serde_json::json!(terminals.iter().map(|(symbol, state)| (symbol, serde_json::json!({"quantity":state.position.quantity,"basis":state.position.gross_basis,"fees":state.position.entry_fee_pool,"receivable":state.corporate_action_receivable_atoms,"realized":state.position.realized}))).collect::<BTreeMap<_,_>>());
     }
     Ok(ResultValidationReport { schema_version:RESULT_VALIDATION_SCHEMA_VERSION.into(),status:"valid".into(),result_schema_version:"cash_account_result.v1".into(),
@@ -961,7 +1000,7 @@ mod cash_projection_tests {
             &stock,
             false,
             Some(&settlement_policy),
-            Some((&configs, &terminals, &[])),
+            Some((&configs, &terminals, &[], &BTreeMap::new())),
             None,
             None, None,
         )

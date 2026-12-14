@@ -342,3 +342,103 @@ Input identity and availability remain the caller's responsibility. A
 declared symbol list does not establish historical membership. Supply a
 point-in-time eligibility condition for delistings and a genuine market-cap
 source. No prices, rates or capitalization values are backfilled.
+
+### Point-in-time panels and Historical Universe Constituents
+
+For daily ranks set `data.panel_pit` to an object with a repo-relative
+`path` under `workspace/datasets/`, the lowercase `sha256` of the exact file
+bytes and a nonempty `fields` map. For example, map `pit_earnings` to `eps`
+and `pit_size` to `market_cap`. Use the aliases in `selection.rank_by`,
+`selection.eligible`, computed inputs or `allocation.market_cap_field`.
+`pit_active` is reserved for membership. The compiler freezes the verified
+UTF-8 JSON in `data_requirements.panel_pit.source_json` for replay. The
+request size therefore increases with the size of the panel.
+
+The [panel file schema](../backtester/contracts/runtime/panel-pit-v1.schema.json)
+requires `schema_version` equal to `panel_pit.v1` and a nonempty `rows` array.
+Each row supplies a persistent `entity_id`, its current `symbol`, a
+`metric_name`, finite numeric `value`, ISO date `period_end`, UTC
+`first_known_at`, a string `revision_id` and Boolean `constituent_active`.
+UTC instants end in `Z` and support up to nine fractional digits.
+
+- Visibility begins at the later of `first_known_at` and optional
+  `effective_at`. The official session close is inclusive. The optional
+  `superseded_at` and the next visible revision are exclusive upper bounds.
+  Revision IDs must be unique within each entity, metric and reporting
+  period. The most recent visible period takes precedence over restatements
+  of older periods. An expired value stays missing until replaced.
+- Each visible row also declares the entity's membership and symbol as of
+  that instant. Simultaneous declarations must agree. A known
+  `delisted_at` removes the entity from that instant onward. Never change an
+  older row's membership to encode a later removal. Publish a dated row.
+  The ranker excludes inactive names even if another field has a finite
+  score. Missing panel observations remain missing.
+- Supply historical constituents and their price histories, including
+  securities that left the universe. A ticker cannot identify two issuers
+  on a single execution column. Panel eligibility cannot create missing
+  execution prices, settlement proceeds or corporate actions. A complete
+  source history remains the caller's responsibility.
+
+### B3 regular cash equities
+
+Use `XBSP`, `America/Sao_Paulo` and regular sessions. The versioned schedule
+covers 2016 through 2026. It includes the closing auction, historical
+daylight saving transitions, seasonal changes to the close and the late
+Ash Wednesday open. After-market sessions and derivatives are outside its
+scope. `PETR3` and `PETR3.SA` identify one listing. `PETR4` is a different
+share class. The IBrX 100 comparison key is `IBXX`. Supply its dated
+membership through the panel.
+
+External references include [B3's trading calendar](https://www.b3.com.br/pt_br/noticias/calendario-de-negociacao-da-b3-confira-o-funcionamento-da-bolsa-em-2026.htm),
+[the 2016 trading-hours notice](https://www.b3.com.br/pt_br/noticias/horarios-de-negociacao.htm),
+[the 2020 exceptions](https://www.b3.com.br/pt_br/noticias/funcionamento-da-b3-8AE490C97215B74E0172959F18F11323.htm)
+and [IANA's South America clock history](https://data.iana.org/time-zones/tzdb/southamerica).
+
+### Independent event lots
+
+Use `allocation_portfolio` with `allocation.method` equal to
+`event_tranches`, a daily stock margin v5 account and `fill_model.price`
+equal to `next_open`. The top-level `execution.overlapping_tranches` object
+owns a positive integer `tranche_hold_sessions` and an `events` array.
+Each event supplies a unique `tranche_id`, a declared `symbol`, positive
+whole `shares`, `direction` of `long` or `short`, and UTC `available_at`
+including the publication lag. Short trades require `risk.allow_short`.
+Leave signals, selection, computed fields, rebalance and timeline actions
+empty. Use zero borrow cost, no cash interest and no dividend reinvestment.
+
+The first official open strictly after availability is session one. A
+prior completed reference is required. A four-session lot exits at the
+fourth close. Events whose entry is in prehistory stay outside the score
+window. Lots maturing after the last session remain marked. Each order
+uses the shared matcher. Crossing zero produces two physical segments,
+each charged under the account's fee schedule. Insufficient capacity,
+incomplete fills, margin breaches and corporate actions affecting open
+lots fail the run. The account nets quantities. The rebalance audit retains
+gross and net exposure and separate entry, exit, fee and net P&L evidence.
+
+### Liquidity costs and gradual rebalancing
+
+For daily cash v4 or stock margin v5 rank, fixed or event portfolios, set
+both fixed slippage inputs to zero and disable dividend reinvestment.
+Declare top-level `cost_model.liquidity_impact` with `lookback_sessions`
+of at least two, positive `impact_coeff` and
+`0 <= base_bps < cap_bps < 10000`. An order needs one more prior close
+than the lookback. Use prehistory if needed. Missing, late or zero-volume
+inputs fail the order. The current session contributes only the raw fill
+quote when matching.
+
+The engine takes mean close times volume over completed sessions for ADV
+and the population standard deviation of daily split-adjusted simple
+returns for sigma. For each physical order it uses the requested quantity
+times the unimpacted execution price for notional. The adverse adjustment
+is `min(cap_bps, base_bps + impact_coeff * sigma * sqrt(notional / ADV))`.
+The matcher rounds to a billionth of a basis point and then to the adverse
+price tick. The audit retains the inputs and the uncoupled fee schedule
+continues to apply to actual fills.
+
+For gradual scheduled allocation or ranking, set
+`rebalance.partial_adjustment_rate` in (0, 1]. It replaces the pair
+`adjustment_fraction` and `initial_entry` and applies on every scheduled
+entry, including the first. The existing sizing engine blends from marked
+holdings before rounding to the quantity increment. With a 0.5 rate, a
+60/40 portfolio targeting 0/100 moves to 30/70 before rounding and costs.

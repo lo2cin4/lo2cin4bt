@@ -449,10 +449,7 @@ pub(crate) fn calendar_deviation(
     let selected = if !earlier_session_this_month {
         let mut lagged = session;
         for _ in 0..lag_sessions {
-            lagged = lagged.pred_opt().ok_or("missing lagged session")?;
-            while !calendar.is_trading_day(lagged) {
-                lagged = lagged.pred_opt().ok_or("missing lagged session")?;
-            }
+            lagged = calendar.previous_session(lagged).ok_or("missing lagged session")?;
         }
         lagged
     } else {

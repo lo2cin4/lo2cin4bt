@@ -515,6 +515,10 @@ pub(super) fn reference_ingress_logical_fields() -> Vec<LogicalField> {
 pub(crate) fn read_verified_session_window_authority(
     authority: &SessionWindowAuthorityInput,
 ) -> Result<BTreeMap<String, (i64, i64)>, String> {
+    use crate::static_exchange_calendars::xbsp;
+    if authority.calendar_id == "XBSP" && authority.rules_version != xbsp::VERSION {
+        return Err("XBSP session authority rules version differs".into());
+    }
     if !is_lower_hex_64(&authority.logical_rows_hash) {
         return Err("market_data_ingress_timeline_session_hash_invalid".to_string());
     }
@@ -587,7 +591,7 @@ pub(crate) fn read_verified_session_window_authority(
         .map_err(|error| format!("market_data_ingress_timeline_session_table_invalid: {error}"))?;
     let mut hasher = Sha256::new();
     start_logical_row_hash(&mut hasher, &spec)?;
-    let mut sessions = BTreeMap::new();
+    let mut sessions: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     let mut actual_rows = 0usize;
     for batch in reader {
         let batch = batch.map_err(|error| {
@@ -606,6 +610,12 @@ pub(crate) fn read_verified_session_window_authority(
             let label = required_string(&batch, row, &spec, "session_label")?.to_string();
             let open = required_timestamp(&batch, row, &spec, "open_timestamp")?;
             let close = required_timestamp(&batch, row, &spec, "close_timestamp")?;
+            if calendar == "XBSP" {
+                xbsp::validate_session(
+                    &label, open, close, required_string(&batch, row, &spec, "session_kind")?,
+                    sessions.last_key_value().map(|(key, _)| key.as_str()),
+                )?;
+            }
             if close <= open || sessions.insert(label, (open, close)).is_some() {
                 return Err("market_data_ingress_timeline_session_rows_invalid".to_string());
             }

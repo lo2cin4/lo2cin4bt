@@ -1,5 +1,7 @@
 //! Synthetic daily ingress through the native compiler, seal, cash matcher,
 //! independent validator and persisted financial evidence.
+mod portfolio;
+
 use super::{financial_evidence, nanos, partition_projection, valuations};
 use crate::desktop_runner::backtest::{compile_submission, ingress, publication, Submission};
 use crate::desktop_runner::{market_data_ingress, selected_replay::read_json, test_admission};

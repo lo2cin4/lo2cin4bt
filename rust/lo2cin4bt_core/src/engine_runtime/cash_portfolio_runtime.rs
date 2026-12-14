@@ -7,6 +7,15 @@ mod reporting;
 pub(in crate::engine_runtime) mod cash_sources;
 use crate::unified_target_intent::ExecutionPhase as Phase;
 use crate::cash_wallet::CashWallet;
+use crate::execution_policy::tranches::Book;
+
+struct PortfolioPolicies<'a> {
+    bars: &'a BTreeMap<String,Vec<SourceBar>>,
+    tranches: Book,
+    splits: crate::execution_policy::Splits,
+    consumed: BTreeMap<(String,i64),i64>,
+}
+
 
 pub(in crate::engine_runtime) struct PortfolioEvidenceSnapshot<'a> {
     canceled: &'a dyn Fn() -> bool,
@@ -211,7 +220,7 @@ fn s2_property_split_rebalance_units() {
 
 type FrozenPlan = Vec<(String, i64, CashEvidenceRow, i64, cash_sources::CashSessionIntent)>;
 #[allow(clippy::too_many_arguments)]
-fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
+fn execute_plan(mut policies: Option<&mut PortfolioPolicies<'_>>, request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
     phase: Phase, previous_reference: bool, pre_admitted_sells: bool,
     rows_by_symbol: &BTreeMap<String, Vec<CashEvidenceRow>>,
     sources: &BTreeMap<String, SourceBar>,
@@ -245,6 +254,8 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                 .checked_abs()
                 .ok_or_else(|| error("portfolio quantity overflow"))?;
             let order_id = if previous_reference && phase == Phase::Close { format!("{}::rebalance::{}::{}", request.request_id, label, symbol) } else { format!("{}::target::{}::{:?}::{}", request.request_id, label, phase, symbol) };
+            let tranche=intent.schedule.selection["tranche"]["event"]["tranche_id"].as_str();
+            let order_id=if let Some(id)=tranche {format!("{order_id}::tranche:{id}")}else{order_id};
             let order_id=if margin {format!("{order_id}::stock_segment:{category}")}else{order_id};
             let matcher = matchers
                 .get_mut(&symbol)
@@ -299,8 +310,7 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
             if prior.available_timestamp >= bar.available_timestamp {
                 return Err(error("portfolio capacity is not prior completed"));
             }
-            let outcome = matcher
-                .activate_scheduled_bar_proxy(MatchingEvent {
+            let matching = MatchingEvent {
                     event_id: event_id.clone(),
                     key: EventKey {
                         effective_time: close,
@@ -317,8 +327,33 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                         identity: configs[&symbol].identity.clone(),
                     }),
                     identity: configs[&symbol].identity.clone(),
-                })
-                .map_err(error)?;
+                };
+            let scales=&configs[&symbol].scales;
+            let impact=request.simulation.cost_model.as_ref().map(|model| {
+                let context=policies.as_ref().ok_or("missing liquidity context")?;
+                let history=context.bars.get(&symbol).ok_or("missing liquidity history")?;
+                model.liquidity_impact.quote(history,context.splits.get(&symbol),label,quantity,matching.raw_price,scales)
+            }).transpose().map_err(error)?;
+            let outcome=if let Some(q)=&impact {
+                matcher.activate_with_impact(matching,q.nano_bps())
+            } else {
+                matcher.activate_scheduled_bar_proxy(matching)
+            }.map_err(error)?;
+            if tranche.is_some() {
+                let policies=policies.as_mut().ok_or_else(||error("missing tranche ledger"))?;
+                let used=policies.consumed.entry((symbol.clone(),close)).or_default();
+                *used=used.checked_add(outcome.consumed_capacity).ok_or_else(||error("capacity overflow"))?;
+                if *used>row.capacity || !outcome.cancellations.is_empty() || outcome.consumed_capacity!=quantity {
+                    return Err(error("tranche order requires full available capacity and cash"));
+                }
+                let fee_model=capability_cost(request.simulation.cash_quantity_capability.as_ref().unwrap())?.fee;
+                for fill in &outcome.fills {
+                    let fee=crate::cash_execution_matcher::fill_fee(fill.price,fill.quantity,scales,&fee_model).map_err(error)?;
+                    let gross=crate::cash_quantity::price_quantity_to_money(fill.price,fill.quantity,scales).map_err(error)?;
+                    if let Some(record)=policies.tranches.fill(label,phase==Phase::Open,&symbol,&intent.schedule.selection,
+                        delta.signum()*fill.quantity,gross,fee).map_err(error)? {audit.push(record);}
+                }
+            }
             for (index, fill) in outcome.fills.iter().enumerate() {
                 lineage.push(CashFillLineageRow { target_timing: Some(json!({
                     "fill_price_field":if phase == Phase::Open {"open"} else {"close"},
@@ -335,8 +370,14 @@ fn execute_plan(request: &EngineRequestV2, label: &str, mut plan: FrozenPlan,
                     prior_capacity_source_identity: row.capacity_source_identity.clone(),
                 });
             }
+            if let Some(quote)=&impact {
+                for link in lineage.iter_mut().rev().take(outcome.fills.len()) {
+                    link.target_timing.as_mut().unwrap()["liquidity_impact"]=json!(quote);
+                }
+                audit.push(json!({"order_id":order_id,"session":label,"instrument":symbol,"liquidity_impact":quote}));
+            }
             if !margin {for row in lineage.iter_mut().rev().take(outcome.fills.len()) {if let Some(timing)=row.target_timing.as_mut().and_then(Value::as_object_mut) {timing.remove("stock_segment");}}}
-            audit.push(json!({"order_id":order_id,"instrument":symbol,"prepared_at":prepared_at.to_string(),"admitted_at":admitted_at.to_string(),"filled_at":close.to_string(),"fill_price_field":if phase == Phase::Open {"open"} else {"close"},"requested_quantity_atoms":quantity.to_string(),"reserved_buy_cash_atoms":reserved_buy_cash.to_string(),"fill_count":outcome.fills.len(),"cancel_count":outcome.cancellations.len(),"timing_assumption":"conditional_closing_auction_proxy"}));
+            audit.push(json!({"order_id":order_id,"instrument":symbol,"prepared_at":prepared_at.to_string(),"admitted_at":admitted_at.to_string(),"filled_at":close.to_string(),"fill_price_field":if phase == Phase::Open {"open"} else {"close"},"requested_quantity_atoms":quantity.to_string(),"reserved_buy_cash_atoms":reserved_buy_cash.to_string(),"fill_count":outcome.fills.len(),"cancel_count":outcome.cancellations.len(),"timing_assumption":if phase==Phase::Open {"conditional_opening_auction_proxy"}else{"conditional_closing_auction_proxy"}}));
         }
     Ok(())
 }
@@ -511,6 +552,7 @@ pub(super) fn execute_with_callbacks(
         return unsupported("cash ranked portfolio requires completed-close decisions and next-session open execution");
     }
     let timing_assumption=match route {
+        _ if request.simulation.execution.is_some()=>"event_first_eligible_open_fixed_session_close",
         RuntimeRoute::DailyRank => "prior_completed_close_decision_next_session_open_proxy",
         RuntimeRoute::ResetTimer => "sealed_preopen_reset_timer",
         RuntimeRoute::FixedAllocation if request.simulation.fill_model["actions"][0]["price"] == "open" =>
@@ -555,7 +597,11 @@ pub(super) fn execute_with_callbacks(
     .map_err(error)?;
     if margin {wallet.enable_stock_margin(crate::stock_margin::StockMarginPolicy::parse(&capability["stock_margin_policy"]).map_err(error)?).map_err(error)?;}
     // Physical bars must never consume unavailable decision prehistory prices.
-    let physical_bundle = if margin && route == RuntimeRoute::DailyRank { evaluation_bundle(request, bundle)? } else { bundle.clone() };
+    // Impact needs actual completed bars, including sealed warm-up. Sparse
+    // decision-only prehistory remains ineligible for monetary calculations.
+    let physical_bundle = if margin && route == RuntimeRoute::DailyRank && request.simulation.cost_model.is_none() {
+        evaluation_bundle(request, bundle)?
+    } else { bundle.clone() };
     let boundary = |operation: &str, state: &str| {
         progress(json!({"stage":"backtester", "phase":"source_preparation_work",
             "operation_phase":"portfolio_prepare", "operation":operation, "state":state,
@@ -794,10 +840,24 @@ pub(super) fn execute_with_callbacks(
     boundary("target_intents_prepare", "started");
     let mut audit = Vec::new();
     let prior = sessions.iter().rfind(|label| **label < window.start);
-    let target_sessions = cash_sources::prepare(request, bundle, &financial, manifest, &mut audit, prior.is_some())?;
+    let events=request.simulation.execution.as_ref();
+    if events.is_some() || request.simulation.cost_model.is_some() {
+        for cal in crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).map_err(error)? {
+            cal.check_session_sequence(&financial).map_err(error)?;
+        }
+    }
+    let mut execution=PortfolioPolicies {
+        bars:&bars_by_symbol,
+        splits:crate::execution_policy::split_history(&stock),
+        tranches:Book::new(events,&financial,&bars_by_symbol,&scales).map_err(error)?,
+        consumed:BTreeMap::new(),
+    };
+    let target_sessions = if events.is_some() {vec![Vec::new();financial.len()]} else {
+        cash_sources::prepare(request, bundle, &financial, manifest, &mut audit, prior.is_some())?
+    };
     boundary("target_intents_prepare", "completed");
     let first=financial.first().ok_or_else(||error("financial session missing"))?;
-    let first_nonzero=target_sessions.first().ok_or_else(||error("initial target session missing"))?.iter().any(|intent|intent.weights.values().any(|weight|weight.as_f64().is_none_or(|w|w!=0.0)));
+    let first_nonzero=!execution.tranches.actions(first,true).is_empty() || target_sessions.first().ok_or_else(||error("initial target session missing"))?.iter().any(|intent|intent.weights.values().any(|weight|weight.as_f64().is_none_or(|w|w!=0.0)));
     let (mut previous,bootstrap_flat)=crate::stock_margin::initial_reference_session(prior.map(String::as_str),first,first_nonzero).map_err(error)?;
     let opening_reference_session = previous.clone();
     let mut interest_schedule = BTreeMap::new();
@@ -844,7 +904,7 @@ pub(super) fn execute_with_callbacks(
 
     // An initial open fill must retain a causal mark before any current close exists.
     // Only the already completed common reference session is eligible here.
-    if !bootstrap_flat && target_sessions.first().is_some_and(|intents| intents.iter().any(|intent| intent.phase == Phase::Open)) {
+    if !bootstrap_flat && (!execution.tranches.actions(first,true).is_empty() || target_sessions.first().is_some_and(|intents| intents.iter().any(|intent| intent.phase == Phase::Open))) {
         let mut first_open_ns = i64::MAX;
         let first_session = financial.first().ok_or_else(|| error("initial open session missing"))?;
         for symbol in &symbols {
@@ -908,6 +968,11 @@ pub(super) fn execute_with_callbacks(
                     .iter()
                     .find(|row| row.session_label == *label)
                     .ok_or_else(|| error("portfolio session evidence missing"))?;
+                if events.is_some() && execution.tranches.holds(symbol)
+                    && stock_by_symbol[symbol].get(&row.source_row_id).is_some_and(|a|
+                        a.stock_splits.is_some_and(|v|v!=0.) || a.dividends.is_some_and(|v|v!=0.)) {
+                    return Err(error("held tranches require action-free share units and cash flows"));
+                }
                 let receipts = apply_stock_actions(
                     matchers
                         .get_mut(symbol)
@@ -940,8 +1005,36 @@ pub(super) fn execute_with_callbacks(
                 Some(plan) => plan,
                 None => freeze(matchers, &mut audit)?,
             };
+            let run_tranches = |entry:bool, execution:&mut PortfolioPolicies<'_>, matchers:&mut BTreeMap<String,ExecutionMatcher>,
+                    lineage:&mut Vec<CashFillLineageRow>, audit:&mut Vec<Value>| -> Result<(), EngineRuntimeError> {
+                let phase=if entry { Phase::Open } else { Phase::Close };
+                for action in execution.tranches.actions(label,entry).to_owned() {
+                    let symbol=&action.event.symbol;
+                    let rows=&rows_by_symbol[symbol];
+                    let reference_session=if entry {&previous} else {label};
+                    let reference=rows.iter().find(|r| &r.session_label==reference_session)
+                        .ok_or_else(||error("tranche completed quote missing"))?;
+                    let bar=&sources[&rows.iter().find(|r| &r.session_label==label)
+                        .ok_or_else(||error("tranche destination missing"))?.source_row_id];
+                    let prepared=parse_utc_nanos(if entry {&bar.bar_open_timestamp}else{&bar.event_timestamp}).map_err(error)?;
+                    if reference.available_ns>prepared || (entry && reference.available_ns==prepared) {
+                        return Err(error("tranche reference unavailable"));
+                    }
+                    let intent=cash_sources::cash_intent(phase,entry,BTreeMap::new(),"event_tranches",action.selection());
+                    let order=vec![(symbol.clone(),action.delta,reference.clone(),prepared,intent)];
+                    execute_plan(Some(execution),request,label,order,phase,entry,false,&rows_by_symbol,&sources,
+                        &configs,matchers,&wallet,lineage,audit)?;
+                }
+                Ok(())
+            };
+            if events.is_some() {
+                run_tranches(true,&mut execution,matchers,&mut lineage,&mut audit)?;
+                let prices=rows_by_symbol.iter().filter_map(|(s,rows)|rows.iter()
+                    .find(|r|&r.session_label==label).map(|r|(s.clone(),r.open_price))).collect();
+                execution.tranches.check_open(&prices,&scales,wallet.cash(),&request.simulation.risk).map_err(error)?;
+            }
             if let Some(open_plan) = open_plan {
-                execute_plan(request, label, open_plan, Phase::Open, true, false,
+                execute_plan(Some(&mut execution),request, label, open_plan, Phase::Open, true, false,
                     &rows_by_symbol, &sources, &configs, matchers, &wallet, &mut lineage, &mut audit)?;
             }
             for (symbol, delta, reference, prepared_at, _) in &plan {
@@ -1018,19 +1111,23 @@ pub(super) fn execute_with_callbacks(
                 }
             }
             let maintenance=margin && wallet.stock_margin_snapshot().map_err(error)?.is_some_and(|s|s["maintenance_breached"]==true);
+            if events.is_some() {
+                if maintenance {return Err(error("tranche margin maintenance breached"));}
+                run_tranches(false,&mut execution,matchers,&mut lineage,&mut audit)?;
+            }
             if maintenance {
                 let trigger=wallet.stock_margin_snapshot().map_err(error)?.ok_or_else(||error("stock margin trigger snapshot missing"))?;
                 let forced=cash_sources::cash_intent(Phase::Close, false, symbols.iter().map(|s|(s.clone(),json!(0))).collect(),
                     "stock_maintenance_reduce_only", json!({"maintenance_trigger":trigger}));
                 let reduced=freeze_plan(None, &forced,label,label,wallet.equity().map_err(error)?,&symbols,&scales,&rows_by_symbol,&sources,matchers,&mut audit)?;
-                execute_plan(request,label,reduced,Phase::Close,false,false,&rows_by_symbol,&sources,&configs,matchers,&wallet,&mut lineage,&mut audit)?;
+                execute_plan(Some(&mut execution),request,label,reduced,Phase::Close,false,false,&rows_by_symbol,&sources,&configs,matchers,&wallet,&mut lineage,&mut audit)?;
             }
             if let Some(intent) = close_intent.filter(|_|!maintenance) {
                 if !intent.schedule.previous_reference {
                     plan = freeze_plan(policy.fraction(has_position(matchers)?), intent, label, label, wallet.equity().map_err(error)?, &symbols,
                         &scales, &rows_by_symbol, &sources, matchers, &mut audit)?;
                 }
-                execute_plan(request, label, plan, Phase::Close, intent.schedule.previous_reference, intent.schedule.previous_reference,
+                execute_plan(Some(&mut execution),request, label, plan, Phase::Close, intent.schedule.previous_reference, intent.schedule.previous_reference,
                     &rows_by_symbol, &sources, &configs, matchers, &wallet, &mut lineage, &mut audit)?;
             }
             if margin && wallet.equity().map_err(error)?<=0 {return Err(error("stock_margin_bankruptcy_physical_ledger"));}
@@ -1104,6 +1201,16 @@ pub(super) fn execute_with_callbacks(
                 let weight=request.strategy.decision_plan.allocation["weights"].get(&symbol).cloned().unwrap_or(json!(0));
                 let positive=super::super::position_decision::exact_allocation_weight(&weight).map_err(error)?.numerator>0;
                 reinvestments.decide(&symbol,matchers.get_mut(&symbol).ok_or_else(||error("reinvestment matcher missing"))?,positive,reference,next_open,&configs[&symbol].identity).map_err(error)?;
+            }
+            if events.is_some() {
+                let nav=wallet.equity().map_err(error)?;
+                let mark=execution.tranches.reconcile(label,global.positions.as_ref().unwrap(),&scales,
+                    initial_cash,wallet.cash(),nav).map_err(error)?;
+                let gross=mark["gross_exposure_atoms"].as_str().and_then(|s|s.parse::<f64>().ok()).ok_or_else(||error("invalid tranche gross"))?;
+                if gross>nav as f64*request.simulation.risk["max_gross_exposure"].as_f64().unwrap_or(0.) {
+                    return Err(error("tranche gross exceeds risk limit"));
+                }
+                audit.push(mark);
             }
             global_rows.push(global);
             previous = label.clone();
@@ -1196,7 +1303,7 @@ pub(super) fn execute_with_callbacks(
             .account
             .dividend_settlement_policy
             .as_ref(),
-        Some((&configs, &terminal, &global_rows)),
+        Some((&configs, &terminal, &global_rows, &bars_by_symbol)),
         Some(request),Some((manifest,bundle_root)), Some(&interest_schedule),
     )
     .map_err(error)?;
@@ -1236,7 +1343,8 @@ pub(super) fn execute_with_callbacks(
     )?;
     let first = lineage.first();
     let status = if first.is_some() { "filled" } else { "no_trade" };
-    let terminal_open = terminal.values().any(|state| state.position.quantity != 0);
+    let terminal_open = terminal.values().any(|state| state.position.quantity != 0)
+        || symbols.iter().any(|s|execution.tranches.holds(s));
     let mut result = json!({"cash_performance":performance,"cash_native_validation":validation,
         "cash_runtime":{"status":status,"reason":if first.is_none() { Some("zero_fills") } else { None },"model":{"key":"cash_quantity.v230"},"account_scope":"shared_candidate_wallet","execution_timing":timing,"timing_assumption":timing_assumption,"rebalance_audit":audit,"financial_event_count":count,"financial_digest":digest,"execution_projection":projection},
         "cash_ledger_result":{"schema_version":"cash_ledger_result.v2","result_type":"cash_ledger_only","candidate_id":identity.candidate_id,"request_id":request.request_id,"request_hash":request.request_hash,"source_bundle_id":manifest.bundle_id,"source_content_hash":manifest.seal.content_hash,"status":status,"currency":identity.base_currency,"account_scope":"shared_candidate_wallet","starting_cash_atoms":initial_cash.to_string(),"cash_atoms":wallet.cash().to_string(),"receivable_atoms":wallet.receivable().map_err(error)?.to_string(),"nav_atoms":wallet.equity().map_err(error)?.to_string(),"positions":positions,"execution_source_row_id":first.map(|x| &x.execution_source_row_id),"destination_row_id":first.map(|x| &x.destination_row_id),"prior_capacity_source_row_id":first.map(|x| &x.prior_capacity_source_row_id),"prior_capacity_source_identity":first.map(|x| &x.prior_capacity_source_identity),"performance_claims":false,"trade_summary":projection["trade_summary"],"artifacts":{"financial_events":{"schema_version":artifact.schema_version,"path":artifact.artifact_path,"manifest_path":artifact.published_root.join("cash_financial_events.v1.manifest.json"),"sha256":artifact.artifact_file_sha256,"row_count":artifact.row_count},"execution_projection":projection["artifact"],"fill_lineage":{"schema_version":fill_lineage.schema_version,"path":fill_lineage.path,"manifest_path":fill_lineage.manifest_path,"sha256":fill_lineage.artifact_file_sha256,"manifest_sha256":fill_lineage.manifest_sha256,"row_count":fill_lineage.row_count,"financial_artifact_sha256":fill_lineage.financial_artifact_sha256}}},
@@ -1866,7 +1974,7 @@ mod target_phase_tests {
         let intent=target(Phase::Open,true,"B");
         let (wallet,mut unmarked)=make_flat();
         let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&unmarked,&mut Vec::new()).unwrap();
-        execute_plan(&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut unmarked,&wallet,&mut Vec::new(),&mut Vec::new()).unwrap();
+        execute_plan(None,&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut unmarked,&wallet,&mut Vec::new(),&mut Vec::new()).unwrap();
         assert_eq!(wallet.equity(),Err(crate::cash_quantity::ReducerError::InvalidValue("wallet_required_mark_unavailable")));
         assert_eq!(apply_v3_valuation_mark(unmarked.get_mut("A").unwrap(),"uninitialized",&rows["A"][1],&mut Vec::new(),&mut Vec::new()).unwrap(),Some("wallet_required_mark_unavailable"));
         let (wallet,mut marked)=make_flat();let mut validation=Vec::new();
@@ -1878,7 +1986,7 @@ mod target_phase_tests {
         assert_eq!(wallet.equity().unwrap(),10_000);
         let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&symbols,&scales,&rows,&sources,&marked,&mut Vec::new()).unwrap();
         assert_eq!(plan.iter().find(|row|row.0=="B").unwrap().1,10);
-        execute_plan(&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut marked,&wallet,&mut Vec::new(),&mut Vec::new()).unwrap();
+        execute_plan(None,&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut marked,&wallet,&mut Vec::new(),&mut Vec::new()).unwrap();
         assert_eq!(marked["B"].snapshot().unwrap().reducer.position.quantity,5);
         assert_eq!(wallet.equity().unwrap(),5_000); // prior completed close, never today's open/close used as a missing mark.
         for symbol in &symbols {assert_eq!(apply_v3_valuation_mark(marked.get_mut(symbol).unwrap(),"close",&rows[symbol][1],&mut Vec::new(),&mut validation).unwrap(),None);}
@@ -1894,7 +2002,7 @@ mod target_phase_tests {
         assert_eq!(wallet.equity().unwrap(),20_000);
         let mut audit=Vec::new();let mut lineage=Vec::new();let intent=target(Phase::Close,false,"B");
         let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-03",wallet.equity().unwrap(),&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
-        execute_plan(&request(),"2024-07-03",plan,intent.phase,false,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
+        execute_plan(None,&request(),"2024-07-03",plan,intent.phase,false,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(matchers["A"].snapshot().unwrap().reducer.position.quantity,0);assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,40);
         assert_eq!(wallet.cash(),0);assert_eq!(wallet.equity().unwrap(),20_000);assert_eq!(lineage.len(),2);assert_eq!(lineage[1].target_timing.as_ref().unwrap()["target_weights"]["B"],1);
         assert!(lineage.iter().all(|row|row.target_timing.as_ref().unwrap()["reference_policy"]=="decision_completed_close"));
@@ -1912,7 +2020,7 @@ mod target_phase_tests {
         let intent = target(Phase::Close, false, "B");
         let plan = freeze_plan(Some(&fraction), &intent, "2024-07-03", "2024-07-03", wallet.equity().unwrap(),
             &configs.keys().cloned().collect(), &scales, &rows, &sources, &matchers, &mut audit).unwrap();
-        execute_plan(&request(), "2024-07-03", plan, intent.phase, false, false,
+        execute_plan(None,&request(), "2024-07-03", plan, intent.phase, false, false,
             &rows, &sources, &configs, &mut matchers, &wallet, &mut lineage, &mut audit).unwrap();
         // A held 10 lots worth 20,000. 7.5 target lots truncate to 7.
         // B buys 10 lots at 500. Residual cash = 3 * 2,000 - 10 * 500.
@@ -1941,7 +2049,7 @@ mod target_phase_tests {
         exit.weights.insert("A".into(), json!(0));
         let plan = freeze_plan(None, &exit, "2024-07-03", "2024-07-02", 10_000,
             &symbols,&scales,&rows,&sources,&matchers,&mut audit).unwrap();
-        execute_plan(&request(),"2024-07-03",plan,exit.phase,true,false,&rows,&sources,
+        execute_plan(None,&request(),"2024-07-03",plan,exit.phase,true,false,&rows,&sources,
             &configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert!(!lineage.is_empty());
         assert!(!has_position(&matchers).unwrap());
@@ -1957,7 +2065,7 @@ mod target_phase_tests {
         close.weights.insert("B".into(), json!(1));
         plan = freeze_plan(policy.fraction(has_position(&matchers).unwrap()), &close,
             "2024-07-03","2024-07-03",10_000,&symbols,&scales,&rows,&sources,&matchers,&mut audit).unwrap();
-        execute_plan(&request(),"2024-07-03",plan,close.phase,false,false,&rows,&sources,
+        execute_plan(None,&request(),"2024-07-03",plan,close.phase,false,false,&rows,&sources,
             &configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,10);
         assert_eq!((wallet.cash(),wallet.equity().unwrap()),(0,10_000));
@@ -1969,13 +2077,13 @@ mod target_phase_tests {
         let mut audit=Vec::new();let mut lineage=Vec::new();let intent=target(Phase::Open,true,"B");
         let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-02",10_000,&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
         assert_eq!(plan.iter().find(|row|row.0=="B").unwrap().1,10);
-        execute_plan(&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
+        execute_plan(None,&request(),"2024-07-03",plan,intent.phase,true,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,6);
         for symbol in ["A","B"] {apply_v3_valuation_mark(matchers.get_mut(symbol).unwrap(),"pretrade",&rows[symbol][1],&mut Vec::new(),&mut Vec::new()).unwrap();}
         assert_eq!(wallet.equity().unwrap(),10_800);
         let intent=target(Phase::Close,false,"A");
         let plan=freeze_plan(None, &intent,"2024-07-03","2024-07-03",10_800,&configs.keys().cloned().collect(),&scales,&rows,&sources,&matchers,&mut audit).unwrap();
-        execute_plan(&request(),"2024-07-03",plan,intent.phase,false,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
+        execute_plan(None,&request(),"2024-07-03",plan,intent.phase,false,false,&rows,&sources,&configs,&mut matchers,&wallet,&mut lineage,&mut audit).unwrap();
         assert_eq!(wallet.cash(),300);assert_eq!(matchers["A"].snapshot().unwrap().reducer.position.quantity,7);assert_eq!(matchers["B"].snapshot().unwrap().reducer.position.quantity,0);
         assert_eq!(wallet.equity().unwrap(),10_800);assert_eq!(lineage.len(),4);
         assert_eq!(lineage[0].target_timing.as_ref().unwrap()["fill_price_field"],"open");assert_eq!(lineage[3].target_timing.as_ref().unwrap()["fill_price_field"],"close");

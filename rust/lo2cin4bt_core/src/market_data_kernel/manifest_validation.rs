@@ -275,6 +275,9 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
     }
     for (calendar_id, calendar) in &manifest.calendars {
         let table = manifest.tables.session_windows.get(calendar_id).unwrap();
+        if calendar_id == "XBSP" {
+            validate_registered_source_schedule(calendar)?;
+        }
         if calendar_id.trim().is_empty()
             || calendar.calendar_id.trim().is_empty()
             || calendar.timezone.trim().is_empty()

@@ -159,15 +159,8 @@ pub(super) fn anchor(
         .check_session_sequence(labels)
         .map_err(session_error)?;
     let first = labels.first().ok_or_else(|| invalid("empty schedule"))?;
-    let mut prior = crate::exchange_calendar::parse_strict_iso_date(first).map_err(invalid)?;
-    loop {
-        prior = prior
-            .pred_opt()
-            .ok_or_else(|| invalid("invalid prior day"))?;
-        if calendar.is_trading_day(prior) {
-            break;
-        }
-    }
+    let date = crate::exchange_calendar::parse_strict_iso_date(first).map_err(invalid)?;
+    let prior = calendar.previous_session(date).ok_or_else(|| invalid("invalid prior day"))?;
     Ok(prior.to_string())
 }
 

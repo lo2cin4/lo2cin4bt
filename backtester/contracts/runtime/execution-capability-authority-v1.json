@@ -15,8 +15,16 @@
       "multi_asset.indicators",
       "multi_asset.rebalance_trigger",
       "multi_asset.selection",
-      "multi_asset.allocation"
+      "multi_asset.allocation",
+      "multi_asset.data",
+      "multi_asset.execution"
     ]
+  },
+  "daily_execution_policies": {
+    "data.panel_pit": "panel_pit.v1, immutable SHA-256 pinned observations at the official daily close",
+    "execution.overlapping_tranches": "event_tranches, stock margin v5, first eligible open to inclusive Nth close",
+    "cost_model.liquidity_impact": "cash v4 or stock margin v5, replaces fixed slippage on scheduled daily orders",
+    "evidence": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/cash/reports/golden.rs"
   },
   "cash_next_open": {
     "route": "single_asset_signal",
@@ -52,6 +60,7 @@
   },
   "scheduled_target_adjustment": {
     "parameters": [
+      "partial_adjustment_rate",
       "adjustment_fraction",
       "initial_entry"
     ],
@@ -227,7 +236,9 @@
     ],
     "pairs_by_usage_site": {
       "multi_asset.selection": ["selection.reference_subset","selection.second_rank"],
-      "multi_asset.allocation": ["allocation.market_cap","allocation.score_proportional","allocation.capped_inverse_volatility","allocation.ledoit_wolf_max_sharpe"],
+      "multi_asset.data": ["data.panel_pit"],
+      "multi_asset.execution": ["execution.overlapping_tranches", "cost_model.liquidity_impact"],
+      "multi_asset.allocation": ["rebalance.partial_adjustment_rate","allocation.market_cap","allocation.score_proportional","allocation.capped_inverse_volatility","allocation.ledoit_wolf_max_sharpe"],
 
       "multi_asset.condition": [
         "and",

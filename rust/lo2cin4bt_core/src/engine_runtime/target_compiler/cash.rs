@@ -417,9 +417,17 @@ fn rank_decision_clocks(
         } else { 0 };
         lags.insert((field.to_owned(), lag));
     }
-    if crate::cross_sectional::active(plan) && market.keys().any(|name| bundle.tables[name].kind != RuntimeMarketDataTableKind::Ordinary) {
+    if let Some(panel)=&request.data_requirements.panel_pit {
+        let times=super::super::super::rank_signal_execution::panel_cutoffs(bundle,&labels)?;
+        let cutoffs:Vec<_>=times.into_iter().flat_map(|t|std::iter::repeat_n(Some(t),width)).collect();
+        for key in panel.fields.keys().map(String::as_str).chain(["pit_active"]) {
+            clocks.insert(key.into(),cutoffs.clone());
+        }
+        keys.insert("pit_active".into());
+    }
+    if crate::cross_sectional::active(plan) {
         for name in market.keys() {
-            if bundle.tables[name].kind == RuntimeMarketDataTableKind::Ordinary { continue; }
+            if bundle.tables.get(name).is_none_or(|t| t.kind == RuntimeMarketDataTableKind::Ordinary) { continue; }
             let table = read_bundle_table(bundle, name)?;
             let column = table.column("available_timestamp").map_err(error)?.str().map_err(error)?;
             let mut available = Vec::with_capacity(width * labels.len());

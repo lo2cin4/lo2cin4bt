@@ -359,6 +359,9 @@ fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value,
     for (site, op) in crate::cross_sectional::operations(&decision["selection"], &decision["allocation"]) {
         collect(authority, &json!({"op":op}), op, site, &mut found, &mut observed)?;
     }
+    for (site,op) in crate::execution_policy::operations(&raw["data_requirements"],simulation,&decision["rebalance"]) {
+        collect(authority,&json!({"op":op}),op,site,&mut found,&mut observed)?;
+    }
     if let Some(parts) = decision.as_object() {
         for (key, node) in parts {
             if !matches!(

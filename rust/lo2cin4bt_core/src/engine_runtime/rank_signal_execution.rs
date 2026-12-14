@@ -395,6 +395,13 @@ pub(super) fn materialize_daily_rank_candidate_for_evaluation(
             vec![true; expected_len]
         };
     }
+    if request.data_requirements.panel_pit.is_some() {
+        let active=history_market_fields.get("pit_active").filter(|v|v.len()==expected_len)
+            .ok_or_else(||EngineRuntimeError::InvalidBundle("missing panel membership".into()))?;
+        for (eligible,member) in candidate.eligible.iter_mut().zip(active) {
+            *eligible &= *member == 1.0;
+        }
+    }
     if candidate.score.len() != expected_len {
         let rank_by = candidate
             .rank_by
@@ -729,7 +736,21 @@ pub(super) fn rank_market_fields(request: &EngineRequestV2, bundle: &RuntimeMark
             }
         }
     }
+    if let Some(panel)=&request.data_requirements.panel_pit {
+        let labels=official_session_labels(bundle,frame,&bundle_time_strings(bundle,frame)?)?;
+        panel.project(&request.data_requirements.bar_time.session_model.calendar_id,&bundle.symbols,&panel_cutoffs(bundle,&labels)?,&mut fields)
+            .map_err(EngineRuntimeError::InvalidBundle)?;
+    }
     Ok(fields)
+}
+
+pub(super) fn panel_cutoffs(bundle:&RuntimeMarketDataBundle,labels:&[String])->Result<Vec<i64>,EngineRuntimeError>{
+    let windows:BTreeMap<_,_>=bundle.session_windows.iter()
+        .map(|s|(&s.session_label,&s.close_timestamp)).collect();
+    labels.iter().map(|label| {
+        let close=windows.get(label).ok_or_else(||EngineRuntimeError::InvalidBundle("panel session clock missing".into()))?;
+        crate::panel_pit::utc(close).map_err(EngineRuntimeError::InvalidBundle)
+    }).collect()
 }
 
 pub(super) fn feature_market_fields(

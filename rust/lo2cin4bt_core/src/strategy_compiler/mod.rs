@@ -71,7 +71,7 @@ pub(crate) fn compile_in(
     if let Some(selection) = guard.get("execution_selection") {
         c["combo_limits"]["execution_selection"] = selection.clone();
     }
-    let request = request(&c, &plan_hash, profile, guard)?;
+    let request = request(&c, &plan_hash, profile, guard, root)?;
     let plan = crate::preflight::command(
         false,
         json!({
@@ -104,6 +104,7 @@ fn request(
     plan_hash: &str,
     profile: Value,
     guard: Value,
+    root: &std::path::Path,
 ) -> Result<Value, CompileError> {
     let (p, d, sim) = (&c["platform"], &c["data"], &c["simulation"]);
     let workflow = text(&p["workflow_id"]);
@@ -160,7 +161,7 @@ fn request(
     }
     calendar(d, c["universe"]["symbols"].as_array().unwrap(), &external)?;
     let mut provider_config = object(d);
-    for key in ["bar_time", "stream_binding", "evaluation_window"]
+    for key in ["bar_time", "stream_binding", "evaluation_window", "panel_pit"]
         .into_iter()
         .chain(CALENDAR_FIELDS)
     {
@@ -196,6 +197,9 @@ fn request(
     for (_, op) in crate::cross_sectional::operations(&c["selection"], &c["allocation"]) {
         required_ops.insert(text(&operation(op)?["canonical_id"]).to_owned());
     }
+    for (_,op) in crate::execution_policy::operations(d,c,&c["rebalance"]) {
+        required_ops.insert(text(&operation(op)?["canonical_id"]).to_owned());
+    }
     let required_actions: BTreeSet<_> = c["fill_model"]["actions"]
         .as_array()
         .into_iter()
@@ -223,6 +227,14 @@ fn request(
             "requested":c["outputs"],"metricstracker":c["metricstracker"],"statanalyser":c["statanalyser"]},
         "lineage":{"source_schema_version":c["schema_version"],"source_config_hash":hash(c,false),"plan_hash":plan_hash}
     });
+    if let Some(spec)=d.get("panel_pit") {
+        output["data_requirements"]["panel_pit"]=json!(crate::panel_pit::freeze(root,spec).map_err(invalid)?);
+    }
+    for key in ["execution","cost_model"] {
+        if let Some(policy)=c.get(key) {
+            output["simulation"][key]=policy.clone();
+        }
+    }
     for key in ["cash_quantity_capability", "instrument_terms"] {
         if let Some(v) = sim.get(key) {
             output["simulation"][key] = v.clone();
@@ -350,12 +362,7 @@ pub(crate) fn instant(s: &str) -> Result<DateTime<Utc>, CompileError> {
 }
 
 fn calendar(d: &Value, symbols: &[Value], features: &[Value]) -> Result<(), CompileError> {
-    let supported = |v: &str| {
-        matches!(
-            v,
-            "CRYPTO_24_7" | "XNYS" | "XHKG" | "WEEKDAY_ONLY" | "EXPLICIT"
-        )
-    };
+    let supported = |v: &str| crate::exchange_calendar::ExchangeCalendarId::parse_strict(v).is_ok();
     let execution = text(&d["bar_time"]["session_model"]["calendar_id"]);
     if CALENDARS[execution]["execution"] != true {
         return Err(invalid(format!(

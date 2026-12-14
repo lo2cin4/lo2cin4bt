@@ -26,10 +26,17 @@ impl TryFrom<Value> for RebalancePolicy {
 impl RebalancePolicy {
     pub fn from_contract(value: &Value) -> Result<Self, &'static str> {
         let mut result = Self::default();
-        if let Some(raw) = value.get("adjustment_fraction") {
+        let rate = value.get("partial_adjustment_rate");
+        if rate.is_some() {
+            if value.get("adjustment_fraction").is_some() || value.get("initial_entry").is_some() {
+                return Err("partial_adjustment_rate replaces adjustment_fraction and initial_entry");
+            }
+            result.initial_full = false;
+        }
+        if let Some(raw) = rate.or_else(|| value.get("adjustment_fraction")) {
             let ratio = ExactWeight::from_json(raw)?;
             if ratio.numerator <= 0 || ratio.numerator > ratio.denominator {
-                return Err("adjustment_fraction must be in (0, 1]");
+                return Err("adjustment_fraction or partial_adjustment_rate must be in (0, 1]");
             }
             result.fraction = ratio;
         }

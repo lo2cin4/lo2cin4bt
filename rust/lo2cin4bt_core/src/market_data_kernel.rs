@@ -155,6 +155,7 @@ impl ExecutionTimeResolver {
                 ("XNYS", "America/New_York", "regular")
                     | ("XKRX", "Asia/Seoul", "regular")
                     | ("XHKG", "Asia/Hong_Kong", "regular")
+                    | ("XBSP", "America/Sao_Paulo", "regular")
                     | ("CRYPTO_24_7", "UTC", "24x7")
             )
         {

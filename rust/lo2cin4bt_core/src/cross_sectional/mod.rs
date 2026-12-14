@@ -58,7 +58,10 @@ pub(crate) fn signed(selection: &Value, method: &str) -> bool {
 }
 
 pub(crate) fn active(plan: &DecisionPlanV1) -> bool {
-    new_method(plan.allocation["method"].as_str().unwrap_or_default())
+    plan.required_operations.contains(&crate::OperationId::PanelPit)
+        || (plan.selection.get("rank_by").is_some() && plan.required_operations.iter()
+            .any(|op|matches!(op,crate::OperationId::PartialAdjustmentRate | crate::OperationId::LiquidityImpact)))
+        || new_method(plan.allocation["method"].as_str().unwrap_or_default())
         || plan.selection.get("second_rank").is_some()
         || plan.selection.get("reference_subset").is_some()
         || plan
@@ -340,7 +343,7 @@ impl Policy {
             force != Some(true)
                 || plan
                     .rebalance
-                    .get("adjustment_fraction")
+                    .get("adjustment_fraction").or_else(||plan.rebalance.get("partial_adjustment_rate"))
                     .is_none_or(|v| v.as_f64() == Some(1.0)),
             "forced restore requires a full adjustment",
         )?;

@@ -90,9 +90,10 @@ impl EngineRequestV2 {
             crate::engine_runtime::validate_cash_reset_timer(self)
                 .map_err(|err| ConfigError::InvalidEngineRequest(err.to_string()))?;
         }
+        crate::execution_policy::validate(self).map_err(ConfigError::InvalidEngineRequest)?;
         crate::cross_sectional::validate(self).map_err(ConfigError::InvalidEngineRequest)?;
         let sized = ["top_pct", "long_top_pct", "short_bottom_pct", "rounding"].iter().any(|key| decision.selection.get(key).is_some());
-        let adjusted = ["adjustment_fraction", "initial_entry"].iter().any(|key| decision.rebalance.get(key).is_some());
+        let adjusted = ["adjustment_fraction", "partial_adjustment_rate", "initial_entry"].iter().any(|key| decision.rebalance.get(key).is_some());
         if sized || adjusted {
             let route = crate::runtime_route::classify_runtime_route(self);
             ensure(self.simulation.perpetual_execution_spec.is_none()
@@ -1896,6 +1897,8 @@ fn label_in_window(label: &str, window: &WindowIdentityV1) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataRequirementsV2 {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::exchange_calendar::present_value")]
+    pub panel_pit: Option<crate::panel_pit::FrozenPanel>,
     pub bundle_schema_version: String,
     pub provider: String,
     pub symbols: Vec<String>,
@@ -1930,6 +1933,10 @@ pub struct DataRequirementsV2 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationRequestV2 {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::exchange_calendar::present_value")]
+    pub cost_model: Option<crate::execution_policy::CostModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::exchange_calendar::present_value")]
+    pub execution: Option<crate::execution_policy::Execution>,
     pub account: AccountRequestV1,
     pub venue: VenueRequestV1,
     pub clock: ClockRequestV1,
@@ -2113,6 +2120,10 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if method=="event_tranches" {
+        return ensure(request.strategy.strategy_profile_id==StrategyProfileId::AllocationPortfolio && request.simulation.execution.is_some(),
+            "event_tranches requires allocation_portfolio and execution.overlapping_tranches");
+    }
     if crate::cross_sectional::new_method(method) {
         return ensure(request.strategy.strategy_profile_id == StrategyProfileId::RotationPortfolio,
             "cross-sectional allocation requires rotation_portfolio");
@@ -2752,6 +2763,14 @@ fn timeline_action_is_sealed_same_session_flatten(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OperationId {
+    #[serde(rename = "data.panel_pit")]
+    PanelPit,
+    #[serde(rename = "execution.overlapping_tranches")]
+    OverlappingTranches,
+    #[serde(rename = "cost_model.liquidity_impact")]
+    LiquidityImpact,
+    #[serde(rename = "rebalance.partial_adjustment_rate")]
+    PartialAdjustmentRate,
     #[serde(rename = "selection.reference_subset")]
     ReferenceSubset,
     #[serde(rename = "selection.second_rank")]

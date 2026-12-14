@@ -105,10 +105,7 @@ pub(crate) fn derived_clocks(
                                 "year" => Period::Year,
                                 _ => return None,
                             };
-                            let mut day = period.start(*date).pred_opt()?;
-                            while !calendar.is_trading_day(day) {
-                                day = day.pred_opt()?;
-                            }
+                            let day = calendar.previous_session(period.start(*date))?;
                             both(src(row), src(dates.binary_search(&day).ok()?))
                         }
                         "indicator.momentum" => both(src(row), src(row.checked_sub(n)?)),

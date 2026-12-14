@@ -23,6 +23,16 @@
     "independent": true,
     "execution": true
   },
+  "XBSP": {
+    "timezone": "America/Sao_Paulo",
+    "source": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+    "resolver": "b3_equities",
+    "versions": ["b3_equities.2016-2026.v1"],
+    "coverage_start": "2016-01-01",
+    "coverage_end_exclusive": "2027-01-01",
+    "independent": true,
+    "execution": true
+  },
   "CRYPTO_24_7": {
     "timezone": "UTC",
     "source": "lo2cin4bt:continuous-utc-days",

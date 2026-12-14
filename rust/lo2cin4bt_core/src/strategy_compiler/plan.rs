@@ -168,6 +168,10 @@ pub(super) fn build(c: &Value) -> Result<(String, Value, Value, Value), CompileE
         },
         "param_axes":axes,"combo_guard":guard
     });
+    if !crate::execution_policy::operations(d,c,r).is_empty() {
+        plan["execution_policies"]=json!({"panel_pit":d["panel_pit"],"execution":c["execution"],
+            "cost_model":c["cost_model"],"rebalance":r});
+    }
     if !crate::cross_sectional::operations(s, a).is_empty()
         || r.get("force_rebalance_on_unchanged_membership").is_some()
         || ["top_pct", "long_top_pct", "short_bottom_pct"].iter().any(|key| s.get(key).is_some())
