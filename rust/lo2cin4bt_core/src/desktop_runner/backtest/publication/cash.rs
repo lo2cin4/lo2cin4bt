@@ -258,10 +258,6 @@ pub(super) fn collect<'a>(
         let path = summary_path.with_file_name("cash_valuation_result.v1.manifest.json");
         write_json(&path, &manifest)?;
         saved.record(&path, "cash_valuation_result_manifest.v1")?;
-        let journal = native.with_file_name("cash_financial_events.in_progress.sqlite3");
-        if journal.is_file() {
-            saved.record(&journal, "cash_account_journal.v1")?;
-        }
         let tables =
             json!({"equity_curve":relative(input.app, &curve)?,"cash_valuation_series":relative(input.app, &valuations)?});
         let mut config = input.config.clone();

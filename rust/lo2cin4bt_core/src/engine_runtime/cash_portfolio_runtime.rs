@@ -781,8 +781,10 @@ pub(super) fn execute_with_callbacks(
     )
     .map_err(error)?;
     std::fs::create_dir(&run_root).map_err(error)?;
+    // Projection, validation and attribution still need the journal after Parquet publication.
+    // Keep it private to this execution, including for stock-margin and benchmark accounts.
     let temporary = tempfile::tempdir().map_err(error)?;
-    let sink_path = if margin {run_root.canonicalize().map_err(error)?.join("cash_financial_events.in_progress.sqlite3")}else{temporary.path().join("cash_financial_events.sqlite3")};
+    let sink_path = temporary.path().join("cash_financial_events.sqlite3");
     let sink = Arc::new(Mutex::new(
         CashEventSink::open_with_context(&sink_path, RetentionMode::Full, context.clone())
             .map_err(error)?,

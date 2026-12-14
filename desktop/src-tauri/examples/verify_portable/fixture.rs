@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 pub const SINGLE: &str = "workspace/runs/single.json";
 pub const MATRIX: &str = "workspace/runs/matrix.json";
+pub const MARGIN: &str = "workspace/runs/margin.json";
 pub const WFA: &str = "workspace/wfa/grid.json";
 
 // The loopback model must receive complete, parseable JSON for both tool
@@ -48,7 +49,7 @@ pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
     assert!(result.status.success());
     let calendar: Value = serde_json::from_slice(&result.stdout).unwrap();
     let sessions = &calendar["sessions"].as_array().unwrap()[..86];
-    let times: Vec<_> = sessions[..85]
+    let times: Vec<_> = sessions
         .iter()
         .map(|s| {
             DateTime::parse_from_rfc3339(s["open_utc"].as_str().unwrap())
@@ -56,14 +57,32 @@ pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
                 .timestamp()
         })
         .collect();
-    let prices: Vec<_> = (0..85).map(|i| 100 + (i % 20 - 10_i32).abs()).collect();
-    let chart = json!({"chart":{"error":null,"result":[{
-        "meta":{"symbol":"QQQ","currency":"USD","exchangeTimezoneName":"America/New_York"},
-        "timestamp":times,"indicators":{"quote":[{"open":prices,"close":prices,
-        "low":vec![99;85],"high":vec![111;85],"volume":vec![1000000;85]}],
-        "adjclose":[{"adjclose":prices}]}
-    }]}})
-    .to_string();
+    // Native stock accounts also fetch the post-window split evidence.
+    let chart = move |request: &str| {
+        let path = request.split_whitespace().nth(1).unwrap();
+        let url = reqwest::Url::parse(&format!("http://localhost{path}")).unwrap();
+        let symbol = url.path().strip_prefix("/v8/finance/chart/").unwrap();
+        assert!(matches!(symbol, "QQQ" | "SPY"));
+        let bound = |key| {
+            url.query_pairs()
+                .find(|(name, _)| name == key)
+                .unwrap()
+                .1
+                .parse::<i64>()
+                .unwrap()
+        };
+        let window = bound("period1")..bound("period2");
+        let bars: Vec<_> = times.iter().filter(|t| window.contains(*t)).collect();
+        let n = bars.len();
+        let prices: Vec<_> = (0..n).map(|i| 100 + (i % 20).abs_diff(10)).collect();
+        json!({"chart":{"error":null,"result":[{
+            "meta":{"symbol":symbol,"currency":"USD","exchangeTimezoneName":"America/New_York"},
+            "timestamp":bars,"events":{"splits":{},"dividends":{}},
+            "indicators":{"quote":[{"open":prices,"close":prices,
+            "low":vec![99;n],"high":vec![111;n],"volume":vec![1000000;n]}],
+            "adjclose":[{"adjclose":prices}]}
+        }]}}).to_string()
+    };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -94,12 +113,9 @@ pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
             } else if request.starts_with("GET /api/tags ") {
                 r#"{"models":[{"name":"fixture-chat:latest"}]}"#
             } else {
-                assert!(
-                    request.starts_with("GET /v8/finance/chart/QQQ?")
-                        && request.contains("interval=1d"),
-                    "{request}"
-                );
-                &chart
+                assert!(request.starts_with("GET ") && request.contains("interval=1d"), "{request}");
+                reply = chart(&request);
+                reply.as_str()
             };
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
@@ -107,7 +123,14 @@ pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
     (origin, sessions[85]["date"].clone())
 }
 
-pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 3] {
+pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 4] {
+    let mut margin = super::read(&root.join("backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json"));
+    // Keep the first bar as the prior close for the margin account.
+    margin["data"]["start_date"] = json!("2025-01-03");
+    margin["data"]["end_date"] = end.clone();
+    margin["metadata"]["strategy_id"] = json!("portable_margin");
+    margin["platform"]["display_label"] = json!("SPY QQQ | Synthetic monthly spread | yfinance");
+    margin["platform"]["run_type"] = json!("test");
     let mut strategy = super::read(&root.join("backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json"));
     let data = &mut strategy["data"];
     data.as_object_mut().unwrap().remove("benchmark");
@@ -133,5 +156,10 @@ pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 3] {
         "platform":{"workflow_id":"walk_forward_analysis","display_label":"QQQ | Rolling SMA grid | yfinance"},
         "optimizer":{"type":"grid","objectives":["total_return"]},
         "windowing":{"mode":"rolling","size_mode":"fixed","train_size":45,"test_size":20}});
-    [(MATRIX, matrix), (SINGLE, strategy.to_string()), (WFA, wfa.to_string())]
+    [
+        (MATRIX, matrix),
+        (SINGLE, strategy.to_string()),
+        (WFA, wfa.to_string()),
+        (MARGIN, margin.to_string()),
+    ]
 }

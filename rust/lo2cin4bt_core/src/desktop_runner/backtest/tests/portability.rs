@@ -13,7 +13,8 @@ impl YahooChartTransport for Stock {
         window: &YahooChartWindow,
         interval: &str,
     ) -> Result<YahooHttpResponse, YahooHttpError> {
-        assert_eq!((symbol, interval), ("QQQ", "1d"));
+        assert!(matches!(symbol, "QQQ" | "SPY"));
+        assert_eq!(interval, "1d");
         let mut times = Vec::new();
         let mut close = Vec::new();
         for (day, price) in [
@@ -34,7 +35,7 @@ impl YahooChartTransport for Stock {
         }
         let n = times.len();
         let body = json!({"chart":{"error":null,"result":[{
-            "meta":{"symbol":"QQQ","currency":"USD","exchangeTimezoneName":"America/New_York"},
+            "meta":{"symbol":symbol,"currency":"USD","exchangeTimezoneName":"America/New_York"},
             "timestamp":times,"events":{"splits":{},"dividends":{}},
             "indicators":{"quote":[{"open":vec![100;n],"high":vec![115;n],
              "low":vec![95;n],"close":close,"volume":vec![1000000;n]}],
@@ -66,15 +67,98 @@ fn cash_fixture(root: &Path) {
             config["computed_fields"][0]["period"] = json!(1);
             config["computed_fields"][1]["period"] = json!(3);
         }
-        let path = root.join(format!("{id}.json"));
-        fs::write(&path, config.to_string()).unwrap();
-        let result=run_with_ingress(AdmissionIntent::NewRun, json!({"content":config.to_string(),"repo_root":root,"run_id":id,
-            "admission":test_admission(root,&config,None),"config_path":path,
-            "config_filename":format!("{id}.json"),"server_session_id":"test","owner_pid":std::process::id()}),
-            &||false,&|_|{},&|plan,cancel,progress|market_data_ingress::run_with_yahoo_transport(plan,cancel,progress,&mut Stock)
-        ).unwrap();
-        assert_eq!(result["status"], "completed", "{result}");
+        publish_stock(root, id, &config);
     }
+}
+
+fn publish_stock(root: &Path, id: &str, config: &Value) {
+    let path = root.join(format!("{id}.json"));
+    fs::write(&path, config.to_string()).unwrap();
+    let result = run_with_ingress(
+        AdmissionIntent::NewRun,
+        json!({"content":config.to_string(),"repo_root":root,"run_id":id,
+            "admission":test_admission(root,config,None),"config_path":path,
+            "config_filename":format!("{id}.json"),"server_session_id":"test","owner_pid":std::process::id()}),
+        &|| false,
+        &|_| {},
+        &|plan, cancel, progress| {
+            market_data_ingress::run_with_yahoo_transport(plan, cancel, progress, &mut Stock)
+        },
+    )
+    .unwrap();
+    assert_eq!(result["status"], "completed", "{result}");
+}
+
+#[test]
+fn margin_and_benchmark_publish_verified_parquet_without_scratch_journals() {
+    fn check_snapshot(dir: &Path) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check_snapshot(&path);
+            } else {
+                assert!(
+                    !path.to_string_lossy().ends_with(".in_progress.sqlite3"),
+                    "{path:?}"
+                );
+            }
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut config: Value = serde_json::from_str(include_str!(
+        "../../../../../../backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json"
+    ))
+    .unwrap();
+    // March 11 supplies the previous completed close for the first session.
+    config["data"]["start_date"] = json!("2024-03-12");
+    config["data"]["end_date"] = json!("2024-03-19");
+    config["signals"]["entry"]["ordinal"] = json!(3);
+    publish_stock(root.path(), "margin", &config);
+
+    let app = root.path().join("outputs/app").canonicalize().unwrap();
+    let snapshot = app.join("run_snapshots/margin");
+    check_snapshot(&snapshot);
+    let package = read_json(&app.join("result_packages/margin.json")).unwrap();
+    assert_eq!(package["status"], "committed");
+    let mut tables = std::collections::BTreeSet::new();
+    for record in package["artifacts"].as_array().unwrap() {
+        assert_ne!(record["artifact_type"], "cash_account_journal.v1");
+        let path =
+            crate::desktop_runner::selected_replay::record_path(&app, record, &|| false).unwrap();
+        if path.extension().is_some_and(|ext| ext == "parquet") {
+            let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
+                fs::File::open(&path).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(record["row_count"], reader.metadata().file_metadata().num_rows());
+            let benchmark = path.starts_with(snapshot.join("managed_artifacts/benchmark_accounts"));
+            tables.insert((benchmark, path.file_name().unwrap().to_owned()));
+        }
+    }
+    for name in [
+        "cash_financial_events.v1.parquet",
+        "cash_execution_projection.v1.parquet",
+        "cash_fill_lineage.v1.parquet",
+        "cash_valuation_series.v1.parquet",
+        "cash_equity_curve.v1.parquet",
+    ] {
+        for benchmark in [false, true] {
+            assert!(tables.contains(&(benchmark, name.into())), "{name}, benchmark={benchmark}");
+        }
+    }
+    let bundle = read_json(&snapshot.join("canonical_result_bundle.json")).unwrap();
+    let candidate = &bundle["candidates"][0];
+    let report = &candidate["run_validation"]["result_validation"];
+    assert_eq!(report["status"], "valid");
+    assert!(report["table_row_counts"]["fill_lineage"].as_u64().unwrap() > 0);
+    let reply = crate::composition_files::desktop::selection::select(
+        json!({"repo_root":root.path(),"run_id":"margin","candidate_id":candidate["strategy_id"]}),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(reply["status"], 200, "{reply}");
+    assert_eq!(reply["body"]["identity"]["candidate_id"], candidate["strategy_id"]);
 }
 
 #[test]

@@ -20,6 +20,24 @@ fn read(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"))).unwrap()
 }
 
+fn verified_output_bytes(dir: &Path) -> u64 {
+    let mut bytes = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            bytes += verified_output_bytes(&path);
+        } else {
+            assert!(
+                !entry.file_name().to_string_lossy().ends_with(".in_progress.sqlite3"),
+                "Unpublished journal left in {path:?}"
+            );
+            bytes += entry.metadata().unwrap().len();
+        }
+    }
+    bytes
+}
+
 struct Desktop(Child);
 
 impl Drop for Desktop {
@@ -100,6 +118,24 @@ impl Api {
             .get(&format!("backtests/{run}/{encoded}?projection=summary"))
             .await;
         assert_eq!(detail["backtest_id"], id);
+        if config == fixture::MARGIN {
+            assert_eq!(detail["cash_performance_link"]["status"], "verified");
+            let report = self
+                .get(&format!("backtests/{run}/{encoded}/account-benchmark-report"))
+                .await;
+            assert_eq!(report["available"], true);
+            let analysis = self
+                .get(&format!("backtests/{run}/{encoded}/cash-analysis"))
+                .await;
+            assert_eq!(analysis["candidate_id"], id);
+            assert_eq!(
+                analysis["native_result_hash"],
+                detail["cash_performance_link"]["native_result_hash"]
+            );
+            return self
+                .composition_source(&run, id, false, &["SPY", "QQQ"])
+                .await;
+        }
         let summary = read(
             &self
                 .app
@@ -120,11 +156,17 @@ impl Api {
             }
         );
 
-        self.composition_source(&run, id, config == fixture::MATRIX)
+        self.composition_source(&run, id, config == fixture::MATRIX, &["QQQ"])
             .await
     }
 
-    async fn composition_source(&self, run: &str, id: &str, benchmark_first: bool) -> Value {
+    async fn composition_source(
+        &self,
+        run: &str,
+        id: &str,
+        benchmark_first: bool,
+        symbols: &[&str],
+    ) -> Value {
         // Exercise each picker on a cold cache, then the other on the same candidate.
         let encoded = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
         let source_url = format!("compositions/sources/{run}/selection?candidate_id={encoded}");
@@ -152,7 +194,7 @@ impl Api {
         assert_eq!(selection["calendar_id"], "XNYS");
         assert_eq!(selection["daily"], true);
         assert_eq!(selection["period_seconds"], 86400);
-        assert_eq!(selection["symbols"], json!(["QQQ"]));
+        assert_eq!(selection["symbols"], json!(symbols));
         let start = selection["coverage_start_ms"].as_i64().unwrap();
         let end = selection["coverage_end_ms"].as_i64().unwrap();
         assert!(start < end);
@@ -204,6 +246,7 @@ impl Api {
     }
 
     async fn workflows(&self) {
+        self.backtest(fixture::MARGIN, 1).await;
         let single = self.backtest(fixture::SINGLE, 1).await;
         let matrix = self.backtest(fixture::MATRIX, 2).await;
         let run = self
@@ -435,7 +478,8 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
 }
 
 fn verification_inputs(root: &Path, inputs: &[(&str, String)]) -> String {
-    let pins: Vec<_> = inputs.iter().filter(|(name, _)| *name != fixture::WFA)
+    let pins: Vec<_> = inputs.iter()
+        .filter(|(name, _)| matches!(*name, fixture::SINGLE | fixture::MATRIX))
         .map(|(_, content)| format!("{:x}", Sha256::digest(content.as_bytes()))).collect();
     json!([root, pins]).to_string()
 }
@@ -499,6 +543,8 @@ fn main() {
         let (origin, end) = fixture::providers(&root, &cwd);
         runtime.block_on(verify(&root, &edge, &cwd, &origin, end));
         verify_research(&root, &cwd, &origin);
+        let bytes = verified_output_bytes(&root.join("outputs"));
+        println!("Verified outputs: {bytes} bytes, zero .in_progress.sqlite3 files");
     };
     #[cfg(windows)]
     process_tree::audit(&root, &edge, run);

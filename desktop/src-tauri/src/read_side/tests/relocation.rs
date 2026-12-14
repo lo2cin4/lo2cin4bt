@@ -229,6 +229,20 @@ async fn moved_cash_views_bind_the_curve_and_performance_to_the_active_run() {
     for route in &routes {
         before.push(response(old.path(), route).await);
     }
+    // Older margin packages also referenced a private SQLite journal. Its presence
+    // must not change the responses served from the published cash artifacts.
+    let journal = format!("{snapshot}/managed_artifacts/cash_financial_events.in_progress.sqlite3");
+    let kind = "cash_account_journal.v1";
+    let bytes = b"legacy journal";
+    fs::write(root.join(&journal), bytes).unwrap();
+    let mut record = artifact(&journal, kind, kind, bytes);
+    record["candidate_id"] = json!(ID);
+    package["artifacts"].as_array_mut().unwrap().push(record);
+    package["candidates"][0]["artifact_refs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(journal));
+    write_json(&root, &format!("result_packages/{RUN}.json"), &package);
     let moved = move_outputs(old.path());
     // The old location can be occupied again. Never consult it or use it as fallback.
     fs::create_dir_all(root.join(&curve).parent().unwrap()).unwrap();
