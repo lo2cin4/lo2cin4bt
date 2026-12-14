@@ -83,10 +83,12 @@
     },
     {
       "name": "lo2cin4bt_strategy_capabilities",
-      "description": "Discover native connectors, strategy blocks, operation usage sites and account/workflow combinations. Validate each concrete strategy with lo2cin4bt_validate_config before submission.",
+      "description": "Discover strategy building blocks, connectors and operation usage sites. Omit id for the index. Supply one exact id for its path, parameters and sample, or use output_combinations for account/workflow compatibility. Use lo2cin4bt_validate_config before submission.",
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "id": { "type": "string", "description": "Exact block ID such as indicator.formula, FirstBreakout, FixedExpiry, ACT/360, XBSP or composition_correlation_matrix.v1, or output_combinations." }
+        },
         "additionalProperties": false
       }
     },

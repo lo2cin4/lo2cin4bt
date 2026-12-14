@@ -8,6 +8,7 @@ $version = (Get-Content -LiteralPath "$repo/desktop/src-tauri/tauri.conf.json" -
 $name = "lo2cin4bt-v$version-windows-x64"
 if (!$Archive) { $Archive = Join-Path $cache "release/$name.zip" }
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
+if ((Split-Path -Leaf $Archive) -cne "$name.zip") { throw "Expected $name.zip" }
 $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath "$Archive.sha256" -Raw).Trim() -cne "$hash  $name.zip") {
     throw "Invalid checksum or archive name for $Archive"
@@ -38,6 +39,7 @@ foreach ($file in $files) {
 }
 foreach ($required in @('lo2cin4bt.exe', 'engine_service_cli.exe', 'plotter/web/dist/index.html',
         'LICENSE', 'README.txt', 'app/contracts/screenshot-bundle-v1.contract.json',
+        'app/contracts/generated/op-registry-v1.json',
         'backtester/contracts/runtime/execution-capability-authority-v1.json',
         'runtime_contracts/calendar_registry.json', 'workspace/indicators/custom/dual_threshold.json')) {
     if (!(Test-Path -LiteralPath (Join-Path $root $required) -PathType Leaf)) { throw "Missing $required" }
@@ -45,11 +47,17 @@ foreach ($required in @('lo2cin4bt.exe', 'engine_service_cli.exe', 'plotter/web/
 $bytes = ($files | Measure-Object -Property Length -Sum).Sum
 Write-Host "SHA-256 $hash | $($files.Count) files | $bytes bytes unpacked"
 
+if (!(Get-Content -LiteralPath (Join-Path $root 'README.txt') -Encoding UTF8 -First 1).StartsWith("lo2cin4bt v$version ")) {
+    throw 'The packaged startup guide does not match the release version.'
+}
+$previousIncremental = $env:CARGO_INCREMENTAL
 $previousTarget = $env:CARGO_TARGET_DIR
 try {
+    $env:CARGO_INCREMENTAL = '0'
     $env:CARGO_TARGET_DIR = Join-Path $cache 'tauri-target'
     & cargo +1.96.0 run --manifest-path "$repo/desktop/src-tauri/Cargo.toml" --example verify_portable --offline --locked -- $root
     if ($LASTEXITCODE -ne 0) { throw "Portable verification failed ($LASTEXITCODE). Evidence in $scratch" }
 } finally {
+    $env:CARGO_INCREMENTAL = $previousIncremental
     $env:CARGO_TARGET_DIR = $previousTarget
 }

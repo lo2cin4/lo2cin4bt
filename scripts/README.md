@@ -18,16 +18,17 @@ before running [the packager](build_windows_portable.ps1).
 The script builds `plotter/web/dist/` with npm and both locked Rust 1.96.0
 release binaries offline. It uses `../.cache/rust-target/` for the engine
 and `../.cache/tauri-target/` for the desktop. `-SkipBuild` reuses those
-release executables and the existing frontend build. Check their versions
-before reusing them.
+release executables and the existing frontend build. To package an existing
+v2.5.0 build, check that all three artifacts are current and run
+`.\scripts\build_windows_portable.ps1 -SkipBuild`.
 
 It checks the x64 binaries, packages `lo2cin4bt-desktop.exe` as `lo2cin4bt.exe`
 beside `engine_service_cli.exe`, and adds the frontend, tracked contracts,
 examples, calendar registry, tracked formula JSON, license and startup notes.
 The release files are written to `../.cache/release/`.
 
-- `lo2cin4bt-v2.4.0-windows-x64.zip`
-- `lo2cin4bt-v2.4.0-windows-x64.zip.sha256`
+- `lo2cin4bt-v2.5.0-windows-x64.zip`
+- `lo2cin4bt-v2.5.0-windows-x64.zip.sha256`
 
 先依照[建置指南](../docs/INSTALL.md#building-from-source-path-b)備妥相依套件。封裝程式會離線建置、檢查 x64 執行檔，並輸出 ZIP 與 SHA-256 校驗檔。`-SkipBuild` 會沿用現有執行檔與前端成品。封裝會納入 Git 追蹤的自訂公式 JSON，請勿將私人公式加入版本控制。
 
@@ -39,17 +40,20 @@ To check another copy, supply `-Archive` with its path. Keep the matching
 build dependencies and Microsoft Edge in a standard installation location.
 
 ```powershell
-.\scripts\verify_windows_portable.ps1
+.\scripts\verify_windows_portable.ps1 -Archive ..\.cache\release\lo2cin4bt-v2.5.0-windows-x64.zip
 ```
 
 The script verifies the checksum and archive layout, rejects unexpected
 runtime files and launches the [Rust verification example](../desktop/src-tauri/examples/verify_portable/main.rs)
-from a clean extraction. It checks health, the frontend and all 22 catalogue
-entries. Local fixtures exercise Backtest, Parameter Matrix, WFA, Composition,
-Copilot model discovery and Edge CDP screenshots. It retains evidence in a new
-`../.cache/e2e-*/` folder. The check does not contact live broker accounts.
+from a clean extraction. It checks health (`2.5.0` / `ok` / `rust`), the
+frontend and the contents of all 11 bundled strategies and 11 WFA wrappers.
+Local fixtures exercise Backtest, Parameter Matrix, WFA, Composition, the
+Strategy Correlation Matrix, Copilot model discovery, 10 Edge CDP screenshots
+and the `--research` CLI. The Windows process audit checks for Python and
+Node.js. Evidence stays in a new `../.cache/e2e-*/` folder. The check uses no
+live broker accounts.
 
-驗證程式預設使用上述 ZIP，可用 `-Archive` 指定其他副本。請保留同名校驗檔，並確認電腦已安裝 Edge。程式會在全新資料夾檢查檔案及 22 份內建設定，以本機測試資料驗證研究流程、模型探索和截圖。驗證結果保留在專案外的 `../.cache/e2e-*/`。
+驗證程式預設使用上述 ZIP，可用 `-Archive` 指定其他副本。請保留同名校驗檔，並確認電腦已安裝 Edge。程式會在全新資料夾檢查健康狀態、前端及 22 份內建設定，再用本機測試資料驗證回測、參數矩陣、前向分析、策略資金組合、策略相關性矩陣、Copilot 模型探索、10 張 Edge 截圖和 `--research` 指令。另會檢查執行期間是否啟動 Python 或 Node.js。驗證結果保留在專案外的 `../.cache/e2e-*/`。
 
 ## Standalone capture helper
 

@@ -1,3 +1,4 @@
+import type { StrategyBlock } from './pages/strategyBlocks'
 import type { MetricsOverviewPayloadV1 } from './contracts.generated'
 import type { Paged, CatalogRun, Candidate, Selection, CompositionJob, CompositionAnalysisJob, CompositionAnalysisSelection, CompositionPublicResult, CompositionCharts, TablePage, CompositionBenchmarkCatalog, CompositionBenchmarkSelection } from './pages/compositionModel'
 import { chunkMetricsSeriesIds, mergeMetricsSeriesPayloads } from './metricsSeriesDelivery'
@@ -473,6 +474,9 @@ export const api = {
   commandCenter: (signal?: AbortSignal) => getJson<any>('/command-center', signal),
   strategyCapabilities: () => getJson<{
     schema_version: 'strategy_capabilities.v1'
+    version: string
+    registered_operation_count: number
+    building_blocks: StrategyBlock[]
     connectors: Record<string, { connector_id: string; scopes: string[] }>
     operations_by_usage_site: Record<string, string[]>
     output_combinations: Array<{ account_models: string[]; workflow_ids: string[]; profile_ids: string[]; materialization: string }>

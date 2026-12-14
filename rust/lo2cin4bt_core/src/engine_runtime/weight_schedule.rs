@@ -64,7 +64,7 @@ impl Period {
 /// A bound schedule contains no unresolved parameters. Preflight and the
 /// accounting adapter both use this lowering, including the event-window rule.
 pub(crate) enum AllocationSchedule {
-    Triggered(daily_schedules::Triggered),
+    Triggered(Box<daily_schedules::Triggered>),
     Periodic {
         period: Period,
         weights: BTreeMap<String, f64>,
@@ -78,8 +78,11 @@ pub(crate) enum AllocationSchedule {
 impl AllocationSchedule {
     pub(crate) fn price_model(&self) -> (BarPriceBasisV1, CorporateActionPolicyV1) {
         match self {
-            Self::Triggered(_) => (BarPriceBasisV1::Raw, CorporateActionPolicyV1::NotAvailable),
-            Self::Periodic { .. }
+            Self::Triggered(rule) if rule.raw_prices => {
+                (BarPriceBasisV1::Raw, CorporateActionPolicyV1::NotAvailable)
+            }
+            Self::Triggered(_)
+            | Self::Periodic { .. }
             | Self::MonthlyInverseVolatility { .. }
             | Self::CalendarEventOverlay(_) => (
                 BarPriceBasisV1::SplitDividendAdjusted,
@@ -143,7 +146,7 @@ pub(super) fn next_open(request: &EngineRequestV2) -> bool {
     request.simulation.account.balance_mode == BalanceMode::PortfolioWeightsV1
         && plan.signals == json!({})
         && plan.selection == json!({})
-        && plan.computed_fields.is_empty()
+        && (plan.computed_fields.is_empty() || plan.allocation["method"] == "fixed_expiry_breakout")
         && request.data_requirements.external_features.is_empty()
         && fill["timing"] == "timeline"
         && fill["actions"]
@@ -244,6 +247,49 @@ pub(crate) fn bind(
             resolve(&mut plan.rebalance["trigger"]["ordinal"], "ordinal")?;
         }
         _ => return Err("Unsupported weight schedule".into()),
+    }
+    if let [field] = plan.computed_fields.as_slice() {
+        if field["op"] == "indicator.formula"
+            && plan.allocation["method"] == "fixed_expiry_breakout"
+        {
+            // Bind only identifiers actually consumed by the expression.
+            let axes = std::cell::RefCell::new(BTreeMap::new());
+            crate::formula_indicator::validate(
+                field["expression"]
+                    .as_str()
+                    .ok_or("Missing signal formula")?,
+                |name| {
+                    if let Some(domain) = workflow.parameter_domains.get(name) {
+                        let (_, values) =
+                            crate::strategy_compiler::axis(domain).map_err(|e| e.to_string())?;
+                        let value = if template {
+                            values.first()
+                        } else {
+                            workflow
+                                .resolved_parameters
+                                .get(name)
+                                .filter(|v| values.contains(v))
+                        }
+                        .ok_or_else(|| format!("Missing or invalid formula parameter {name}"))?;
+                        axes.borrow_mut().insert(name.to_owned(), value.clone());
+                        values
+                            .iter()
+                            .map(|v| crate::formula_indicator::parameter(v, name))
+                            .collect()
+                    } else {
+                        crate::formula_indicator::parameter(&field["params"][name], name)
+                            .map(|v| vec![v])
+                    }
+                },
+            )?;
+            for (name, value) in axes.into_inner() {
+                bound
+                    .workflow
+                    .resolved_parameters
+                    .insert(name.clone(), value);
+                used.insert(name);
+            }
+        }
     }
     if used.len() != workflow.parameter_domains.len() {
         return Err("Weight matrix domains must bind executable schedule parameters".into());

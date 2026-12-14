@@ -25,9 +25,10 @@ Source:
 
 Look first:
 
-- Config list for Backtests and WFA. The eight accepted source-bound internal
-  inputs are hidden from the ordinary list; general strategy/config version
-  grouping is not yet implemented.
+- Built-in Backtest and WFA examples and custom configurations.
+- Strategy building blocks / 策略積木. Search for an operation or capability,
+  copy its JSON fragment where available and validate the complete strategy
+  in the custom editor. The intended account and workflow still have to match.
 - Batch status.
 - Stage/status messages.
 - Buttons to open config or output folders.
@@ -41,6 +42,7 @@ Can mislead:
 Source:
 
 - `GET /api/app/run-center/configs`
+- `GET /api/app/run-center/strategy-capabilities`
 - `POST /api/app/batches`
 - `plotter/web/src/pages/RunCenterPage.tsx`
 
@@ -108,9 +110,13 @@ Source:
 
 ## Strategy Allocation / 策略資金組合
 
-The v2.4.0 route `/compositions` selects committed backtests and exact
+The route `/compositions` selects committed backtests and exact
 candidate parameters, including candidates outside the overview top 20.
 
+- Open the **Strategy Correlation Matrix / 策略相關性矩陣** in a composition
+  of at least two compatible candidates. Match the daily return or drawdown
+  series to the measure shown. Compare the overlap count before interpreting
+  the heatmap. Older saved results can lack daily correlation evidence.
 - Choose sources, enter positive percentages totaling 100%, then select initial
   allocation (drifting weights) or periodic rebalancing. Confirmation saves a
   config under `workspace/compositions/` and uses the existing sequential queue.

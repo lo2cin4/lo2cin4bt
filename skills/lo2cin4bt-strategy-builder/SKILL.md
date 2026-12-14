@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-strategy-builder
 description: Repo-local strategy builder skill for lo2cin4bt. Use when converting plain-language strategy ideas into supported, needs-clarification, or unsupported verdicts, and when drafting strategy run or WFA configs from Strategy Building Blocks.
-version: 2.4.0
+version: 2.5.0
 status: active
 category: workflow
 use_when:
@@ -112,7 +112,7 @@ Return one verdict before writing any runnable config:
     `history_start` as separate provenance. Do not let comparison-only
     references narrow a strategy window, and do not treat shared required-raw
     coverage as indicator readiness.
-## 2.4.0 authoring and admission
+## 2.5.0 authoring and admission
 
 - Use the product `backtester/contracts/strategy/` schemas and `skills/lo2cin4bt/references/strategy-config-fields.md` as the canonical field contract. Define typed execution and decision `BarSpec` in `data.bar_time`, bind streams with `data.stream_binding`, and specify exchange session calendar/timezone in `data.bar_time.session_model`. Check provider interval support; use 1m only when required and supported, not as a universal default.
 - For a concrete daily QQQ matrix, see `backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`; its `wfa_run` wrapper is `backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json`. The strategy declares 1,000,000 initial capital, a QQQ benchmark and whole-share sizing floored to the quantity increment. The wrapper references the strategy via repo-relative `strategy_run_path`; each window selects parameters in-sample (IS), then evaluates the selected result out-of-sample (OOS). These examples are daily, not 1m, and loading them does not establish strategy validity.
@@ -172,7 +172,7 @@ not_trading_advice_notice:
 
 ## Validation
 
-Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) and
+Follow [the v2.5.0 quality gates](../../docs/QUALITY_GATES.md) and
 [backtest testing guide](../../docs/BACKTEST_TESTING.md) for the affected components.
 
 Pass criteria: schema and support checks pass, previews derive from executable config, and the config compiles toward the shared EngineRequest.

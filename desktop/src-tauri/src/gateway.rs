@@ -934,6 +934,12 @@ mod tests {
         let catalog = payload(server.handle(request(Method::GET, CAPABILITIES, "")).await).await;
         assert_eq!(catalog["schema_version"], "strategy_capabilities.v1");
         assert_eq!(catalog["admission_intent"], "new_run");
+        assert_eq!(catalog["version"], env!("CARGO_PKG_VERSION"));
+        assert!(catalog["registered_operation_count"].as_u64().unwrap() >= 79);
+        let blocks = catalog["building_blocks"].as_array().unwrap();
+        for id in ["FirstBreakout", "FixedExpiry", "ACT/360", "XBSP", "data.panel_pit", "composition_correlation_matrix.v1"] {
+            assert!(blocks.iter().any(|block| block["id"] == id));
+        }
         assert_eq!(catalog["connectors"]["ibkr"]["connector_id"], "ibkr_rust_v1");
         let path = "workspace/runs/historical.json";
         std::fs::create_dir_all(root.join("workspace/runs")).unwrap();
@@ -1088,7 +1094,7 @@ mod tests {
         assert_eq!(cold["status"], "ok");
         assert_eq!(cold["gateway"], "rust_in_process_v1");
         assert_eq!(cold["runtime"], "rust");
-        assert_eq!(cold["version"], "2.4.0");
+        assert_eq!(cold["version"], env!("CARGO_PKG_VERSION"));
         assert!(
             chrono::DateTime::parse_from_rfc3339(cold["server_started_at"].as_str().unwrap())
                 .is_ok()

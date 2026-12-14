@@ -959,6 +959,40 @@ fn published_capabilities_match_native_contracts() {
 }
 
 #[test]
+fn building_block_catalog_keeps_registration_separate_from_execution() {
+    use crate::strategy_compiler::{capabilities, OPS};
+    let catalog = capabilities();
+    let blocks = catalog["building_blocks"].as_array().unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    let registered = OPS["ops"].as_array().unwrap();
+    assert_eq!(catalog["registered_operation_count"], registered.len());
+    assert!(registered.len() >= 79);
+    for block in blocks {
+        assert!(ids.insert(block["id"].as_str().unwrap()));
+        assert!(!block["path"].as_str().unwrap().is_empty());
+        if matches!(block["surface"].as_str(), Some("result" | "template")) {
+            assert!(block.get("fragment").is_none());
+        } else {
+            assert!(!block["fragment"].is_null());
+        }
+    }
+    for op in registered {
+        let block = blocks.iter().find(|b| b["id"] == op["canonical_id"]).unwrap();
+        assert_eq!(block["params_schema"], op["params_schema"]);
+        for (site, ops) in catalog["operations_by_usage_site"].as_object().unwrap() {
+            assert_eq!(block["usage_sites"].as_array().unwrap().contains(&json!(site)),
+                ops.as_array().unwrap().contains(&block["id"]));
+        }
+    }
+    for id in ["FirstBreakout", "FixedExpiry", "ACT/360", "portfolio_weights_v1", "XBSP",
+        "stateful", "min_hold_sessions", "weekly_to_daily", "target_exposure", "extend_hold",
+        "two_sided_percentage", "force_rebalance_on_unchanged_membership", "composition_correlation_matrix.v1"] {
+        assert!(ids.contains(id), "{id}");
+    }
+    assert_eq!(catalog["strategy_blocks"]["version"], 1);
+}
+
+#[test]
 fn registry_evidence_and_hashes_resolve_in_a_source_checkout() {
     use crate::strategy_compiler::OPS;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

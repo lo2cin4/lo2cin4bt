@@ -69,7 +69,7 @@ example `{"length":[5,10]}`. The supported fields are as follows.
 | --- | --- |
 | Monthly event window with restore | `rebalance.trigger.ordinal` |
 | Inverse volatility | `allocation.lookback_sessions` |
-| Fixed expiry breakout | `allocation.lookback_sessions`, `research_delay_bars`, `wait_bars`, `hold_bars` |
+| Fixed expiry breakout | `allocation.lookback_sessions`, `research_delay_bars`, `wait_bars`, `hold_bars` and numeric parameters used by the signal formula |
 | Periodic allocation | `allocation.period` (`month` or `year`) |
 
 Each candidate retains Full detail. Filter shared Parquet by the exact
@@ -94,6 +94,71 @@ holdings. Continuous position IDs are unique within the candidate. Restart
 IDs are local to each segment, including restored positions. Use the segment's
 `first_fill` and `fills` to scope them. Carrying a holding generates no fill.
 Every daily receipt must equal the continuous ledger before publication.
+
+### Formula breakout with fixed expiry
+
+Use `allocation.method` of `fixed_expiry_breakout` with `portfolio_weights_v1`,
+`cold_start`, `calendar.every_session` and one next-open
+`set_target_weights` action. Leave `signals` and `selection` empty.
+The default input is the close of `allocation.reference`. To use a formula,
+define one [formula indicator](#formula-indicators) and set
+`allocation.signal_field` to its name. This fragment uses the midpoint of
+the reference open and close.
+
+```json
+{
+  "computed_fields": [
+    {"name": "midpoint", "type": "formula", "expression": "(open + close) / 2"}
+  ],
+  "allocation": {
+    "method": "fixed_expiry_breakout",
+    "version": 1,
+    "reference": "BBB",
+    "asset": "AAA",
+    "signal_field": "midpoint",
+    "lookback_sessions": 20,
+    "research_delay_bars": 1,
+    "wait_bars": 0,
+    "hold_bars": 5
+  }
+}
+```
+
+After formula warm-up, `FirstBreakout` requires a value strictly above the
+previous 20 values and no breakout on the preceding bar. With the settings
+above, the decision arrives one bar after the observation. `FixedExpiry`
+enters at the next open, holds for five bars including entry and exits at
+the following open. A new breakout while waiting or invested leaves the
+original expiry unchanged. Inspect `allocation_decisions.json` for the
+signal, decision and execution dates.
+
+Use the `csv` provider with SHA-256-pinned `data.daily_inputs`, `version` 1
+and `availability` set to `research_assumption`. Declare a series for each
+symbol and keep the same price basis and calendar throughout.
+
+| Price basis | Reference | Target asset |
+| --- | --- | --- |
+| `raw` on `CRYPTO_24_7` | `index_candles` or `spot_klines` | `spot_klines` |
+| `split_dividend_adjusted` | `adjusted_stock` or `simple_yield` | `adjusted_stock` or `simple_yield` |
+
+The formula must use observed inputs on the reference series. Index candles
+and yield proxies have no usable volume. An index can supply the signal only.
+
+### ACT/360 yield proxy
+
+The `simple_yield` series builds a synthetic price for periodic weights or
+the adjusted breakout schedule above. Set `day_count` to `act_360` and
+`missing` to `forward_fill`. The pinned source CSV must have two columns,
+`observation_date` and the configured `field`. Supply annual rates as
+percentages, for example `3.6` for 3.6%. Choose a positive `initial_level`
+and a `history_start` early enough to cover the positive `lag_sessions`.
+
+Rust uses the latest finite observation on or before the lagged sample
+date. With no prior rate, the run fails. Each step multiplies the level by
+`1 + rate_percent × calendar_days / 36000`. Weekends and holidays count
+toward accrual. Check `yield_observations.json` for the source date, assumed
+availability and accrued days. The CSV provides no publication proof.
+The account's separate idle-cash interest policy has its own rate contract.
 
 ## Canonical Contract Roots
 

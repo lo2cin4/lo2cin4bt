@@ -10,6 +10,12 @@
 
 範例在 [examples](../../backtester/contracts/strategy/examples/)，策略檔為 `strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`，向前分析範例為 `wfa-run-qqq-yfinance-daily-sma-cross-example.json`。
 
+## 探索策略積木
+
+在「執行中心」開啟「策略積木」，按名稱或設定欄位搜尋，可複製 JSON 片段。桌面程式運行時，亦可讀取 `GET /api/app/run-center/strategy-capabilities`。AI Copilot 可呼叫 `lo2cin4bt_strategy_capabilities` 取得目錄，再傳入 `id` 查看詳細規格。只可在列明的位置使用積木，請先驗證完整設定。
+
+例如在 `fixed_expiry_breakout` 中，`allocation.signal_field` 可引用一個以參考資產計算的公式指標。日線資料須符合帳戶、交易日曆及價格基準。策略相關性矩陣屬於已儲存的策略資金組合結果。
+
 ## 執行及比較
 
 請 IDE 助手在解壓根目錄執行命令。免安裝版可直接在前景工作，毋須預先開啟視窗。手動操作則雙擊 `lo2cin4bt.exe`，在「執行中心」選取工作區設定。

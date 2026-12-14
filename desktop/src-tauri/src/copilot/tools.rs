@@ -89,6 +89,34 @@ fn fields(value: &Value, names: &[&str]) -> Value {
     )
 }
 
+// Keep the index and each individual detail below the chat tool limit.
+// Only the native service determines which operations are admitted.
+pub(super) fn capabilities(catalog: &Value, args: &Value) -> ToolResult {
+    let blocks = catalog["building_blocks"].as_array().ok_or("Missing building blocks")?;
+    let common = ["version", "schema_version", "admission_intent", "requires_preflight"];
+    let mut result = fields(catalog, &common);
+    match args.get("id") {
+        Some(id) if id == "output_combinations" => {
+            result["output_combinations"] = catalog["output_combinations"].clone();
+        }
+        Some(id) => {
+            let block = blocks.iter().find(|b| b["id"] == *id).ok_or("Unknown building block ID")?;
+            result["block"] = block.clone();
+        }
+        None => {
+            for key in ["connectors", "strategy_blocks", "operations_by_usage_site", "registered_operation_count"] {
+                result[key] = catalog[key].clone();
+            }
+            result["building_blocks"] = json!(blocks.iter().map(|b| json!([b["id"], b["surface"]])).collect::<Vec<_>>());
+            result["lookup"] = json!("Each pair is [id, surface]. Request id for details or output_combinations for account support. Only use operations at listed sites. Use strategy_blocks only for its own ops. Validate the finished strategy_run.");
+        }
+    }
+    if result.to_string().chars().count() > super::MAX_TOOL_RESULT_CHARS {
+        return Err("Capability response exceeds the tool limit".into());
+    }
+    Ok(result)
+}
+
 pub(super) async fn execute(
     gateway: &Gateway,
     host: &str,
@@ -100,7 +128,7 @@ pub(super) async fn execute(
         "lo2cin4bt_health" => {
             Ok(json!({"base_url": format!("http://{host}"), "health": gateway.health()}))
         }
-        "lo2cin4bt_strategy_capabilities" => gateway.strategy_capabilities().await.map_err(str::to_owned),
+        "lo2cin4bt_strategy_capabilities" => capabilities(&gateway.strategy_capabilities().await?, &args),
         "lo2cin4bt_list_configs" => {
             let raw = gateway.run_center_configs().await?;
             let module = args["module"].as_str().unwrap_or("all");

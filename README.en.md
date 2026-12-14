@@ -2,15 +2,30 @@
   <img src="assets/readme/lo2cin4btneon.jpg" alt="lo2cin4bt" width="360">
 </p>
 
+> Use lo2cin4bt to study a BTCUSDT daily moving average crossover. Check the data source, account and costs first, then compare drawdowns across different pairs of moving averages.
+
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-[Download Windows x64 · v2.4.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
+[Download the portable Windows x64 ZIP · v2.5.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
 
 # lo2cin4bt
 
 **AI-assisted quantitative research and backtesting**
 
 lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy to AI, compare parameters on your desktop, test the strategy on later data and combine strategies into a portfolio.
+
+**The v2.5.0 backtest engine and desktop gateway are 100% pure Rust.** The zero-install Windows x64 ZIP includes the compiled React interface. Extract it and run the app without Python or Node.js.
+
+## Composable strategy building blocks
+
+Open **Run Center → Strategy building blocks** to search 79 registered operations and related capabilities. Copy JSON fragments into a custom strategy or ask AI Copilot to consult the same catalog. Check that the data, account and fill timing work together before running a backtest.
+
+- **Stateful entry and exit** — Set a target fraction of equity and count minimum holding time from the entry fill. Test entry rules when flat and exit rules when invested. Use completed weekly signals with daily fills or extend a holding period without adding to the position.
+- **Cross-sectional selection and sizing** — Select both tails of a ranking or combine two rankings. Size positions by market cap, score, capped inverse volatility or a maximum-Sharpe portfolio using Ledoit–Wolf covariance estimation.
+- **Fundamentals and calendars** — Supply point-in-time fundamentals and Historical Universe Constituents with `panel_pit.v1`. Use the `XBSP` exchange calendar for Brazilian B3 equities.
+- **Fills and costs** — Model overlapping long or short event tranches, estimate the price impact of limited liquidity or close part of the gap to target weights each month.
+
+See [strategy settings and compatibility](docs/backtest-config-and-contracts.md) or try [a formula breakout with fixed expiry](docs/backtest-config-and-contracts.md#formula-breakout-with-fixed-expiry).
 
 ## Research strategies with AI
 
@@ -20,7 +35,7 @@ If your IDE's AI assistant can read and edit project files, you can use your exi
 
 Extract the Windows portable ZIP. In your IDE, choose **Open Folder** and select the folder containing both `lo2cin4bt.exe` and `AGENTS.md`.
 
-Ask your assistant to read `AGENTS.md` and the AI manual at `docs/ai/AI_MANUAL_SKILL.md`. Four bundled skills guide it through the research workflow, strategy design, backtesting and performance analysis.
+Ask your assistant to read `AGENTS.md` and the AI manual at `docs/ai/AI_MANUAL_SKILL.md`, check the extracted files and launch the app. Four bundled skills guide it through the research workflow, strategy design, backtesting and performance analysis.
 
 **Example prompt · QQQ moving average crossover**
 
@@ -56,6 +71,8 @@ Select parameters on one period of historical data and test them on the next, un
 
 Combine saved strategies, assign portfolio weights and choose when to rebalance. Compare the portfolio's risk and return with each strategy on its own.
 
+After combining at least two compatible strategies, open the **Strategy Correlation Matrix** in the result. Switch the heatmap between Pearson and Spearman correlations of daily returns and the correlation of daily drawdowns. Check the overlapping sample count, diversification ratio and effective number of strategies by weight.
+
 ![Strategy weights and portfolio performance](assets/readme/en/06-compositions.png)
 
 ## Market data
@@ -75,11 +92,13 @@ Futu and Interactive Brokers connections are read-only and require the appropria
 
 **Windows 10 or 11 on x64** · No installation required · No macOS build yet
 
-1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip), right-click it and choose **Extract All**.
+1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip), right-click it and choose **Extract All**.
 2. Open the extracted folder and double-click **`lo2cin4bt.exe`** at the top level. Keep the other files in place.
 3. In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**. When it finishes, click **Open Metrics**.
 
 The app includes 11 backtest examples and 11 walk-forward examples. The QQQ example needs internet access to Yahoo Finance. You can run it without a brokerage account or an AI key.
+
+[App overview](assets/readme/en/01-overview.png) · [Run Center](assets/readme/en/02-run-center-first-run.png) · [Metrics Overview](assets/readme/en/03-metrics-overview.png) · [Trades and rebalances](assets/readme/en/05-trades-or-rebalances.png)
 
 ## Guides and community
 

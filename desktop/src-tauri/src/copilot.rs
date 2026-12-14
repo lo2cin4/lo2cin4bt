@@ -28,6 +28,9 @@ const SYSTEM_PROMPT: &str = concat!(
     "from the official tools (`lo2cin4bt_list_runs`, `lo2cin4bt_get_run_summary`, `lo2cin4bt_list_configs`).\n",
     "3. When you finish inspecting or running a backtest that the user wants to view, call ",
     "`lo2cin4bt_focus_app_view` so the workbench automatically opens the exact results page.\n",
+    "Before authoring, call lo2cin4bt_strategy_capabilities and look up the relevant IDs. ",
+    "Combine compatible fragments in strategy_run, keep templates and result diagnostics out of executable operations, ",
+    "and call lo2cin4bt_validate_config before describing a configuration as runnable.\n",
     "4. Reply concisely in the same language the user writes in (Traditional Chinese or English).",
 );
 
@@ -917,7 +920,18 @@ mod tests {
             &gateway, "127.0.0.1:2424", name.to_owned(), args.as_object().unwrap().clone()
         );
         let catalog = call("lo2cin4bt_strategy_capabilities", json!({})).await.unwrap();
-        assert_eq!(catalog, gateway.strategy_capabilities().await.unwrap());
+        let native = gateway.strategy_capabilities().await.unwrap();
+        let index = catalog["building_blocks"].as_array().unwrap();
+        assert_eq!(index.len(), native["building_blocks"].as_array().unwrap().len());
+        assert!(catalog.to_string().chars().count() <= MAX_TOOL_RESULT_CHARS);
+        for (item, block) in index.iter().zip(native["building_blocks"].as_array().unwrap()) {
+            assert_eq!(item, &json!([block["id"], block["surface"]]));
+            let detail = tools::capabilities(&native, &json!({"id":item[0]})).unwrap();
+            assert_eq!(detail["block"], *block);
+        }
+        let combos = call("lo2cin4bt_strategy_capabilities", json!({"id":"output_combinations"})).await.unwrap();
+        assert_eq!(combos["output_combinations"], native["output_combinations"]);
+        assert!(call("lo2cin4bt_strategy_capabilities", json!({"id":"unknown"})).await.is_err());
         assert!(catalog["operations_by_usage_site"]["multi_asset.indicators"]
             .as_array().unwrap().contains(&json!("indicator.formula")));
         let mut config: Value = serde_json::from_str(include_str!(

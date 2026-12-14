@@ -37,7 +37,7 @@ pub const YAHOO_PROVIDER_ID: &str = "yahoo";
 pub const YAHOO_CONNECTOR_ID: &str = "yahoo_v8_rust_v1";
 pub const YAHOO_DEFAULT_BASE_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
 pub const YAHOO_USER_AGENT: &str =
-    "Mozilla/5.0 (compatible; lo2cin4bt/2.4.0; +https://github.com/lo2cin4/lo2cin4bt)";
+    concat!("Mozilla/5.0 (compatible; lo2cin4bt/", env!("CARGO_PKG_VERSION"), "; +https://github.com/lo2cin4/lo2cin4bt)");
 pub const YAHOO_MAX_ATTEMPTS: usize = 3;
 pub const YAHOO_BATCH_ROWS: usize = FILE_INGRESS_MAX_BATCH_ROWS;
 pub const YAHOO_MAX_LIVE_BYTES: usize = FILE_INGRESS_MAX_DECODED_BATCH_BYTES;

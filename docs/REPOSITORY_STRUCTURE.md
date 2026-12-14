@@ -1,6 +1,6 @@
 # Repository structure · 程式庫結構
 
-The v2.4.0 checkout contains Rust source, the TypeScript/React frontend,
+The v2.5.0 checkout contains Rust source, the TypeScript/React frontend,
 contracts, fixtures, documentation and build tools. It tracks zero Python
 source files. This map covers the tracked tree. Local outputs and build
 caches vary by machine.

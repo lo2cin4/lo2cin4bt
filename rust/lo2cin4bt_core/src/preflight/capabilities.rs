@@ -11,6 +11,8 @@ static AUTHORITY: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(AUTHORITY_JSON).expect("bundled capability authority"));
 use crate::strategy_compiler::OPS as REGISTRY;
 
+mod catalog;
+
 pub(crate) fn strategy_capabilities() -> Value {
     let combinations: Vec<_> = AUTHORITY["output_capabilities"].as_array().unwrap().iter()
         .filter_map(|cap| {
@@ -25,6 +27,10 @@ pub(crate) fn strategy_capabilities() -> Value {
         }).collect();
     json!({
         "schema_version":"strategy_capabilities.v1",
+        "version":env!("CARGO_PKG_VERSION"),
+        "building_blocks":catalog::blocks(),
+        "registered_operation_count":REGISTRY["ops"].as_array().unwrap().len(),
+        "daily_execution_policies":AUTHORITY["daily_execution_policies"],
         "admission_intent":AdmissionIntent::NewRun,
         "authority_id":AUTHORITY["authority_id"],
         "cash_next_open":AUTHORITY["cash_next_open"],

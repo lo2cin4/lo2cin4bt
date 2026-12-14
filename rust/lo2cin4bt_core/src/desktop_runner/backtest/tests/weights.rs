@@ -422,6 +422,65 @@ fn weight_matrix_pinned_json_keeps_flat_days_and_excludes_the_signal_leg() {
         .contains("SHA-256"));
 }
 
+#[test]
+fn formula_breakout_uses_reference_ohlc_and_obeys_delay_and_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = breakout_config(dir.path());
+    c["allocation"]["signal_field"] = json!("edge");
+    c["allocation"]["hold_bars"] = json!(1);
+    c["computed_fields"] = json!([{"type":"formula","name":"edge","expression":"sma((open + close) / 2, length)"}]);
+    let (_, audit, _) = run_matrix(dir.path(), &c, "formula").unwrap();
+    let mut hits = vec![];
+    for events in audit.as_object().unwrap().values() {
+        let events = events.as_array().unwrap();
+        let signal = events.iter().find(|e| e["signal_field"] == "edge").unwrap();
+        let entry = events.iter().find(|e| e["action"] == "entry").unwrap();
+        let exit = events.iter().find(|e| e["action"] == "expiry").unwrap();
+        let day = |d: &Value| d.as_str().unwrap().parse::<NaiveDate>().unwrap();
+        assert_eq!((day(&signal["decision_session"]) - day(&signal["observed"])).num_days(), 1);
+        assert_eq!((day(&exit["execution"]) - day(&entry["execution"])).num_days(), 1);
+        assert_eq!(entry["asset"], "AAA");
+        hits.push(signal["value"].as_f64().unwrap());
+    }
+    hits.sort_by(f64::total_cmp);
+    assert_eq!(hits, [11.0, 11.25]);
+    for (name, expression) in [("absent", "close"), ("edge", "volume"), ("edge", "1")] {
+        c["allocation"]["signal_field"] = json!(name);
+        c["computed_fields"][0]["expression"] = json!(expression);
+        c["allocation"]["hold_bars"] = json!({"param_ref":"length"});
+        assert!(strategy_compiler::compile(c.to_string().as_bytes(), AdmissionIntent::NewRun).is_err());
+    }
+}
+
+#[test]
+fn act_360_proxy_can_supply_a_formula_breakout_on_adjusted_sessions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut c = periodic_config(root, false);
+    let rates = pin(root, "rate.csv", "observation_date,RATE\n2023-12-26,-3.6\n2023-12-29,3.6\n".into());
+    let stock = c["data"]["daily_inputs"]["series"]["AAA"].clone();
+    c["universe"]["symbols"] = json!(["AAA","RATE"]);
+    c["risk"]["max_positions"] = json!(2);
+    c["data"]["daily_inputs"]["series"] = json!({"AAA":stock,"RATE":{
+        "kind":"simple_yield","source":rates,"field":"RATE","history_start":"2023-12-26",
+        "lag_sessions":1,"initial_level":100,"day_count":"act_360","missing":"forward_fill"}});
+    c["computed_fields"] = json!([{"type":"formula","name":"level","expression":"close * 2"}]);
+    c["allocation"] = json!({"version":1,"method":"fixed_expiry_breakout","asset":"AAA","reference":"RATE",
+        "signal_field":"level","research_delay_bars":0,"lookback_sessions":1,"wait_bars":0,"hold_bars":1});
+    let (_, audit, _) = run_matrix(root, &c, "rates").unwrap();
+    let events = audit.as_array().unwrap();
+    let signal = events.iter().find(|e| e["signal_field"] == "level").unwrap();
+    let entry = events.iter().find(|e| e["action"] == "entry").unwrap();
+    assert_eq!(signal["observed"], "2024-01-02");
+    assert_eq!(entry["execution"], "2024-01-03");
+    assert_eq!(entry["asset"], "AAA");
+    let trace = read_json(&root.join("outputs/app/run_snapshots/rates/yield_observations.json")).unwrap();
+    assert_eq!(trace["RATE"][3]["days"], 4);
+    assert_eq!(trace["RATE"][3]["publication_proven"], false);
+    c["data"]["daily_inputs"]["series"]["AAA"]["kind"] = json!("spot_klines");
+    assert!(strategy_compiler::compile(c.to_string().as_bytes(), AdmissionIntent::NewRun).is_err());
+}
+
 fn event_config(root: &Path) -> Value {
     let mut c = inverse_config(root);
     c["data"]["start_date"] = json!("2023-12-01");

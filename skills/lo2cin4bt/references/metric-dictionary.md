@@ -13,13 +13,20 @@ and annual risk-free rate; consumers must not infer them from bar frequency.
 
 ## Core Performance Metrics
 
-The v2.4.0 strategy-composition research core uses the same NAV performance
+The strategy-composition research core uses the same NAV performance
 formulas but declares a separate, coarsest-period UTC observation grid. It must
 not silently borrow a component's 252/365 session annualization. Its unconverted
 return-index mode is not an FX-converted capital portfolio. Cross-strategy win
 rate pools verified closed-asset-trade counts; missing ledgers, NAV intervals,
 and undefined constant-return correlations must not be replaced with zero or
 reported as complete observations. See `rust/lo2cin4bt_core/src/composition/README.md`.
+
+For `correlation_matrix`, Pearson and Spearman use aligned UTC daily
+returns. Drawdown correlation uses daily drawdowns. The mean and extreme
+pairs use defined off-diagonal Pearson return correlations only.
+`diversification_ratio` uses target weights and `effective_strategy_count`
+equals `1 / sum(weight²)`. The latter measures concentration independently
+of the observed correlations.
 
 | Field | Unit | Meaning | Misread warning |
 | --- | --- | --- | --- |

@@ -117,7 +117,7 @@ pub(crate) fn unsupported_search(config: &serde_json::Value) -> Option<&'static 
 }
 
 pub(crate) const UNSUPPORTED_SEARCH: &str =
-    "Optuna and robust-clustering WFA are unavailable in Pure Rust v2.4.0. Use Rust rolling or anchored grid WFA.";
+    "Optuna and robust-clustering WFA are unavailable in Pure Rust v2.5.0. Use Rust rolling or anchored grid WFA.";
 
 pub(crate) const EXAMPLES: &str = "backtester/contracts/strategy/examples";
 

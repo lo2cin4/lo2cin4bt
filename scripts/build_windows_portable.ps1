@@ -15,6 +15,14 @@ $version = (Get-Content -LiteralPath (Join-Path $repo 'desktop/src-tauri/tauri.c
 if ($version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Expected a stable release version, found '$version'."
 }
+$webVersion = (Get-Content -LiteralPath (Join-Path $repo 'plotter/web/package.json') -Raw | ConvertFrom-Json).version
+if ($webVersion -cne $version) { throw "Frontend version $webVersion differs from desktop $version." }
+foreach ($manifest in 'rust/lo2cin4bt_core/Cargo.toml', 'desktop/src-tauri/Cargo.toml') {
+    $text = Get-Content -LiteralPath (Join-Path $repo $manifest) -Raw
+    if ($text -notmatch '(?m)^version\s*=\s*"([^"]+)"' -or $Matches[1] -cne $version) {
+        throw "Package version in $manifest must match $version."
+    }
+}
 $name = "lo2cin4bt-v$version-windows-x64"
 
 function Invoke-Build([string]$Program, [string[]]$Arguments) {
@@ -25,10 +33,12 @@ function Invoke-Build([string]$Program, [string[]]$Arguments) {
 }
 
 if (!$SkipBuild) {
+    $previousIncremental = $env:CARGO_INCREMENTAL
     $previousTarget = $env:CARGO_TARGET_DIR
     $previousOffline = $env:npm_config_offline
     Push-Location -LiteralPath $repo
     try {
+        $env:CARGO_INCREMENTAL = '0'
         $env:npm_config_offline = 'true'
         Invoke-Build 'npm.cmd' @('--prefix', 'plotter/web', 'run', 'build')
         $env:CARGO_TARGET_DIR = $coreTarget
@@ -42,6 +52,7 @@ if (!$SkipBuild) {
         Invoke-Build 'cargo' @('+1.96.0', 'build', '--manifest-path', 'desktop/src-tauri/Cargo.toml',
             '--release', '--offline', '--locked')
     } finally {
+        $env:CARGO_INCREMENTAL = $previousIncremental
         $env:CARGO_TARGET_DIR = $previousTarget
         $env:npm_config_offline = $previousOffline
         Pop-Location
@@ -85,6 +96,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $dest
     }
     foreach ($required in @('app/contracts/screenshot-bundle-v1.contract.json',
+            'app/contracts/generated/op-registry-v1.json',
             'backtester/contracts/strategy/examples', 'runtime_contracts/calendar_registry.json',
             'workspace/indicators/custom/dual_threshold.json')) {
         if (!(Test-Path -LiteralPath (Join-Path $stage $required))) { throw "Missing $required" }
@@ -97,6 +109,8 @@ lo2cin4bt v$version for Windows x64
 
 Extract the entire ZIP to a new folder and double-click lo2cin4bt.exe at the top level.
 Use Run Center to select a bundled backtest or walk-forward example.
+Open Strategy building blocks to search the catalog and copy JSON fragments.
+Validate the complete configuration before running it.
 For IDE AI, open this folder and ask your assistant to read AGENTS.md and docs/ai/AI_MANUAL_SKILL.md.
 Use lo2cin4bt.exe --help for research commands. No desktop window is required for --research.
 Windows uses Microsoft Edge WebView2 for the desktop window and Microsoft Edge for screenshots.
@@ -107,6 +121,7 @@ For custom formula indicators, see workspace/indicators/custom/dual_threshold.js
 
 請將 ZIP 完整解壓縮至新資料夾，直接雙擊第一層的 lo2cin4bt.exe。
 在執行中心選擇內建回測或向前分析範例。
+開啟「策略積木」即可搜尋及複製 JSON 片段。請在執行前驗證完整設定。
 使用 IDE 的 AI 助手時，請開啟此資料夾，讓助手先讀 AGENTS.md 及 docs/ai/AI_MANUAL_SKILL.md。
 輸入 lo2cin4bt.exe --help 可查看研究指令。使用 --research 毋須先開啟桌面視窗。
 桌面視窗使用 Microsoft Edge WebView2，螢幕截圖使用 Microsoft Edge。

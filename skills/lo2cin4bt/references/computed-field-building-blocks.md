@@ -13,6 +13,7 @@
 
 | 操作名稱 | 中文用途 | 主要欄位 |
 | --- | --- | --- |
+| `indicator.formula` | 自訂公式指標，亦可作為[固定到期突破策略](../../../docs/backtest-config-and-contracts.md#formula-breakout-with-fixed-expiry)的訊號來源 | `type` 使用 `formula`，`expression` 與 `definition` 二選一，可加 `params` |
 | `indicator.sma` | 簡單移動平均線（Simple Moving Average） | `source`, `period` |
 | `indicator.ema` | 指數移動平均線（Exponential Moving Average） | `source`, `period` |
 | `indicator.momentum` | 按資料列數計算動能（Momentum） | `source`, `period` |

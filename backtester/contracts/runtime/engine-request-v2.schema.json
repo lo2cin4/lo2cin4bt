@@ -204,8 +204,11 @@
             {"if":{"required":["method"],"properties":{"method":{"const":"capped_inverse_volatility"}}},"then":{"not":{"anyOf":[{"required":["target_exposure"]},{"required":["target_weight"]},{"required":["market_cap_field"]},{"required":["market_cap_fields"]},{"required":["lag_sessions"]},{"required":["min_assets"]},{"required":["min_observations"]},{"required":["risk_free_field"]},{"required":["annualization_days"]}]},"required":["max_weight","lookback_days"]}},
             {"if":{"required":["method"],"properties":{"method":{"const":"ledoit_wolf_max_sharpe"}}},"then":{"not":{"anyOf":[{"required":["target_exposure"]},{"required":["target_weight"]},{"required":["market_cap_field"]},{"required":["market_cap_fields"]},{"required":["lag_sessions"]}]},"required":["max_weight","lookback_days","min_assets","min_observations","risk_free_field","annualization_days"]}}
           ],
+          "if": {"required":["signal_field"]},
+          "then": {"required":["method"],"properties":{"method":{"const":"fixed_expiry_breakout"}}},
           "not": {"required":["target_exposure","target_weight"]},
           "properties": {
+            "signal_field": {"type":"string","minLength":1,"description":"For fixed_expiry_breakout, close (default) or the name of one formula computed on the reference series."},
             "market_cap_field": {"type":"string","minLength":1},
             "market_cap_fields": {"type":"object","minProperties":1,"additionalProperties":{"type":"string","minLength":1}},
             "lag_sessions": {"type":"integer","minimum":0},

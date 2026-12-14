@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-backtesting
 description: Repo-local backtesting skill for lo2cin4bt. Use when running or troubleshooting local strategy_run, Parameter Matrix, WFA, rolling validation, Run Center discovery, frontend startup, payload refresh, screenshots, or generated artifacts.
-version: 2.4.0
+version: 2.5.0
 status: active
 category: workflow
 use_when:
@@ -131,7 +131,7 @@ not_trading_advice_notice:
 
 ## Validation
 
-Follow [the v2.4.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+Follow [the v2.5.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
 components. Cite the specific checks run and their results.
 
 Pass criteria: selected tests pass and a completed run can be traced from snapshot through accepted result, metrics/PlotBundle, registry, API, and frontend payload.

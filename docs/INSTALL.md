@@ -1,15 +1,14 @@
 # Install and first run · 安裝與首次執行
 
-Choose Path A to run lo2cin4bt v2.4.0 on Windows x64. Path B builds the same
-portable app from source.
+Choose Path A to run lo2cin4bt v2.5.0 on Windows x64 without installing
+Python or Node.js. Path B builds the same portable app from source.
 
-一般用戶請選 A。開發者可依照 B 從原始碼建置相同的免安裝版。
+一般用戶請選 A，毋須安裝 Python 或 Node.js。開發者可依照 B 從原始碼建置相同的免安裝版。
 
 ## Windows Portable ZIP (Path A)
 
-1. Download `lo2cin4bt-v2.4.0-windows-x64.zip` and its `.zip.sha256` file from
-   [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases). The release
-   archive is 26.85 MiB and expands to 162 files totaling 65.19 MiB.
+1. Download `lo2cin4bt-v2.5.0-windows-x64.zip` and its `.zip.sha256` file from
+   [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases/tag/v2.5.0).
 2. [Check the checksum](../Troubleshooting.md#portable-zip-and-smartscreen).
    Choose **Extract All** to unpack the ZIP into a new folder. Keep `engine_service_cli.exe`,
    `plotter/`, the contracts and the workspace beside `lo2cin4bt.exe`.
@@ -22,13 +21,15 @@ portable app from source.
 The ZIP includes the compiled React interface and both Rust executables.
 Windows uses WebView2 for the window.
 One-click screenshots use a separate Microsoft Edge or Chrome executable.
+At the default port, `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`
+should return version `2.5.0`, status `ok` and runtime `rust`.
 See [Troubleshooting](../Troubleshooting.md) for startup or capture failures.
 
 **A　Windows x64 免安裝版**　下載上述發行版 ZIP 及校驗檔，核對 SHA-256，完整解壓縮至新資料夾。保留同目錄的引擎、介面與設定檔，雙擊資料夾第一層的 `lo2cin4bt.exe`。在「執行中心 → 內置」選取 QQQ 日線均線穿越範例，按「執行回測批次」。範例會連線至 Yahoo Finance，完成後請到「績效總覽」檢視結果。視窗使用 WebView2，一鍵截圖另用 Edge 或 Chrome。
 
 ## Building from Source (Path B)
 
-Use a Windows x64 **Git checkout** of v2.4.0. The packager uses `git ls-files`
+Use a Windows x64 **Git checkout** of v2.5.0. The packager uses `git ls-files`
 to select public resources. Install Git, PowerShell, Visual Studio Build Tools
 with the MSVC x64 C++ tools and Windows SDK, rustup, and Node.js 24 with npm.
 The [frontend manifest](../plotter/web/package.json) specifies Node
@@ -40,6 +41,7 @@ The [frontend manifest](../plotter/web/package.json) specifies Node
 rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
 npm.cmd --prefix plotter/web ci
 $cache = Join-Path (Resolve-Path ..).Path '.cache'
+$env:CARGO_INCREMENTAL = '0'
 $env:CARGO_TARGET_DIR = Join-Path $cache 'rust-target'
 cargo fetch --manifest-path rust/lo2cin4bt_core/Cargo.toml --locked --target x86_64-pc-windows-msvc
 $env:CARGO_TARGET_DIR = Join-Path $cache 'tauri-target'
@@ -61,6 +63,14 @@ PowerShell environment for the build and verification scripts.
 建置完成後，在 `../.cache/release/` 取得 ZIP 與校驗檔，依照 A 啟動。安裝 Edge 的開發電腦可另執行上述驗證指令。詳見[指令說明](../scripts/README.md)、[Rust 工具鏈](RUST_TOOLCHAIN.md)及[品質檢查](QUALITY_GATES.md)。
 
 ## Workspace and data · 工作區與資料
+
+Explore **Run Center → Strategy building blocks** before writing a custom
+strategy. Search for a block, copy a JSON fragment and check the complete
+configuration in the custom editor. To compare two or more compatible saved
+strategies, use **Strategy Allocation** and open the resulting **Strategy
+Correlation Matrix**.
+
+在「執行中心 → 策略積木」搜尋積木、複製 JSON 片段，並在自訂設定編輯器檢查完整策略。要比較兩個或以上相容的已儲存策略，請到「策略資金組合」建立組合，再到結果查看「策略相關性矩陣」。
 
 Run Center reads 11 strategies and 11 WFA wrappers directly from the
 [bundled catalogue](../backtester/contracts/strategy/examples/). Save your own

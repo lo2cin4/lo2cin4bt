@@ -1,6 +1,6 @@
 # 文件導覽 · Documentation
 
-lo2cin4bt v2.4.0 使用純 Rust 核心及桌面閘道，介面以 TypeScript 與 React 建立。Windows x64 用戶完整解壓縮後雙擊 `lo2cin4bt.exe` 即可使用。
+lo2cin4bt v2.5.0 使用純 Rust 核心及桌面閘道，介面以 TypeScript 與 React 建立。Windows x64 用戶完整解壓縮後雙擊 `lo2cin4bt.exe` 即可使用。
 
 Start with the Windows x64 ZIP to run the app. Choose the source build for development.
 
@@ -9,12 +9,14 @@ Start with the Windows x64 ZIP to run the app. Choose the source build for devel
 - [Windows 免安裝版 · Portable ZIP](INSTALL.md#windows-portable-zip-path-a)
 - [疑難排解 · Startup, WebView2, screenshots and AI Copilot](../Troubleshooting.md)
 - [本機券商行情 · Futu OpenD and IBKR](../Troubleshooting.md#broker-connections)
-- [v2.4.0 中英文更新紀錄 · Changelog](CHANGELOG.md#240)
+- [v2.5.0 中英文更新紀錄 · Changelog](CHANGELOG.md#250)
 
 ## 策略與研究 · Strategy research
 
 - [執行流程 · Runtime flow](runtime-flow.md)
 - [原生 Rust 功能與限制 · Native coverage](rust-fast-path-coverage.md)
+- [策略積木 · Strategy building blocks](rust-fast-path-coverage.md#composable-strategy-building-blocks)
+- [策略相關性矩陣 · Strategy Correlation Matrix](rust-fast-path-coverage.md#strategy-correlation-matrix)
 - [公式指標 · Formula Indicator DSL](rust-fast-path-coverage.md#formula-indicator-dsl) · [JSON 範例 · Example](../workspace/indicators/custom/dual_threshold.json)
 - [回測設定與合約 · Backtest configs](backtest-config-and-contracts.md)
 - [策略模式與工作流程 · Modes and workflows](contracts/strategy-mode-and-workflow-contract.md)

@@ -13,6 +13,8 @@ enum Allocation {
     FixedExpiryBreakout {
         version: u8,
         reference: String,
+        #[serde(default = "default_signal")]
+        signal_field: String,
         asset: String,
         lookback_sessions: usize,
         research_delay_bars: usize,
@@ -26,7 +28,58 @@ enum Allocation {
     },
 }
 
+struct SignalFormula {
+    spec: DailyRankFeatureSpec,
+    inputs: BTreeSet<&'static str>,
+}
+
+impl SignalFormula {
+    fn evaluate(
+        &self,
+        bundle: &RuntimeMarketDataBundle,
+        reference: &str,
+        labels: &[String],
+    ) -> Result<(usize, crate::computed_fields::NumericHistory), EngineRuntimeError> {
+        use crate::computed_fields::{NumericHistory, StoredField};
+        let expression = self
+            .spec
+            .expression
+            .as_deref()
+            .ok_or_else(|| invalid("missing signal formula"))?;
+        let params = &self.spec.formula_parameters;
+        let warmup = crate::formula_indicator::lookback(expression, |key| params.get(key).copied())
+            .ok_or_else(|| invalid("invalid formula warmup"))?;
+        let mut fields = BTreeMap::new();
+        for &input in &self.inputs {
+            let frame = read_bundle_table(bundle, input)?;
+            let dates =
+                official_session_labels(bundle, &frame, &bundle_time_strings(bundle, &frame)?)?;
+            if dates != labels {
+                return Err(invalid("misaligned formula input"));
+            }
+            let values = table_numeric_column(&frame, reference)?;
+            if values.len() != labels.len() || values.iter().any(|v| !v.is_finite()) {
+                return Err(invalid("missing or nonfinite formula observation"));
+            }
+            fields.insert(
+                input.to_owned(),
+                StoredField::new(NumericHistory::from_slice(&values).map_err(invalid)?),
+            );
+        }
+        let values =
+            crate::formula_indicator::evaluate(expression, params, &fields, labels.len(), 1)
+                .map_err(invalid)?;
+        Ok((warmup, values))
+    }
+}
+
+fn default_signal() -> String {
+    "close".into()
+}
+
 pub(crate) struct Triggered {
+    pub(super) raw_prices: bool,
+    formula: Option<SignalFormula>,
     reference: String,
     trigger: FirstBreakout,
     expiry: FixedExpiry,
@@ -85,20 +138,78 @@ pub(super) fn lower(request: &EngineRequestV2) -> Result<AllocationSchedule, Str
         Allocation::FixedExpiryBreakout {
             version: 1,
             reference,
+            signal_field,
             asset,
             lookback_sessions,
             research_delay_bars,
             hold_bars,
             wait_bars,
-        } if symbols.len() == 2
-            && asset != reference
+        } if symbols.len() == 1 + usize::from(asset != reference)
             && symbols.contains(&reference)
             && symbols.contains(&asset)
-            && series[&reference]["kind"] == "index_candles"
-            && series[&asset]["kind"] == "spot_klines"
             && (1..=65536).contains(&lookback_sessions)
             && research_delay_bars <= 65536 =>
         {
+            let raw_prices = match (
+                series[&reference]["kind"].as_str(),
+                series[&asset]["kind"].as_str(),
+            ) {
+                (Some("spot_klines" | "index_candles"), Some("spot_klines"))
+                    if data.bar_time.session_model.calendar_id == "CRYPTO_24_7" =>
+                {
+                    true
+                }
+                (
+                    Some("adjusted_stock" | "simple_yield"),
+                    Some("adjusted_stock" | "simple_yield"),
+                ) => false,
+                _ => {
+                    return Err(
+                        "Breakout requires compatible daily inputs and a tradable target".into(),
+                    )
+                }
+            };
+            let mut fields = feature_specs(request).map_err(|e| e.to_string())?;
+            let formula =
+                match (plan.computed_fields.len(), fields.pop()) {
+                    (0, None) if signal_field == "close" => None,
+                    (1, Some(spec))
+                        if spec.op == "indicator.formula"
+                            && spec.name == signal_field
+                            && !signal_field.trim().is_empty()
+                            && !matches!(
+                                signal_field.to_ascii_lowercase().as_str(),
+                                "open" | "high" | "low" | "close" | "volume"
+                            ) =>
+                    {
+                        let inputs = crate::formula_indicator::validate(
+                            spec.expression.as_deref().ok_or("Missing signal formula")?,
+                            |key| {
+                                spec.formula_parameters
+                                    .get(key)
+                                    .map(|v| vec![*v])
+                                    .ok_or_else(|| format!("Missing formula parameter {key}"))
+                            },
+                        )?;
+                        if inputs.is_empty()
+                            || (inputs.contains("volume")
+                                && matches!(
+                                    series[&reference]["kind"].as_str(),
+                                    Some("index_candles" | "simple_yield")
+                                ))
+                        {
+                            return Err(
+                                "Breakout formula requires observed inputs on the reference series"
+                                    .into(),
+                            );
+                        }
+                        Some(SignalFormula { spec, inputs })
+                    }
+                    _ => return Err(
+                        "allocation.signal_field must bind close or one named indicator.formula"
+                            .into(),
+                    ),
+                };
             let expiry = FixedExpiry {
                 research_delay_bars: research_delay_bars as u64,
                 wait_bars,
@@ -106,7 +217,9 @@ pub(super) fn lower(request: &EngineRequestV2) -> Result<AllocationSchedule, Str
                 exit_phase: Phase::Open,
             };
             expiry.validate()?;
-            Ok(AllocationSchedule::Triggered(Triggered {
+            Ok(AllocationSchedule::Triggered(Box::new(Triggered {
+                raw_prices,
+                formula,
                 reference,
                 trigger: FirstBreakout::new(lookback_sessions)?,
                 expiry,
@@ -114,7 +227,7 @@ pub(super) fn lower(request: &EngineRequestV2) -> Result<AllocationSchedule, Str
                     asset,
                     entry_weight: 1.,
                 },
-            }))
+            })))
         }
         Allocation::PeriodicWeights {
             version: 1,
@@ -160,7 +273,9 @@ pub(super) fn anchor(
         .map_err(session_error)?;
     let first = labels.first().ok_or_else(|| invalid("empty schedule"))?;
     let date = crate::exchange_calendar::parse_strict_iso_date(first).map_err(invalid)?;
-    let prior = calendar.previous_session(date).ok_or_else(|| invalid("invalid prior day"))?;
+    let prior = calendar
+        .previous_session(date)
+        .ok_or_else(|| invalid("invalid prior day"))?;
     Ok(prior.to_string())
 }
 
@@ -174,6 +289,8 @@ impl Triggered {
     ) -> Result<(), EngineRuntimeError> {
         let Self {
             reference,
+            raw_prices: _,
+            formula,
             trigger,
             expiry,
             allocation,
@@ -185,6 +302,13 @@ impl Triggered {
             .map(|s| (s.session_label.as_str(), s))
             .collect();
         let timeline = read_bundle_table(bundle, &bundle.execution_stream.timeline_table)?;
+        let source = close
+            .get(&reference)
+            .ok_or_else(|| invalid("missing breakout reference"))?;
+        let derived = formula
+            .as_ref()
+            .map(|spec| spec.evaluate(bundle, &reference, labels))
+            .transpose()?;
         let times = timeline
             .column(&format!("available_ns:{reference}"))
             .map_err(invalid)?
@@ -196,6 +320,7 @@ impl Triggered {
             .str()
             .map_err(invalid)?;
         let mut history = Vec::new();
+        let mut latest_available = i64::MIN;
         let delay = expiry.research_delay_bars as usize;
         schedule_events(
             labels,
@@ -205,7 +330,7 @@ impl Triggered {
             |i| {
                 let session = windows
                     .get(labels[i].as_str())
-                    .ok_or_else(|| invalid("missing UTC candle session"))?;
+                    .ok_or_else(|| invalid("missing daily session"))?;
                 let open = parse_utc_nanos(&session.open_timestamp).map_err(invalid)?;
                 let cutoff = parse_utc_nanos(&session.close_timestamp).map_err(invalid)?;
                 Ok((open, cutoff))
@@ -226,11 +351,25 @@ impl Triggered {
                     {
                         return Err(invalid("misaligned or unpublished signal candle"));
                     }
-                    let value = close.get(&reference).and_then(|c| c.get(j)).copied();
+                    latest_available = latest_available.max(available_ns);
+                    // Check every source clock, including the formula seed. A later
+                    // decision must never make an earlier unavailable bar admissible.
+                    let value = if let Some((warmup, values)) = &derived {
+                        if j + 1 < *warmup {
+                            return Ok(None);
+                        }
+                        values.as_slice().get(j).copied()
+                    } else {
+                        source.get(j).copied()
+                    };
                     history.push(Observation {
                         bar: j as u64,
                         observed_ns,
-                        available_ns,
+                        available_ns: if derived.is_some() {
+                            latest_available
+                        } else {
+                            available_ns
+                        },
                         value,
                     });
                 }
@@ -243,9 +382,12 @@ impl Triggered {
                         observed_ns: obs.observed_ns,
                         available_ns: obs.available_ns,
                     };
-                    let evidence = json!({"observed":labels[obs.bar as usize],"observation_ns":obs.observed_ns,
+                    let mut evidence = json!({"observed":labels[obs.bar as usize],"observation_ns":obs.observed_ns,
                         "source_assumed_available_ns":obs.available_ns,"decision_ns":cutoff,"research_delay_bars":delay,
                         "decision_session":labels[i],"value":obs.value,"previous_high":hit.previous_high});
+                    if let Some(formula) = &formula {
+                        evidence["signal_field"] = json!(formula.spec.name);
+                    }
                     (signal, evidence)
                 }))
             },
@@ -356,7 +498,11 @@ mod tests {
         assert_eq!(plan.actions[1][0][0].target_weights["AAA"], 0.4);
         assert!(plan.actions[2][0].is_empty());
         assert_eq!(plan.actions[2][1][0].target_weights["AAA"], 0.);
-        let exit = plan.audit.iter().find(|row| row["action"] == "expiry").unwrap();
+        let exit = plan
+            .audit
+            .iter()
+            .find(|row| row["action"] == "expiry")
+            .unwrap();
         assert_eq!(exit["weights"], json!({}));
         assert_eq!(plan.audit.last().unwrap()["checkpoint"], labels[2]);
     }

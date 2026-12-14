@@ -6,7 +6,7 @@
 
 For a task, follow the named entrypoints and load relevant references rather
 than scanning generated outputs, caches or unrelated private workspace data.
-The current repository version is 2.4.0.
+The current repository version is 2.5.0.
 
 ## Windows portable research
 
@@ -45,6 +45,14 @@ Teach only these current public schema names. Do not introduce version-suffixed
 schema names in beginner or public-facing material.
 
 ## Strategy Building Blocks
+
+When the desktop is running, consult
+`GET /api/app/run-center/strategy-capabilities` or use Copilot's
+`lo2cin4bt_strategy_capabilities` tool. Check the intended usage site and
+account for each block. Copy only the relevant fields from a catalog
+fragment, then validate the entire `strategy_run` in Run Center or through
+`lo2cin4bt_validate_config`. The [catalog guide](../rust-fast-path-coverage.md#composable-strategy-building-blocks)
+distinguishes config fields, the optional graph and saved-result diagnostics.
 
 For strategy creation, load
 `skills/lo2cin4bt/references/strategy-authoring-template.md` before
@@ -244,7 +252,7 @@ measures the largest peak-to-trough decline inside sessions.
 Use the [Windows portable ZIP](../INSTALL.md#windows-portable-zip-path-a).
 Extract it to a writable folder, run `.\lo2cin4bt.exe` and check
 `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`. Expect version
-`2.4.0`, status `ok` and runtime `rust`. Verify that Run Center lists
+`2.5.0`, status `ok` and runtime `rust`. Verify that Run Center lists
 11 bundled strategies and 11 WFA wrappers before diagnosing a missing custom file.
 
 For a source checkout, use [Rust 1.96.0 and Node.js](../INSTALL.md#building-from-source-path-b).

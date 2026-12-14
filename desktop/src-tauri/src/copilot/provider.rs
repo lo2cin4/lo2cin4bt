@@ -313,7 +313,7 @@ pub(super) fn client() -> Result<Client, Error> {
     Client::builder()
         .timeout(Duration::from_secs(75))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("lo2cin4bt/2.4.0 (byok-copilot)")
+        .user_agent(concat!("lo2cin4bt/", env!("CARGO_PKG_VERSION"), " (byok-copilot)"))
         .build()
         .map_err(|_| Error::upstream("Could not initialize the provider HTTP client."))
 }

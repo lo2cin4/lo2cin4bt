@@ -175,6 +175,24 @@ impl Api {
             .await;
         let result = self.get(&format!("compositions/{run}")).await;
         assert_eq!(result["weights_bps"], json!([5000, 5000]));
+        let diagnostics = &result["correlation_matrix"];
+        assert_eq!(diagnostics["schema_version"], "composition_correlation_matrix.v1");
+        assert_eq!(diagnostics["effective_strategy_count"], 2.0);
+        assert_eq!(diagnostics["valid_pair_count"], 1);
+        assert!(diagnostics["overlap_return_count"].as_u64().unwrap() > 1);
+        assert!(diagnostics["diversification_ratio"].as_f64().unwrap() > 0.0);
+        for metric in ["pearson", "spearman", "drawdown"] {
+            let grid = diagnostics[metric].as_array().unwrap();
+            assert_eq!(grid.len(), 2);
+            for (i, row) in grid.iter().enumerate() {
+                assert_eq!(row.as_array().unwrap().len(), 2);
+                assert_eq!(row[i], 1.0);
+                assert!((-1.0..=1.0).contains(&row[1-i].as_f64().unwrap()));
+            }
+            assert_eq!(grid[0][1], grid[1][0]);
+        }
+        assert_eq!(diagnostics["average_pairwise_correlation"], diagnostics["pearson"][0][1]);
+        println!("Backtest, matrix, WFA, composition and 2x2 Pearson, Spearman and drawdown matrices passed ({} daily returns)", diagnostics["overlap_return_count"]);
         let identity = &single["identity"];
         let capture = self
             .request(
@@ -280,6 +298,24 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
         html.bytes().await.unwrap(),
         fs::read(root.join("plotter/web/dist/index.html")).unwrap()
     );
+    let capabilities = api.get("run-center/strategy-capabilities").await;
+    assert_eq!(capabilities["version"], health["version"]);
+    assert_eq!(capabilities["requires_preflight"], true);
+    let blocks = capabilities["building_blocks"].as_array().unwrap();
+    let registry = read(&root.join("app/contracts/generated/op-registry-v1.json"));
+    let ops = registry["ops"].as_array().unwrap();
+    assert!(ops.len() >= 79);
+    assert_eq!(capabilities["registered_operation_count"], ops.len());
+    let ids: HashSet<_> = blocks.iter().map(|b| b["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), blocks.len());
+    for op in ops {
+        assert!(ids.contains(op["canonical_id"].as_str().unwrap()));
+    }
+    for id in ["FirstBreakout", "FixedExpiry", "ACT/360", "portfolio_weights_v1", "XBSP",
+        "stateful", "weekly_to_daily", "two_sided_percentage", "composition_correlation_matrix.v1"] {
+        assert!(ids.contains(id), "Missing {id}");
+    }
+    println!("Catalog passed with {} registered operations and {} entries", ops.len(), blocks.len());
     let catalogue = api.get("run-center/configs").await;
     let mut paths = HashSet::new();
     let examples = root
@@ -315,7 +351,19 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
         .await;
     assert_eq!(models["ok"], true, "{models}");
     assert_eq!(models["models"][0]["id"], "fixture-chat:latest");
-    println!("Copilot clean settings and loopback model discovery passed");
+    let settings = api.client.put(format!("{}/api/app/copilot/config", api.base))
+        .json(&json!({"provider_id":"ollama","base_url":format!("{origin}/v1"),"model":"fixture-chat:latest"}))
+        .send().await.unwrap();
+    assert!(settings.status().is_success(), "{settings:?}");
+    let chat = api.request("copilot/chat", Some(json!({
+        "messages":[{"role":"user","content":"Inspect the strategy catalog and FirstBreakout."}],
+        "active_route":"/run-center","language":"en"
+    }))).await;
+    assert_eq!(chat["reply"], "Catalog verified");
+    let events = chat["tool_events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event["ok"] == true));
+    println!("Copilot clean settings, loopback model discovery, catalog index and detail passed");
     for (name, content) in inputs {
         fs::write(root.join(name), content).unwrap();
     }

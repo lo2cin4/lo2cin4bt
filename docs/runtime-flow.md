@@ -1,6 +1,6 @@
 # Runtime flow · 執行流程
 
-Both the v2.4.0 portable ZIP and a source build run the same Rust/Tauri
+Both the v2.5.0 portable ZIP and a source build run the same Rust/Tauri
 gateway and Rust engine. The TypeScript/React interface runs in WebView2.
 No Python worker or Python fallback exists.
 
@@ -59,6 +59,11 @@ automatic estimate. Source NAV already includes source costs; attribution
 reports them without debiting them again. Initial-only allocation has no outer
 rebalance cost, and the model assumes no opening or terminal allocation cost.
 Saved scalar values do not provide a historical commission/slippage breakdown.
+
+For two or more compatible sources, open the
+[Strategy Correlation Matrix](rust-fast-path-coverage.md#strategy-correlation-matrix)
+in the saved result. The engine computes daily correlations and diversification
+diagnostics from aligned source histories. Older results can lack this matrix.
 
 ## Run Center
 
@@ -123,10 +128,13 @@ workspace and exact strategy bytes. An edit invalidates that scope.
 
 `GET /api/app/run-center/strategy-capabilities` and the Copilot tool
 `lo2cin4bt_strategy_capabilities` return `strategy_capabilities.v1` from
-the engine. The catalog lists native connectors, profiles, operation usage
-sites and output combinations. Preflight checks the requested route, account
-and required evidence before acquisition. Concrete candidates and their sealed
-inputs still undergo execution checks.
+the engine. **Run Center → Strategy building blocks** exposes the same
+[catalog](rust-fast-path-coverage.md#composable-strategy-building-blocks).
+Search it for supported inputs, strategy settings and output diagnostics.
+Copilot can request an individual block by `id` and use
+`lo2cin4bt_validate_config` on the complete strategy. Preflight checks the
+requested route, account and required evidence before acquisition. Concrete
+candidates and their sealed inputs still undergo execution checks.
 
 ## App-Managed Output Boundary
 

@@ -2,15 +2,30 @@
   <img src="assets/readme/lo2cin4btneon.jpg" alt="lo2cin4bt" width="360">
 </p>
 
+> 請用 lo2cin4bt 研究 BTCUSDT 日線雙均線策略，先確認資料來源、帳戶和成本，再比較不同均線週期的回撤。
+
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-[下載 Windows x64 版 · v2.4.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip) · [快速開始](#快速開始) · [English](README.en.md)
+[下載 Windows x64 免安裝版 · v2.5.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip) · [快速開始](#快速開始) · [English](README.en.md)
 
 # lo2cin4bt
 
 **AI 量化策略研究與回測平台**
 
 用自然語言描述交易策略，讓 AI 協助建立回測設定。lo2cin4bt 的 Rust 引擎在本機執行回測，你可以在桌面上比較參數、檢驗策略在不同時期的表現，並分析多個策略組合後的回報與風險。
+
+**v2.5.0 的回測引擎與桌面閘道採用 100% 純 Rust。** Windows x64 免安裝版已包含編譯好的 React 介面，解壓縮後即可使用，毋須安裝 Python 或 Node.js。
+
+## 可組合的策略積木
+
+在「執行中心 → 策略積木」搜尋 79 項已登記的運算及相關功能。可複製 JSON 片段到自訂策略，亦可請 AI Copilot 查閱同一份目錄。先檢查資料、帳戶及成交時點是否相容，再執行回測。
+
+- **進出場**　按持倉狀態分開判斷進場和離場，指定投入的資金比例，從實際成交日起計算最低持有期。可用完整週線產生訊號，按日線模擬成交，亦可延長持有期而不加倉。
+- **橫截面選股與配置**　選出排名最高和最低的兩組資產，或合併兩組排名。可按市值、分數或設有上限的波動率倒數分配權重，亦可用 Ledoit–Wolf 共變異數估計法計算最大夏普比率組合。
+- **基本面資料與市場日曆**　以 `panel_pit.v1` 提供各交易日當時已知的基本面資料和歷史成分股。巴西 B3 股票市場使用 `XBSP` 交易日曆。
+- **成交與成本**　可按事件分批建立多倉或空倉，讓各批持有期重疊。亦可模擬流動性對成交價的影響，或每月只縮小實際持倉與目標權重之間的部分差距。
+
+參閱[策略設定與組合限制](docs/backtest-config-and-contracts.md)，或查看如何[用公式訊號觸發突破並按時離場](docs/backtest-config-and-contracts.md#formula-breakout-with-fixed-expiry)。
 
 ## AI 策略研究
 
@@ -20,7 +35,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 完整解壓縮 Windows 免安裝版，在 IDE 選擇 **開啟資料夾**，開啟有 `lo2cin4bt.exe` 和 `AGENTS.md` 的那一層。
 
-請 AI 先讀取 `AGENTS.md` 和 AI 操作手冊 `docs/ai/AI_MANUAL_SKILL.md`。隨附的四份 Skills 會引導 AI 編寫策略、執行回測及分析結果。
+請 AI 先讀取 `AGENTS.md` 和 AI 操作手冊 `docs/ai/AI_MANUAL_SKILL.md`，協助檢查檔案並啟動程式。隨附的四份研究指引會引導 AI 編寫策略、執行回測及分析結果。
 
 **策略示例 · QQQ 雙均線回測**
 
@@ -56,6 +71,8 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 選擇已儲存的策略，設定各自的資金比例和再平衡方式，比較組合與單一策略的回報和風險。
 
+組合至少兩個相容策略後，開啟結果中的「**策略相關性矩陣**」。熱力圖可切換每日回報的 Pearson、Spearman 相關係數及每日回撤相關性。配合重疊樣本數、分散比率和按權重計算的有效策略數，檢視哪些策略經常同升同跌。
+
 ![策略權重與組合表現](assets/readme/zh-Hant/06-compositions.png)
 
 ## 市場數據
@@ -75,11 +92,13 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 **Windows 10／11 x64** · 免安裝 · 暫未提供 macOS 版
 
-1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.4.0/lo2cin4bt-v2.4.0-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
+1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
 2. 開啟解壓後的資料夾，雙擊第一層的 **`lo2cin4bt.exe`**，保留同一資料夾的其他檔案。
 3. 在「執行中心 → 內置」勾選 **QQQ | Daily SMA Cross | yfinance**，按「執行回測批次」。完成後按「開啟策略表現」。
 
 內置 11 個回測範例和 11 個前向分析範例。QQQ 範例會連線至 Yahoo Finance 取得數據，毋須券商帳戶或 AI 金鑰。
+
+[介面導覽](assets/readme/zh-Hant/01-overview.png) · [執行中心](assets/readme/zh-Hant/02-run-center-first-run.png) · [績效總覽](assets/readme/zh-Hant/03-metrics-overview.png) · [交易與再平衡紀錄](assets/readme/zh-Hant/05-trades-or-rebalances.png)
 
 ## 文件與社群
 
