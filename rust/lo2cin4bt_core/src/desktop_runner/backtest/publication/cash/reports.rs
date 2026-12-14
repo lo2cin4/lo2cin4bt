@@ -12,6 +12,8 @@ use crate::perpetual_equity_report::ValuationRow;
 
 #[cfg(test)]
 mod explicit_calendar;
+#[cfg(test)]
+mod golden;
 
 pub(super) fn table(
     path: &Path,

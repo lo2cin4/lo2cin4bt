@@ -204,6 +204,20 @@ impl<'a> RoleAnalysis<'a> {
             self.unsupported(root_path, "condition must be an object");
             return;
         }
+        if condition["op"] == "position.hold_sessions" {
+            if root_path != "signals.exit" || !crate::engine_runtime::cash_signal::Policy::parse(self.request)
+                .is_ok_and(|policy| policy.hold_sessions.is_some()) {
+                self.unsupported(root_path, "holding timer requires a cash next-open exit");
+            } else {
+                self.reasons.push(StrategyInputRoleReasonV1 {
+                    root: root_path.into(),
+                    role: "position_state".into(),
+                    target: "position.hold_sessions".into(),
+                    reason: "counts execution sessions from a confirmed entry fill".into(),
+                });
+            }
+            return;
+        }
         // Check the entire shape before collecting fields. A stray "field"
         // must never turn a malformed calendar node into a price condition.
         if condition["op"] == "calendar.event_date" {

@@ -57,6 +57,7 @@ pub mod first_breakout;
 pub mod capital_pool;
 pub mod yield_proxy;
 mod cash_runtime_v230;
+pub(crate) mod cash_signal;
 pub(crate) use cash_runtime_v230::portfolio::cash_sources::event_window::validate_window_contract;
 
 pub(crate) fn supports_preopen_reference_actions(request: &EngineRequestV2) -> bool {

@@ -31,6 +31,31 @@ scripts. Old module-specific output roots are legacy implementation details, not
 the public app contract. `records/` is no longer part of the active input/output
 path.
 
+## Single-asset cash signals at the next open
+
+Use the `position_state` allocation with one long-only cash instrument,
+`cash_quantity_execution.v3`, and `next_bar_open_proxy`. Both timeline actions
+use `price: "open"` and `offset_bars: 1`. The entry action is `enter` and the
+exit action is `exit`. Decisions use completed closes. These fields work with
+daily execution sessions on exchange calendars with a gap before the next open.
+
+| Field | Effect |
+| --- | --- |
+| `signals.conflict_policy` set to `"stateful"` | When flat, test only `signals.entry`. When invested, test only `signals.exit`. Omission preserves the existing simultaneous-signal rules, which reject unresolved overlaps. Omit `simultaneous_signal_policy` in stateful mode. |
+| `fill_model.position_policy.min_hold_sessions` | A positive integer N makes the close of session N the first eligible exit decision. The actual entry fill session counts as 1. Earlier signals are discarded. |
+| `allocation.target_exposure` | Replace `target_weight` with a number in (0, 1]. Each entry sizes from equity at the completed reference close using an exact ratio, then rounds down to the quantity increment. Cash affordability and execution costs still apply. At 0.999, $100,000 and a $100 reference price yield 999 whole shares before costs. |
+| `signals.exit` set to `{"op":"position.hold_sessions","sessions":6}` | In stateful mode, schedule a sale at the open following the sixth held session. The duration must cover any declared minimum hold. |
+| `fill_model.position_policy.on_entry_signal_while_holding` set to `"extend_hold"` | Only for a timed exit. A new entry trigger at a completed decision close restarts the duration from the next session, including on the expiry close. It submits no buy order. The default `ignore_new_signal` leaves the original expiry in place. |
+
+For weekly signals, bind a derived decision stream to the daily execution
+stream using `shared_rust`, step 1, unit `week`, alignment
+`calendar_period_start`, and `omit` for empty and partial bars. Indicators
+consume complete weekly bars. The official final session can fall on Thursday
+when Friday is a holiday. A signal at that close can fill at the next trading
+session's open. Timers still count daily sessions and may expire midweek.
+Each validation window starts flat. Warm-up history never starts a timer.
+The separate fixed expiry breakout schedule keeps its non-extending behavior.
+
 ## Daily portfolio weight accounts
 
 For `calendar_event_portfolio` with `simulation.account.balance_mode` set to

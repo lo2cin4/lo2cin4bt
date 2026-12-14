@@ -298,6 +298,8 @@ impl EngineRequestV2 {
         validate_timeline_target_actions(self, defer_asof_proof)?;
         validate_simultaneous_signal_policy(self)?;
         validate_allocation_route(self)?;
+        crate::engine_runtime::cash_signal::Policy::parse(self)
+            .map_err(ConfigError::InvalidEngineRequest)?;
 
         if self.workflow.run_scope == RunScopeId::MatrixBatch {
             ensure(
@@ -2745,6 +2747,8 @@ fn timeline_action_is_sealed_same_session_flatten(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OperationId {
+    #[serde(rename = "position.hold_sessions")]
+    HoldSessions,
     #[serde(rename = "and")]
     And,
     #[serde(rename = "calendar.event_date")]

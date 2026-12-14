@@ -324,6 +324,13 @@ pub struct AggregationRequest {
 pub fn aggregate_time_bars(
     request: AggregationRequest,
 ) -> Result<Vec<DerivedBar>, BarAggregationError> {
+    aggregate_with_calendar(request, None)
+}
+
+pub(crate) fn aggregate_with_calendar(
+    request: AggregationRequest,
+    calendar: Option<crate::static_exchange_calendars::StaticCalendarId>,
+) -> Result<Vec<DerivedBar>, BarAggregationError> {
     validate_request(&request)?;
     let parent_duration = request.parent_spec.fixed_duration_nanos()?;
     let target_duration = request.target_spec.fixed_duration_nanos()?;
@@ -353,7 +360,7 @@ pub fn aggregate_time_bars(
                 .ok_or_else(|| BarAggregationError::UnknownSession(session_label.clone()))?;
             validate_complete_parent_session(session_label, bars, window, parent_duration)?;
         }
-        return aggregate_calendar_periods(&request, &ordered_groups);
+        return aggregate_calendar_periods(&request, &ordered_groups, calendar);
     }
 
     let parent_duration = parent_duration.ok_or_else(|| {
@@ -527,7 +534,31 @@ fn validate_complete_parent_session(
 fn aggregate_calendar_periods(
     request: &AggregationRequest,
     ordered_sessions: &[(String, Vec<&SourceBar>)],
+    calendar: Option<crate::static_exchange_calendars::StaticCalendarId>,
 ) -> Result<Vec<DerivedBar>, BarAggregationError> {
+    // Observed rows alone cannot prove that Thursday was the final session.
+    // Use only calendar information outside the source interval, never prices.
+    let mut partial_edges = (true, true);
+    if let (Some(id), Some((first, _)), Some((last, _))) =
+        (calendar, ordered_sessions.first(), ordered_sessions.last())
+    {
+        use chrono::{Datelike, Duration, NaiveDate};
+        let date = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .map_err(|e| BarAggregationError::InvalidSpec(e.to_string()));
+        let start = date(first)?;
+        let end = date(last)?;
+        let monday = start - Duration::days(i64::from(start.weekday().num_days_from_monday()));
+        let sunday = end + Duration::days(6 - i64::from(end.weekday().num_days_from_monday()));
+        let official = crate::static_exchange_calendars::static_sessions_in_range(id, monday, sunday)
+            .map_err(|e| BarAggregationError::InvalidSpec(e.to_string()))?;
+        if official.iter().filter(|s| s.date >= start && s.date <= end)
+            .map(|s| &s.session_label).ne(ordered_sessions.iter().map(|(s, _)| s)) {
+            return Err(BarAggregationError::InvalidSpec(
+                "weekly decisions require contiguous official execution sessions".into()));
+        }
+        partial_edges = (official.first().is_some_and(|s| s.date < start),
+                         official.last().is_some_and(|s| s.date > end));
+    }
     let mut buckets: Vec<(i64, Vec<&SourceBar>)> = Vec::new();
     let mut previous_session_ordinal = None;
     for (session_label, bars) in ordered_sessions {
@@ -563,8 +594,8 @@ fn aggregate_calendar_periods(
     let last_index = buckets.len().saturating_sub(1);
     let mut result = Vec::new();
     for (index, (_, bars)) in buckets.into_iter().enumerate() {
-        let partial_first = index == 0;
-        let partial_final = index == last_index;
+        let partial_first = index == 0 && partial_edges.0;
+        let partial_final = index == last_index && partial_edges.1;
         if (partial_first && request.partial_first_bar_policy == PartialBarPolicy::Omit)
             || (partial_final && request.partial_final_bar_policy == PartialBarPolicy::Omit)
         {

@@ -1364,9 +1364,10 @@ pub(crate) fn evaluate_condition_at<F: AsRef<[f64]>>(
     cols: usize,
     col: usize,
 ) -> Result<ConditionTruth, DailyRankAccountingError> {
-    evaluate_condition_tristate(rule, fields, row + 1, cols)?
+    let index = row * cols + col;
+    evaluate_condition_range(rule, fields, index..index + 1, cols)?
         .into_iter()
-        .nth(row * cols + col)
+        .next()
         .ok_or_else(|| {
             DailyRankAccountingError::InvalidCondition(
                 "condition readiness row is outside the materialized fields".to_string(),
@@ -1380,10 +1381,21 @@ fn evaluate_condition_tristate<F: AsRef<[f64]>>(
     rows: usize,
     cols: usize,
 ) -> Result<Vec<ConditionTruth>, DailyRankAccountingError> {
+    evaluate_condition_range(rule, fields, 0..rows * cols, cols)
+}
+
+// Single-row stateful decisions share vector semantics, including the previous
+// observation for crosses, without reevaluating every prefix of the history.
+fn evaluate_condition_range<F: AsRef<[f64]>>(
+    rule: &DailyRankConditionInput,
+    fields: &BTreeMap<String, F>,
+    indices: std::ops::Range<usize>,
+    cols: usize,
+) -> Result<Vec<ConditionTruth>, DailyRankAccountingError> {
     if !rule.all.is_empty() {
-        let mut output = vec![ConditionTruth::True; rows * cols];
+        let mut output = vec![ConditionTruth::True; indices.len()];
         for child in &rule.all {
-            let mask = evaluate_condition_tristate(child, fields, rows, cols)?;
+            let mask = evaluate_condition_range(child, fields, indices.clone(), cols)?;
             for (value, child_value) in output.iter_mut().zip(mask) {
                 *value = value.and(child_value);
             }
@@ -1391,9 +1403,9 @@ fn evaluate_condition_tristate<F: AsRef<[f64]>>(
         return Ok(output);
     }
     if !rule.any.is_empty() {
-        let mut output = vec![ConditionTruth::False; rows * cols];
+        let mut output = vec![ConditionTruth::False; indices.len()];
         for child in &rule.any {
-            let mask = evaluate_condition_tristate(child, fields, rows, cols)?;
+            let mask = evaluate_condition_range(child, fields, indices.clone(), cols)?;
             for (value, child_value) in output.iter_mut().zip(mask) {
                 *value = value.or(child_value);
             }
@@ -1401,7 +1413,7 @@ fn evaluate_condition_tristate<F: AsRef<[f64]>>(
         return Ok(output);
     }
     if let Some(child) = &rule.not {
-        return Ok(evaluate_condition_tristate(child, fields, rows, cols)?
+        return Ok(evaluate_condition_range(child, fields, indices, cols)?
             .into_iter()
             .map(ConditionTruth::not)
             .collect());
@@ -1454,11 +1466,16 @@ fn evaluate_condition_tristate<F: AsRef<[f64]>>(
         })?
         .trim()
         .to_lowercase();
-    let mut output = vec![ConditionTruth::False; rows * cols];
-    for idx in 0..rows * cols {
+    if left.len() < indices.end || right_values.is_some_and(|v| v.len() < indices.end) {
+        return Err(DailyRankAccountingError::InvalidCondition(
+            "condition row is outside the materialized fields".into(),
+        ));
+    }
+    let mut output = vec![ConditionTruth::False; indices.len()];
+    for (offset, idx) in indices.enumerate() {
         let left_value = left[idx];
         let right_value = right_values.map_or(scalar, |values| values[idx]);
-        output[idx] = if !left_value.is_finite() || !right_value.is_finite() {
+        output[offset] = if !left_value.is_finite() || !right_value.is_finite() {
             ConditionTruth::Unknown
         } else {
             match op.as_str() {

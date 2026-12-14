@@ -13,6 +13,10 @@ pub(super) fn admit_signal<F: AsRef<[f64]>>(
         let Some(value) = signals.get(key) else {
             continue;
         };
+        // Each window starts flat. Only the entry root is active then.
+        if key == "exit" && signals["conflict_policy"] == "stateful" {
+            continue;
+        }
         let rule = condition_from_value(value);
         if let Some(field) = unknown_condition_field(&rule, fields, row, 1, 0)
             .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?

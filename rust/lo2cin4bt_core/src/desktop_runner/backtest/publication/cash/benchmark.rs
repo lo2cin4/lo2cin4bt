@@ -172,7 +172,6 @@ pub(in crate::desktop_runner::backtest::publication) fn prepare(
         Some((path, manifest))
     } else {
         request["data_requirements"] = primary["data_requirements"].clone();
-        request["strategy"]["stream_binding"] = primary["strategy"]["stream_binding"].clone();
         None
     };
     let (bundle, manifest) = external_source
@@ -246,6 +245,12 @@ fn legacy_hold_config(
         hold["computed_fields"] = json!([{"name":"hold_decision","op":"transform.where","source":"close","condition":"gt",
             "value":0,"true_value":1,"false_value":1}]);
         hold["signals"] = json!({"entry":{"field":"hold_decision","op":"gt","value":0},"exit":{"field":"hold_decision","op":"lt","value":0}});
+        // The benchmark buys at full allocation on the execution clock.
+        hold["allocation"].as_object_mut().unwrap().remove("target_exposure");
+        hold["allocation"]["target_weight"] = json!(1);
+        hold["fill_model"]["position_policy"] = json!({"on_entry_signal_while_holding":"ignore_new_signal"});
+        hold["data"]["stream_binding"]["decision_stream_id"] =
+            hold["data"]["stream_binding"]["execution_stream_id"].clone();
     } else {
         if hold["allocation"]["method"] != "fixed_weights" {
             return Err("Native multi-asset hold requires a fixed-weight source".into());

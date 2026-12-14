@@ -240,7 +240,8 @@ pub(super) struct OutsideWindowNextBar {
 
 impl OutsideWindowNextBar {
     pub(super) fn matches(&self, symbol: &str, decision: &PreparedDecisionBar) -> bool {
-        self.symbol == symbol && self.decision.stream_id == decision.stream_id
+        self.symbol == symbol && (self.decision.stream_id == decision.stream_id
+            || !decision.aggregation_lineage.is_empty() && self.decision.session_label == decision.session_label)
             && self.decision.external_execution_sequence == decision.source_execution_sequence
             && self.decision.event_timestamp == decision.event_timestamp
             && self.decision.available_timestamp == decision.available_timestamp
@@ -280,6 +281,8 @@ pub(super) fn outside_window_next_bar(
         || cap["execution_timing"]["mode"] != "next_bar_open_proxy"
         || request.data_requirements.symbols.len() != 1
         || request.strategy.stream_binding.decision_stream_id != bundle.execution_stream.stream_id
+            && !request.data_requirements.bar_time.streams.iter().any(|s|
+                s.stream_id == request.strategy.stream_binding.decision_stream_id && s.bar_spec.unit == ContractBarUnitV1::Week)
     { return Ok(None); }
     let end = bundle.effective_scoring_context.as_ref()
         .map(|c| c.effective_score_end.as_str()).unwrap_or(&window.end);

@@ -16,6 +16,19 @@
       "multi_asset.rebalance_trigger"
     ]
   },
+  "cash_next_open": {
+    "route": "single_asset_signal",
+    "capability": "cash_quantity_execution.v3",
+    "execution": "next_bar_open_proxy",
+    "decision": ["daily_close", "complete_calendar_week_close"],
+    "execution_unit": "day",
+    "signals.conflict_policy": "stateful",
+    "fill_model.position_policy.min_hold_sessions": "positive integer, actual entry fill session counts as one",
+    "allocation.target_exposure": "exact ratio in (0,1], mutually exclusive with target_weight",
+    "signals.exit.op": "position.hold_sessions",
+    "on_entry_signal_while_holding": ["ignore_new_signal", "extend_hold"],
+    "evidence": "rust/lo2cin4bt_core/src/engine_runtime/cash_signal.rs"
+  },
   "idle_cash_interest_policy": {
     "day_count": [
       "ACT/360",
@@ -191,6 +204,7 @@
     "pairs_by_usage_site": {
       "multi_asset.condition": [
         "and",
+        "position.hold_sessions",
         "calendar.event_date",
         "calendar.every_session",
         "calendar.first_session",
@@ -756,6 +770,18 @@
         {
           "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/tests/portability.rs",
           "test": "g01_cash_single_matrix_equivalence"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/cash/reports/golden.rs",
+          "test": "g18_stateful_overlapping_entry_exit_next_open"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/cash/reports/golden.rs",
+          "test": "g19_entry_anchored_min_hold_exit_guard"
+        },
+        {
+          "path": "rust/lo2cin4bt_core/src/desktop_runner/backtest/publication/cash/reports/golden.rs",
+          "test": "g20_fractional_target_exposure_weekly_extend_no_pyramid"
         }
       ]
     },

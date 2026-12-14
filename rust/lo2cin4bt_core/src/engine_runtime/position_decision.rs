@@ -1340,6 +1340,17 @@ pub(super) fn single_signal_candidate(
     candidate_id: String,
     first_decision_row: usize,
 ) -> Result<SingleAssetSignalCandidateInput, EngineRuntimeError> {
+    let fields = single_signal_fields(request, close, market_fields, dates, first_decision_row)?;
+    single_signal_candidate_with_fields(request, &fields, candidate_id, close.len())
+}
+
+pub(super) fn single_signal_fields(
+    request: &EngineRequestV2,
+    close: &[f64],
+    market_fields: &BTreeMap<String, Vec<f64>>,
+    dates: &DateView<'_>,
+    first_decision_row: usize,
+) -> Result<BTreeMap<String, StoredField>, EngineRuntimeError> {
     validate_next_open_signal_actions(request)?;
     let specs = feature_specs(request)?;
     let asset_calendars = resolve_asset_calendars(&request.data_requirements)
@@ -1356,7 +1367,7 @@ pub(super) fn single_signal_candidate(
     .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?;
     let fields = prepared.fields;
     super::dependency_readiness::admit_signal(request, &fields, first_decision_row)?;
-    single_signal_candidate_with_fields(request, &fields, candidate_id, close.len())
+    Ok(fields)
 }
 
 fn computed_field_merkle_key(

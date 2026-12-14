@@ -218,7 +218,9 @@ pub(super) fn normalize(mut c: Value, intent: super::AdmissionIntent) -> Result<
             c["allocation"] =
                 json!({"method":"position_state","cash_policy":"keep_unallocated_cash"});
         }
-        set_default(&mut c["allocation"], "target_weight", json!(1.0));
+        if c["allocation"].get("target_exposure").is_none() {
+            set_default(&mut c["allocation"], "target_weight", json!(1.0));
+        }
     }
     profile_defaults(&mut c);
     if !perpetual {
@@ -454,7 +456,7 @@ fn profile_defaults(c: &mut Value) {
             if short {
                 set_default(&mut c["allocation"], "short_weight", json!(-1.0));
             }
-        } else {
+        } else if c["allocation"].get("target_exposure").is_none() {
             set_default(&mut c["allocation"], "target_weight", json!(1.0));
         }
     }
@@ -535,7 +537,9 @@ fn execution_defaults(c: &mut Value) -> Result<(), CompileError> {
             &mut c["allocation"],
             json!({"long_gross_exposure":gross,"short_gross_exposure":0.0}),
         );
-    } else if method == "position_state" && !truth(&c["signals"]["position_decision"]) {
+    } else if method == "position_state" && !truth(&c["signals"]["position_decision"])
+        && c["allocation"].get("target_exposure").is_none()
+    {
         set_default(&mut c["allocation"], "target_weight", json!(gross));
         let weight = number(&c["allocation"]["target_weight"])
             .ok_or_else(|| invalid("invalid allocation.target_weight"))?;

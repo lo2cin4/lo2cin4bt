@@ -27,6 +27,7 @@ pub(crate) fn strategy_capabilities() -> Value {
         "schema_version":"strategy_capabilities.v1",
         "admission_intent":AdmissionIntent::NewRun,
         "authority_id":AUTHORITY["authority_id"],
+        "cash_next_open":AUTHORITY["cash_next_open"],
         "profiles":AUTHORITY["profiles"],
         "output_combinations":combinations,
         "operations_by_usage_site":AUTHORITY["operation_usage_capabilities"]["pairs_by_usage_site"],

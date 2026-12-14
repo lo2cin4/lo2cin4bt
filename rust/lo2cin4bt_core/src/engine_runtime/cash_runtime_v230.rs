@@ -336,8 +336,12 @@ pub(super) fn execute_retained_with_callbacks(
     }
     let phase = |operation: &str, state: &str| progress(json!({"stage":"backtester", "phase":"cash_runtime_work", "operation_phase":"cash_runtime_v230", "operation":operation, "state":state}));
     phase("prepare", "started");
-    let target = exact_target_weight(request)?;
-    let target_enabled = target == 1;
+    let policy = cash_signal::Policy::parse(request).map_err(EngineRuntimeError::InvalidRequest)?;
+    let target = match &policy.exposure {
+        Some(weight) => weight.clone(),
+        None => ExactWeight { numerator: exact_target_weight(request)?, denominator: 1 },
+    };
+    let target_enabled = target.numerator != 0;
     let asset = request.data_requirements.symbols[0].clone();
     let (mut owned_collector, owned_stock) = if shared.is_some() {
         (None, None)
@@ -439,8 +443,10 @@ pub(super) fn execute_retained_with_callbacks(
         return scheduled_actions::execute(request, manifest, &collector.rows, execution_bars,
             artifact_output_dir, artifact_run_id, materialization, canceled);
     }
-    let first_decision_row =
-        super::signal_evaluation_projection(request, &prepared, &asset)?.decision_start;
+    let projection = super::signal_evaluation_projection(request, &prepared, &asset)?;
+    let first_decision_row = projection.decision_start;
+    let decision_end = first_decision_row + projection.decision_rows;
+    drop(projection);
     let closes = decision_bars
         .iter()
         .map(|bar| bar.close)
@@ -465,7 +471,19 @@ pub(super) fn execute_retained_with_callbacks(
     ]);
     let decision_dates = decision_bars.iter().map(|bar| bar.session_label.clone()).collect::<Vec<_>>();
     let dates = crate::computed_fields::DateView::Slice(&decision_dates);
-    let mut decision_candidate = if request
+    let mut conditions = None;
+    let mut decision_candidate = if policy.stateful {
+        let fields = single_signal_fields(request, &closes, &fields, &dates, first_decision_row)?;
+        let rules = cash_signal::Conditions::new(request, fields, decision_bars);
+        conditions = Some(rules);
+        SingleAssetSignalCandidateInput {
+            candidate_id: request.strategy.strategy_id.clone(),
+            resolved_params: resolved_params(request),
+            entry_signal: vec![false; closes.len()],
+            exit_signal: vec![false; closes.len()],
+            target_weight: target.numerator as f64 / target.denominator as f64,
+        }
+    } else if request
         .strategy
         .decision_plan
         .signals
@@ -512,13 +530,41 @@ pub(super) fn execute_retained_with_callbacks(
         decision_bars,
         &mut decision_candidate,
     )?;
+    if bar_open_proxy_runtime && decision_candidate.entry_signal.iter()
+        .zip(&decision_candidate.exit_signal).any(|(entry, exit)| *entry && *exit)
+    {
+        return unsupported("cash runtime refuses unresolved simultaneous entry and exit signals");
+    }
+    let scales = capability_scales(capability)?;
+    let evidence_lookup = CashEvidenceLookup::new(&collector.rows);
+    if conditions.is_some() || policy.exposure.is_some() {
+        // Until the first tradable lot the account is flat. A sub-lot target
+        // consumes no cash and cannot start a holding clock.
+        for i in first_decision_row..decision_end {
+            if let Some(rules) = &conditions {
+                decision_candidate.entry_signal[i] = rules.flat_entry(i)?;
+            }
+            if !decision_candidate.entry_signal[i] { continue; }
+            let Some(next) = decision_bars[i].next_execution_index else { break };
+            let bar = &execution_bars[next - 1];
+            let reference = cash_bar_key(bar).and_then(|key| evidence_lookup.rows.get(&key))
+                .filter(|rows| rows.len() == 1).map(|rows| rows[0])
+                .ok_or_else(|| EngineRuntimeError::InvalidBundle("cash entry requires one completed close".into()))?;
+            let quantity = crate::cash_execution_matcher::derive_quantity(
+                i128::from(account_atoms) * i128::from(target.numerator),
+                i128::from(target.denominator), reference.close_price, &scales,
+            ).map_err(|e| EngineRuntimeError::Accounting(format!("cash lot sizing: {e:?}")))?;
+            if quantity > 0 { break; }
+            decision_candidate.entry_signal[i] = false;
+        }
+    }
     let has_unexecutable_entry = decision_candidate
         .entry_signal
         .iter()
         .zip(decision_bars)
         .any(|(entry, bar)| *entry && bar.next_execution_index.is_none()
             && !outside_window_next.is_some_and(|proof| proof.matches(&asset, bar)));
-    let terminal_outside = decision_bars.iter().enumerate().find_map(|(i, bar)| {
+    let mut terminal_outside = decision_bars.iter().enumerate().find_map(|(i, bar)| {
         let proof = outside_window_next.filter(|proof| proof.matches(&asset, bar))?;
         if bar.next_execution_index.is_some() { return None; }
         let action = if decision_candidate.entry_signal[i] { "enter" }
@@ -540,15 +586,6 @@ pub(super) fn execute_retained_with_callbacks(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    if bar_open_proxy_runtime
-        && decision_candidate
-            .entry_signal
-            .iter()
-            .zip(&decision_candidate.exit_signal)
-            .any(|(entry, exit)| *entry && *exit)
-    {
-        return unsupported("cash runtime refuses unresolved simultaneous entry and exit signals");
-    }
     let candidate = super::remap_signal_candidate_to_execution(
         decision_candidate,
         decision_bars,
@@ -815,7 +852,6 @@ pub(super) fn execute_retained_with_callbacks(
             None,
         )
     };
-    let scales = capability_scales(capability)?;
     let (
         reference_price,
         reference_available_ns,
@@ -861,7 +897,6 @@ pub(super) fn execute_retained_with_callbacks(
     let context = matcher_context(&identity, account_atoms, &scales, &cost);
     phase("prepare", "completed");
     phase("financial_loop", "started");
-    let evidence_lookup = CashEvidenceLookup::new(&collector.rows);
     let mut execution_first = BTreeMap::new();
     for (index, bar) in execution_bars.iter().enumerate() {
         if let Some(key) = cash_bar_key(bar) { execution_first.entry(key).or_insert(index); }
@@ -956,7 +991,7 @@ pub(super) fn execute_retained_with_callbacks(
     };
     let binding = IntentBinding::new(&identity, &scales, observed, ExecutionAt::Open(activation_ns), false);
     let plan = UnifiedTargetIntent {
-        phase: ExecutionPhase::Open, schedule: (), weights: ExactWeight { numerator: 1, denominator: 1 },
+        phase: ExecutionPhase::Open, schedule: (), weights: target.clone(),
     };
     let order = plan.compile_order(
         &binding, format!("{}::cash-entry", request.request_id),
@@ -1170,6 +1205,7 @@ pub(super) fn execute_retained_with_callbacks(
     if activation.fills.len() != 1 {
         return unsupported("cash runtime expected one admitted initial fill");
     }
+    let mut holding = cash_signal::Holding::filled(destination_index);
     let mut lineage_rows = vec![CashFillLineageRow { target_timing: None,
         fill_id: format!(
             "{}::fill::{}::0",
@@ -1201,42 +1237,47 @@ pub(super) fn execute_retained_with_callbacks(
                         .reducer
                         .position
                         .quantity;
-                    let (terminal_entry, terminal_exit) = terminal_signals
-                        .get(&row.session_label)
-                        .copied()
-                        .unwrap_or((false, false));
-                    if (held == 0 && terminal_entry) || (held > 0 && terminal_exit) {
-                        return Err(EngineRuntimeError::InvalidBundle(format!(
-                            "{} signal has no strict next execution bar",
-                            if held > 0 { "exit" } else { "entry" }
-                        )));
-                    }
-                    let exit = held > 0 && candidate.exit_signal[execution_index];
-                    let enter = held == 0 && candidate.entry_signal[execution_index];
+                    let next_index = execution_index + 1;
+                    let bar = &execution_bars[execution_index];
+                    let mut terminal_exit = false;
+                    let (enter, exit) = if let Some(rules) = &conditions {
+                        let fire = rules.transition(&policy, &mut holding, held > 0,
+                            execution_index, bar.external_execution_sequence)?;
+                        (fire && held == 0, fire && held > 0)
+                    } else {
+                        let (last_entry, last_exit) = terminal_signals.get(&row.session_label)
+                            .copied().unwrap_or_default();
+                        let eligible = held > 0 && holding.eligible(&policy, execution_index);
+                        terminal_exit = eligible && last_exit;
+                        (held == 0 && (last_entry || candidate.entry_signal[execution_index]),
+                         eligible && (last_exit || candidate.exit_signal[execution_index]))
+                    };
                     let transition = if exit || enter {
-                        let next_index = execution_index + 1;
-                        let decisions = decision_bars
-                            .iter()
-                            .filter(|bar| bar.next_execution_index == Some(next_index))
-                            .collect::<Vec<_>>();
-                        if decisions.len() != 1 {
-                            return Err(EngineRuntimeError::InvalidBundle(
-                                "cash cycle requires one unambiguous decision for the next open"
-                                    .into(),
-                            ));
+                        // Timer expiry consumes the current daily close, even
+                        // between two weekly observations.
+                        let daily;
+                        let source = if conditions.is_some() {
+                            daily = direct_prepared_decision(bar.as_view(), execution_bars.get(next_index).map(|_| next_index));
+                            &daily
+                        } else {
+                            let mut decisions = decision_bars.iter().filter(|b| b.next_execution_index == Some(next_index)
+                                || b.next_execution_index.is_none() && b.session_label == row.session_label);
+                            decisions.next().filter(|_| decisions.next().is_none()).ok_or_else(||
+                                EngineRuntimeError::InvalidBundle("cash cycle requires one unambiguous decision for the next open".into()))?
+                        };
+                        if source.next_execution_index.is_none() {
+                            let action = if exit { "exit" } else { "enter" };
+                            let proof = outside_window_next.filter(|proof| proof.matches(&asset, source))
+                                .ok_or_else(|| EngineRuntimeError::InvalidBundle(format!(
+                                    "{} signal has no strict next execution bar", if exit { "exit" } else { "entry" })))?;
+                            terminal_outside = Some(proof.metadata(action));
+                            None
+                        } else {
+                            admit_v3_transition(
+                                &mut matcher, request, capability, &identity, &scales,
+                                &collector.rows, execution_bars, source, next_index, held, &target,
+                            )?
                         }
-                        Some(admit_v3_transition(
-                            &mut matcher,
-                            request,
-                            capability,
-                            &identity,
-                            &scales,
-                            &collector.rows,
-                            execution_bars,
-                            decisions[0],
-                            next_index,
-                            held,
-                        )?)
                     } else {
                         None
                     };
@@ -1263,7 +1304,7 @@ pub(super) fn execute_retained_with_callbacks(
                             drip_transition=Some((event,destination));
                         }
                     }
-                    let transition=transition.flatten().or(drip_transition);
+                    let transition=transition.or(drip_transition);
                     if let Some((event, destination)) = transition {
                         reinvestments.register(apply_stock_actions(&mut matcher, &stock_action_rows, &stock_settlements, &mut applied_stock_actions, destination, execution_bars, capability, request.simulation.account.dividend_settlement_policy.as_ref())?).map_err(EngineRuntimeError::Accounting)?;
                         let event_id = event.event_id.clone();
@@ -1276,6 +1317,9 @@ pub(super) fn execute_retained_with_callbacks(
                                     ))
                                 })?;
                         reinvestments.record_fills(&outcome,&scales,&cost).map_err(EngineRuntimeError::Accounting)?;
+                        if enter && !outcome.fills.is_empty() {
+                            holding = cash_signal::Holding::filled(next_index);
+                        }
                         for (fill_index, fill) in outcome.fills.iter().enumerate() {
                             lineage_rows.push(CashFillLineageRow { target_timing: None,
                                 fill_id: format!(
@@ -1523,6 +1567,10 @@ pub(super) fn execute_retained_with_callbacks(
         "financial_event_count":financial_count,"financial_digest":financial_digest,"artifact_file_sha256":artifact.artifact_file_sha256,"artifact_path":artifact.artifact_path,"artifact_identity":{"run_id":artifact.run_id,"candidate_id":artifact.candidate_id,"row_count":artifact.row_count,"bundle_id":manifest.bundle_id}
     });
     runtime_result["execution_projection"] = execution_projection.clone();
+    if let Some(weight) = &policy.exposure {
+        runtime_result["sizing"]["target_exposure"] =
+            json!({"numerator":weight.numerator,"denominator":weight.denominator});
+    }
     if bar_open_proxy_runtime {
         let valuation_status = if valuation_unavailable_reason.is_some() {
             "unavailable"
@@ -1682,6 +1730,7 @@ fn admit_v3_transition<'a>(
     decision: &super::PreparedDecisionBar,
     destination_index: usize,
     held_quantity: i64,
+    target: &ExactWeight,
 ) -> Result<Option<(MatchingEvent, &'a CashEvidenceRow)>, EngineRuntimeError> {
     let fail = |message: &str| EngineRuntimeError::InvalidBundle(message.to_string());
     let execution = execution_bars
@@ -1772,7 +1821,7 @@ fn admit_v3_transition<'a>(
         }
     } else {
         let plan = UnifiedTargetIntent {
-            phase: ExecutionPhase::Open, schedule: (), weights: ExactWeight { numerator: 1, denominator: 1 },
+            phase: ExecutionPhase::Open, schedule: (), weights: target.clone(),
         };
         let order = plan.compile_order(&binding, order_id, submitted_at, activation.clone(), reference)
             .map_err(fail)?;

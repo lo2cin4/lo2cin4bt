@@ -273,7 +273,7 @@ pub(super) fn materialize_graph_stream(
             "parent stream {parent_stream_id} did not materialize"
         ))
     })?;
-    let derived = aggregate_time_bars(AggregationRequest {
+    let aggregation = AggregationRequest {
         source_stream_id: parent_stream_id.clone(),
         target_stream_id: stream.stream_id.clone(),
         parent_spec: runtime_bar_spec(&parent_stream.bar_spec)?,
@@ -288,7 +288,18 @@ pub(super) fn materialize_graph_stream(
             .iter()
             .map(|prepared| prepared.bar.clone())
             .collect(),
-    })
+    };
+    let derived = if stream.bar_spec.unit == ContractBarUnitV1::Week
+        && stream.bar_spec.step == 1 && parent_stream.bar_spec.unit == ContractBarUnitV1::Day
+        && parent_stream.bar_spec.step == 1
+    {
+        let id = crate::static_exchange_calendars::StaticCalendarId::parse_strict(
+            &request.data_requirements.bar_time.session_model.calendar_id,
+        ).map_err(|e| EngineRuntimeError::InvalidRequest(e.to_string()))?;
+        crate::bar_aggregation::aggregate_with_calendar(aggregation, Some(id))
+    } else {
+        aggregate_time_bars(aggregation)
+    }
     .map_err(|error| EngineRuntimeError::MarketData(error.to_string()))?;
     let prepared = derived
         .iter()

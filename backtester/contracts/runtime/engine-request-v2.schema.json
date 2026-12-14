@@ -158,14 +158,25 @@
           }
         },
         "signals": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "conflict_policy": {"enum": ["stateful", "same_session_exit", "reset_timer_on_reentry_signal"], "description": "Stateful evaluates entry only while flat and exit only while invested. Omit to preserve the existing conflict rules."},
+            "exit": {
+              "if": {"type":"object","required":["op"],"properties":{"op":{"const":"position.hold_sessions"}}},
+              "then": {"type":"object","required":["op","sessions"],"additionalProperties":false,
+                "properties":{"op":{"const":"position.hold_sessions"},"sessions":{"type":"integer","minimum":1,"maximum":4294967295}},
+                "description":"Count official daily sessions including the actual buy fill. Exit at the following open. With extend_hold a repeat at close restarts the count next session without a buy."}
+            }
+          }
         },
         "selection": {
           "type": "object"
         },
         "allocation": {
           "type": "object",
+          "not": {"required":["target_exposure","target_weight"]},
           "properties": {
+            "target_exposure": {"type":"number","exclusiveMinimum":0,"maximum":1,"description":"Exact fraction of cash equity at the completed reference close. Floor to the quantity increment. Replaces target_weight."},
             "multivenue_perpetual": {
               "description": "Native perpetual wallet portfolio. Rust binds each venue-wallet and its sealed clocks before execution.",
               "type": "object",
@@ -200,6 +211,7 @@
           "items": {
             "enum": [
               "and",
+              "position.hold_sessions",
               "calendar.event_date",
               "calendar.session_offset_from_month_end",
               "calendar.every_session",
@@ -580,7 +592,13 @@
           "$ref": "#/$defs/clock"
         },
         "fill_model": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "position_policy": {"type":"object","properties":{
+              "min_hold_sessions": {"type":"integer","minimum":1,"maximum":4294967295,"description":"Entry fill session is 1. Discard earlier exit signals without latching."},
+              "on_entry_signal_while_holding":{"enum":["ignore_new_signal","extend_hold","add_position","reset_timer"]}
+            }}
+          }
         },
         "cash_quantity_capability": {
           "$ref": "#/$defs/cashQuantityExecutionCapability"
