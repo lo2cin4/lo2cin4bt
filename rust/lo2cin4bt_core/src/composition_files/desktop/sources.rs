@@ -1,5 +1,7 @@
+use super::selection::SourceError;
 use super::*;
 use crate::composition_files::CashSourceMetadata;
+use std::cell::RefCell;
 
 const LEDGER: [&str; 5] = [
     "execution_equity_curve",
@@ -13,6 +15,9 @@ struct Package<'a> {
     root: &'a Path,
     run: &'a str,
     body: Value,
+    // Control documents and candidate indexes may influence admission without
+    // being among the tables handed to the execution reader.
+    files: RefCell<BTreeMap<String, String>>,
 }
 
 impl Package<'_> {
@@ -20,14 +25,24 @@ impl Package<'_> {
         let relative = crate::saved_result_path::snapshot_relative(
             path.to_str().ok_or("Non-UTF-8 source path")?,
             self.run,
-        ).ok_or("Source path escaped the managed run")?;
+        )
+        .ok_or("Source path escaped the managed run")?;
         let record = unique(records(&self.body).filter(|r| r["relative_path"] == relative))?;
-        reference(self.root, self.run, record, rows)
+        let proof = reference(self.root, self.run, record, rows)?;
+        self.track(&proof);
+        Ok(proof)
+    }
+
+    fn track(&self, proof: &FileRef) {
+        self.files
+            .borrow_mut()
+            .insert(proof.relative_path.clone(), proof.content_hash.clone());
     }
 
     fn control(&self, record: &Value, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
         let reference = reference(self.root, self.run, record, None)?;
         let body = io::read_control_collection(self.root, &reference, canceled)?;
+        self.track(&reference);
         if body.is_object()
             && body["schema_version"] != record["schema_version"]
             && !(record["artifact_type"] == "cash_valuation_series_manifest.v1"
@@ -45,23 +60,58 @@ pub(super) fn describe(
     weight: u32,
     canceled: &dyn Fn() -> bool,
 ) -> Result<SavedSource, String> {
-    let run = &expected.run_id;
-    let candidate_id = &expected.candidate_id;
-    let (body, _) = open_package(root, run)?;
-    let package = Package { root, run, body };
+    let (source, _) = resolve(
+        root,
+        &expected.run_id,
+        &expected.candidate_id,
+        weight,
+        canceled,
+    )
+    .map_err(|err| err.message)?;
+    if &source.identity != expected {
+        return Err("Selected result, parameters or market data version changed".into());
+    }
+    Ok(source)
+}
+
+pub(super) fn resolve(
+    root: &Path,
+    run: &str,
+    candidate_id: &str,
+    weight: u32,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(SavedSource, BTreeMap<String, String>), SourceError> {
+    let (body, commit) = open_package(root, run)?;
+    let package = Package {
+        root,
+        run,
+        body,
+        files: RefCell::default(),
+    };
+    package.track(&commit);
+    if let Some(expected) = package.body.get("registry_commit_hash") {
+        let (row, proof) = read_meta(root, &format!("run_registry/{run}.json"), PACKAGE_LIMIT)?;
+        if expected != &proof.content_hash || row["run_id"] != run || row["status"] != "completed" {
+            return Err("Committed source registry differs".into());
+        }
+        package.track(&proof);
+    }
     if !matches!(
         package.body["workflow"].as_str(),
         Some("single_backtest" | "parameter_matrix")
     ) {
-        return Err("Unsupported composition source workflow".into());
+        return Err(SourceError::identity(
+            "Unsupported composition source workflow",
+        ));
     }
     unique(
         package.body["candidates"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|r| r["candidate_id"] == *candidate_id),
-    )?;
+            .filter(|r| r["candidate_id"] == candidate_id),
+    )
+    .map_err(|_| SourceError::identity("Missing or ambiguous committed candidate"))?;
     let mut canonicals = Vec::new();
     let mut markets = Vec::new();
     for record in records(&package.body) {
@@ -73,7 +123,7 @@ pub(super) fn describe(
                     .into_iter()
                     .flatten()
                     .any(|c| {
-                        c["strategy_id"] == *candidate_id
+                        c["strategy_id"] == candidate_id
                             && (c["config"].is_object()
                                 || control["artifact_type"] == "perpetual_backtest_bundle")
                     })
@@ -102,7 +152,7 @@ pub(super) fn describe(
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|c| c["strategy_id"] == *candidate_id),
+            .filter(|c| c["strategy_id"] == candidate_id),
     )?;
     let cash =
         canonical["artifact_type"] == "cash_spot_bundle" && candidate["result_type"] == "cash_spot";
@@ -113,13 +163,27 @@ pub(super) fn describe(
     } else {
         &validation["status"]
     };
+    if canonical.get("run_id").is_some_and(|id| id != run) {
+        return Err(SourceError::identity(
+            "Canonical source run identity differs",
+        ));
+    }
     if valid != "valid"
+        || canonical
+            .get("validation")
+            .is_some_and(|v| v["status"] != "valid")
         || report["status"] != "valid"
-        || report["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
+        || report
+            .get("errors")
+            .is_some_and(|v| v.as_array().is_none_or(|errors| !errors.is_empty()))
+        || canonical.get("result_hashes").is_some_and(|v| {
+            v.as_array()
+                .is_none_or(|hashes| !hashes.contains(&report["result_hash"]))
+        })
     {
-        return Err("Candidate is missing canonical validation".into());
+        return Err(SourceError::validation(
+            "Candidate is missing canonical validation",
+        ));
     }
     let mut perp = None;
     let config = if perpetual {
@@ -137,12 +201,8 @@ pub(super) fn describe(
         "mdbv3-sha256-{}",
         plain_hash(&manifest["seal"]["content_hash"])?
     );
-    if data_version != expected.data_version
-        || manifest["bundle_id"] != data_version
-        || plain_hash(&report["result_hash"])? != expected.result_hash
-        || parameter_hash.strip_prefix("sha256:") != Some(&expected.parameter_hash)
-    {
-        return Err("Selected result, parameters or market data version changed".into());
+    if manifest["bundle_id"] != data_version {
+        return Err("Selected market data version changed".into());
     }
     let account = &config["simulation"]["account"];
     let currency = string(&account["base_currency"])?;
@@ -181,13 +241,25 @@ pub(super) fn describe(
     {
         return Err("Unsupported source clock".into());
     }
+    let calendar = string(&stream["calendar_id"])?;
+    if calendar.trim().is_empty() {
+        return Err("Missing source calendar".into());
+    }
     let mut out = SavedSource {
-        identity: expected.clone(),
+        identity: SourceIdentity {
+            run_id: run.into(),
+            candidate_id: candidate_id.into(),
+            result_hash: plain_hash(&report["result_hash"])
+                .map_err(SourceError::validation)?
+                .into(),
+            parameter_hash: parameter_hash[7..].to_owned(),
+            data_version: data_version.clone(),
+        },
         weight_bps: weight,
         valuation_currency: currency.into(),
         period_seconds,
         daily: unit == "day",
-        calendar_id: string(&stream["calendar_id"])?.into(),
+        calendar_id: calendar.into(),
         execution_stream_id: string(&stream["stream_id"])?.into(),
         symbols: decode(&stream["symbols"])?,
         tables: BTreeMap::new(),
@@ -247,14 +319,20 @@ pub(super) fn describe(
             "perpetual_valuation_series",
         ] {
             let item = &result["artifacts"][role];
-            let count = decode(&item["row_count"])?;
+            let evidence = SourceError::role(role);
+            let count = decode(&item["row_count"]).map_err(evidence)?;
             let committed = candidate_role(&package.body, candidate_id, role).ok();
-            let table = package.path_ref(Path::new(string(&item["path"])?), Some(count))?;
+            let table = package
+                .path_ref(
+                    Path::new(string(&item["path"]).map_err(evidence)?),
+                    Some(count),
+                )
+                .map_err(evidence)?;
             let in_refs = package.body["candidates"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|r| r["candidate_id"] == *candidate_id)
+                .find(|r| r["candidate_id"] == candidate_id)
                 .and_then(|r| r["artifact_refs"].as_array())
                 .is_some_and(|refs| refs.contains(&json!(table.relative_path)));
             if !in_refs
@@ -282,16 +360,18 @@ pub(super) fn describe(
         .all(|c| checks.contains(c))
             || result["status"] != "complete"
             || result["validator"] != "sealed_perpetual_source_journal_and_tables.v1"
-            || result["request_id"] != *candidate_id
-            || result["candidate_id"] != *candidate_id
+            || result["request_id"] != candidate_id
+            || result["candidate_id"] != candidate_id
             || result["source_bundle_id"] != data_version
             || format!("mdbv3-sha256-{}", string(&result["source_content_hash"])?) != data_version
-            || result["execution_spec"]["account"]["identity"]["candidate_id"] != *candidate_id
+            || result["execution_spec"]["account"]["identity"]["candidate_id"] != candidate_id
             || result["execution_spec"]["account"]["identity"]["base_currency"] != currency
             || result["execution_spec"]["account"]["initial_wallet"]
                 != account["starting_balance_atoms"]
         {
-            return Err("Perpetual source validation is missing".into());
+            return Err(SourceError::validation(
+                "Perpetual source validation is missing",
+            ));
         }
         out.perpetual = Some(crate::composition_files::PerpetualSourceMetadata {
             request_hash: string(&result["request_hash"])?.into(),
@@ -314,21 +394,25 @@ pub(super) fn describe(
             } else {
                 role
             };
-            let validated_count = decode(&report["table_row_counts"][stored_role])?;
+            let evidence = SourceError::role(role);
+            let validated_count =
+                decode(&report["table_row_counts"][stored_role]).map_err(evidence)?;
             let path = if let Some(index) = &index {
                 let (path, count) = index
                     .get(stored_role)
-                    .ok_or("Selected index is missing the source role")?;
+                    .ok_or_else(|| evidence("Selected index is missing the source role".into()))?;
                 if *count != validated_count {
                     return Err("Source index and validated row counts disagree".into());
                 }
                 path.as_str()
             } else {
-                string(&paths[stored_role])?
+                string(&paths[stored_role]).map_err(evidence)?
             };
             out.tables.insert(
                 role.into(),
-                package.path_ref(Path::new(path), Some(validated_count))?,
+                package
+                    .path_ref(Path::new(path), Some(validated_count))
+                    .map_err(evidence)?,
             );
         }
         let schema = parquet_meta(root, &out.tables["execution_equity_curve"])?;
@@ -341,10 +425,15 @@ pub(super) fn describe(
             .iter()
             .any(|name| schema.schema().index_of(name).is_err())
         {
-            return Err("Saved NAV lacks actual holdings evidence".into());
+            return Err(SourceError::holdings(
+                "Saved NAV lacks actual holdings evidence",
+            ));
         }
     }
-    Ok(out)
+    for proof in out.tables.values() {
+        package.track(proof);
+    }
+    Ok((out, package.files.into_inner()))
 }
 
 fn indexed_tables(
@@ -444,7 +533,7 @@ fn cash_tables(
     canonical: &Value,
     out: &mut SavedSource,
     canceled: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<(), SourceError> {
     let id = out.identity.candidate_id.as_str();
     let mut controls = BTreeMap::new();
     for (role, kind) in [
@@ -462,10 +551,11 @@ fn cash_tables(
         ),
         ("cash_valuation_result", "cash_valuation_result.v1"),
     ] {
-        let record = candidate_role(&package.body, id, kind)?;
+        let evidence = SourceError::role(role);
+        let record = candidate_role(&package.body, id, kind).map_err(evidence)?;
         out.tables.insert(
             role.into(),
-            reference(package.root, package.run, record, None)?,
+            reference(package.root, package.run, record, None).map_err(evidence)?,
         );
         if matches!(
             role,
@@ -490,10 +580,15 @@ fn cash_tables(
     );
     out.tables.insert(
         "cash_equity_curve".into(),
-        package.path_ref(
-            Path::new(string(&candidate["table_paths"]["equity_curve"])?),
-            None,
-        )?,
+        package
+            .path_ref(
+                Path::new(
+                    string(&candidate["table_paths"]["equity_curve"])
+                        .map_err(SourceError::holdings)?,
+                ),
+                None,
+            )
+            .map_err(SourceError::holdings)?,
     );
     let request_id = string(&candidate["request_id"])?;
     let request_hash = plain_hash(&candidate["request_hash"])?;

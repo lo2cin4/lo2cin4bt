@@ -13,6 +13,7 @@ function compatibilityIssue(error: unknown, zh: boolean): CandidateIssue {
   const detail = error instanceof AppApiError ? error.detail : String(error instanceof Error ? error.message : error)
   const code = error instanceof AppApiError ? error.code : 'request_failed'
   const messages: Record<string, [string, string]> = {
+    source_identity_invalid: ['找不到與所選回測和候選設定相符的來源。', 'The saved run and candidate could not be matched.'],
     source_ledger_missing: ['目前來源帳本格式尚未支援策略組合。', 'This source ledger format is not supported by strategy composition.'],
     source_actual_holdings_missing: ['來源缺少已核對的實際持倉證據。', 'Verified actual-holdings evidence is unavailable.'],
     source_provenance_missing: ['來源的策略或市場資料身分無法完整核對。', 'The strategy or market-data provenance could not be verified.'],

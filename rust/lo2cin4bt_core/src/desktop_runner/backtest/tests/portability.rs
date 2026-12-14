@@ -102,6 +102,37 @@ fn g01_cash_single_matrix_equivalence() {
 }
 
 #[test]
+fn composition_selection_verifies_fresh_relocated_native_results() {
+    let root = tempfile::tempdir().unwrap();
+    let original = root.path().join("before");
+    let moved = root.path().join("moved workspace");
+    fs::create_dir(&original).unwrap();
+    cash_fixture(&original);
+    binance_fixture(&original);
+    fs::rename(original, &moved).unwrap();
+    let app = moved.join("outputs/app");
+    for run in ["cash-single", "cash-matrix", "perp-single", "perp-matrix"] {
+        let package = read_json(&app.join(format!("result_packages/{run}.json"))).unwrap();
+        for row in package["candidates"].as_array().unwrap() {
+            let id = &row["candidate_id"];
+            let reply = crate::composition_files::desktop::selection::select(
+                json!({"repo_root":moved,"run_id":run,"candidate_id":id}), &|| false,
+            ).unwrap();
+            assert_eq!(reply["status"], 200, "{run} {id}: {reply}");
+            let body = &reply["body"];
+            assert_eq!(body["schema_version"], "strategy_composition_source_selection.v1");
+            assert_eq!(body["identity"]["candidate_id"], *id);
+            assert_eq!(body["identity"]["run_id"], run);
+            assert!(body["coverage_start_ms"].as_i64().unwrap() < body["coverage_end_ms"].as_i64().unwrap());
+            let files = reply["files"].as_object().unwrap();
+            assert!(files.contains_key(&format!("result_packages/{run}.json")));
+            assert!(files.contains_key(&format!("run_registry/{run}.json")));
+            assert!(files.keys().all(|path| crate::saved_result_path::relative_path(path)));
+        }
+    }
+}
+
+#[test]
 fn g15_portable_full_tree_relocation() {
     use crate::composition_files::desktop::tests as composition;
     use crate::desktop_runner::{perpetual_reports, selected_replay, wfa};
@@ -158,6 +189,18 @@ fn g15_portable_full_tree_relocation() {
     let report=perpetual_reports::run(json!({"app_root":app,"run_id":"perp-single",
         "candidate_id":package["candidates"][0]["candidate_id"],"view":"perpetual-benchmark-report"}),&||false).unwrap();
     assert_eq!(report["available"], true);
+    for view in ["perpetual-price-chart", "market-price-reference"] {
+        let result = perpetual_reports::run(json!({"app_root":app,"run_id":"perp-single",
+            "candidate_id":package["candidates"][0]["candidate_id"],"view":view}), &||false).unwrap();
+        if view == "perpetual-price-chart" {
+            assert_eq!(result["chart_type"], "perpetual_price");
+            assert_eq!(result["price_chart"]["candidate_id"], package["candidates"][0]["candidate_id"]);
+            assert!(result["price_chart"]["original_bar_count"].as_u64().unwrap() > 0);
+        } else {
+            assert_eq!(result["schema_version"], "market_price_reference.v1");
+            assert_eq!(result["tradable"], false);
+        }
+    }
     replay_perp(&app);
     let snapshot = app.join("run_snapshots/cash-single");
     let registry = read_json(&app.join("run_registry/cash-single.json")).unwrap();

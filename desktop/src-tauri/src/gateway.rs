@@ -802,6 +802,8 @@ mod tests {
         assert_eq!(get().await.status(),StatusCode::NOT_FOUND);
     }
 
+    mod composition_selection;
+
     #[tokio::test]
     async fn native_mixed_batch_serves_fresh_indexed_results_when_engine_is_installed() {
         let product = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -899,6 +901,11 @@ mod tests {
         let id = candidate.replace(':', "%3A");
         let portfolio = payload(get(&format!("{metrics}/portfolio-runs/{id}")).await).await;
         assert_eq!(portfolio["portfolio_run"]["summary"]["backtest_id"], candidate);
+        let matrix_detail = format!("{metrics}/parameter-matrix/candidates/{id}/detail");
+        let selected = payload(get(&matrix_detail).await).await;
+        assert_eq!(selected["candidate_id"], candidate);
+        assert_eq!(selected["validation"]["source_projection_verified"], true);
+        assert_eq!(payload(get(&format!("{matrix_detail}/raw")).await).await["strategy_id"], candidate);
         let base = format!("/api/app/backtests/{run}/{id}");
         let detail = payload(get(&format!("{base}?projection=summary")).await).await;
         assert_eq!(detail["backtest_id"], candidate);
@@ -917,6 +924,9 @@ mod tests {
         let file = root.join(format!("outputs/app/chart_payloads/{run}/backtest_detail_{}.json",
             crate::strategy_sources::digest(candidate.as_bytes())));
         assert!(file.is_file());
+        composition_selection::check_fresh_selections(
+            &gateway, &root, run, header["candidates"].as_array().unwrap(),
+        ).await;
         std::fs::write(file, b"corrupt").unwrap();
         for url in [base, download, format!("{metrics}/portfolio-runs/{id}")] {
             assert_eq!(get(&url).await.status(), StatusCode::NOT_FOUND);

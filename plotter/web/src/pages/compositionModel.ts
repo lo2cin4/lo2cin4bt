@@ -217,10 +217,11 @@ export function validateCompositionBenchmark(value: CompositionBenchmarkRequest)
   if (!value || typeof value !== 'object' || typeof value.kind !== 'string') throw new Error('分析基準契約無效 / Invalid benchmark request')
   if (value.kind === 'saved_strategy_nav') {
     const identity = value.identity
+    const sourceHash = (hash: unknown) => typeof hash === 'string' && /^(?:sha256:)?[0-9a-f]{64}$/.test(hash)
     if (!exact(value, ['kind', 'identity']) || !identity || !exact(identity, sourceIdentityKeys)
       || typeof identity.run_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(identity.run_id)
       || typeof identity.candidate_id !== 'string' || !identity.candidate_id
-      || !digest(identity.result_hash) || !digest(identity.parameter_hash)
+      || !sourceHash(identity.result_hash) || !sourceHash(identity.parameter_hash)
       || typeof identity.data_version !== 'string' || !/^mdbv3-sha256-[0-9a-f]{64}$/.test(identity.data_version)) throw new Error('分析基準契約無效 / Invalid benchmark request')
     return
   }

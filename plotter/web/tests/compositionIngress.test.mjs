@@ -52,6 +52,14 @@ test('exact analyze/reconfigure request shapes preserve selection identity and s
   assert.throws(() => model.buildCompositionAnalysis({ ...fields, operation: 'analyze_saved', selection: undefined }))
 })
 
+test('native saved NAV selection accepts plain digests without relaxing imported attestations', () => {
+  const identity = { ...benchmarkIdentity, result_hash: '6'.repeat(64), parameter_hash: '7'.repeat(64) }
+  const benchmark = { ...savedBenchmark, identity }
+  const job = model.buildCompositionAnalysis({ ...fields, operation: 'analyze_saved', selection, benchmark })
+  assert.deepEqual(job.benchmark, benchmark)
+  assert.throws(() => model.validateCompositionBenchmark({ ...benchmark, identity: { ...identity, result_hash: '6'.repeat(63) } }))
+  assert.throws(() => model.validateCompositionBenchmark({ ...passiveBenchmark, attestation_content_hash: '9'.repeat(64) }))
+})
 test('optional benchmark union is emitted only from an exact server-shaped selection', () => {
   model.validateCompositionBenchmark(savedBenchmark)
   model.validateCompositionBenchmark(passiveBenchmark)

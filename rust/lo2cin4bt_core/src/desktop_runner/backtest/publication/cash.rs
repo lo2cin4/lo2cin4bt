@@ -13,7 +13,7 @@ use super::{
 };
 
 mod benchmark;
-mod reports;
+pub(in crate::desktop_runner) mod reports;
 pub(super) use benchmark::{prepare as prepare_benchmark, Benchmark};
 
 pub(super) fn is_cash(request: &Value) -> bool {

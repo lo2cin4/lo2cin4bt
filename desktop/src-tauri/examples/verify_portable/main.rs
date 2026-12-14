@@ -120,8 +120,61 @@ impl Api {
             }
         );
 
-        // Derive the identity independently from the committed artifacts. The
-        // composition endpoint validates each digest against the saved source.
+        self.composition_source(&run, id, config == fixture::MATRIX)
+            .await
+    }
+
+    async fn composition_source(&self, run: &str, id: &str, benchmark_first: bool) -> Value {
+        // Exercise each picker on a cold cache, then the other on the same candidate.
+        let encoded = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
+        let source_url = format!("compositions/sources/{run}/selection?candidate_id={encoded}");
+        let benchmark_url =
+            format!("compositions/benchmarks/sources/{run}/selection?candidate_id={encoded}");
+        let key = Sha256::digest(serde_json::to_vec(&[run, id]).unwrap());
+        let cache = self
+            .app
+            .join(format!("read_side/composition_source/{key:x}.json"));
+        assert!(!cache.exists());
+        let (selection, benchmark) = if benchmark_first {
+            let comparator = self.get(&benchmark_url).await;
+            assert!(cache.is_file());
+            (self.get(&source_url).await, comparator)
+        } else {
+            let source = self.get(&source_url).await;
+            assert!(cache.is_file());
+            (source, self.get(&benchmark_url).await)
+        };
+        assert_eq!(
+            selection["schema_version"],
+            "strategy_composition_source_selection.v1"
+        );
+        assert_eq!(selection["valuation_currency"], "USD");
+        assert_eq!(selection["calendar_id"], "XNYS");
+        assert_eq!(selection["daily"], true);
+        assert_eq!(selection["period_seconds"], 86400);
+        assert_eq!(selection["symbols"], json!(["QQQ"]));
+        let start = selection["coverage_start_ms"].as_i64().unwrap();
+        let end = selection["coverage_end_ms"].as_i64().unwrap();
+        assert!(start < end);
+        assert_eq!(
+            benchmark["schema_version"],
+            "composition_benchmark_selection.v1"
+        );
+        assert_eq!(
+            benchmark["benchmark"],
+            json!({"kind":"saved_strategy_nav","identity":selection["identity"]})
+        );
+        assert_eq!(
+            benchmark["valuation_currency"],
+            selection["valuation_currency"]
+        );
+        assert_eq!(benchmark["calendar_id"], selection["calendar_id"]);
+        assert_eq!(
+            benchmark["availability_policy"],
+            "saved_verified_observation_time_and_valid_until"
+        );
+
+        // Check the picker against committed evidence, then submit its identity unchanged.
         let registry = self.get(&format!("ai-readable/{run}")).await;
         let bundle = read(
             &self
@@ -140,9 +193,14 @@ impl Api {
         let result_hash = candidate["run_validation"]["result_validation"]["result_hash"]
             .as_str()
             .unwrap();
-        json!({"identity":{"run_id":run,"candidate_id":id,"parameter_hash":parameter_hash,
-            "data_version":registry["run_registry"]["market_data_bundle_id"],
-            "result_hash":result_hash.trim_start_matches("sha256:")},"weight_bps":5000})
+        assert_eq!(
+            selection["identity"],
+            json!({"run_id":run,"candidate_id":id,"parameter_hash":parameter_hash,
+                "data_version":registry["run_registry"]["market_data_bundle_id"],
+                "result_hash":result_hash.trim_start_matches("sha256:")})
+        );
+        println!("Source and saved benchmark selections passed for {id}");
+        json!({"identity":selection["identity"],"weight_bps":5000})
     }
 
     async fn workflows(&self) {

@@ -126,6 +126,7 @@ engine_operations! {
     BacktestDetailBundle,
     CsvMarketDataIngress,
     CompositionBenchmarkImport,
+    DesktopCompositionSourceSelection,
     DesktopCompositionAdmission,
     DesktopCompositionRun,
     DesktopSelectedReplay,
@@ -1644,6 +1645,9 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::CompositionBenchmarkImport => {
             crate::composition_files::benchmark_import::run(payload)
+        }
+        EngineOperation::DesktopCompositionSourceSelection => {
+            crate::composition_files::desktop::selection::select(payload, canceled)
         }
         EngineOperation::DesktopCompositionAdmission => {
             crate::composition_files::desktop::admit(payload)

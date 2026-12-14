@@ -50,6 +50,7 @@ pub(crate) struct ReadSide {
     series: Arc<Mutex<Series>>,
     dashboards: Arc<Mutex<Dashboards>>,
     compositions: Arc<Mutex<compositions::Compositions>>,
+    source_selections: Arc<Mutex<compositions::SourceSelections>>,
     registry: Arc<Mutex<Registry>>,
     result_reads: Arc<Mutex<result_reads::ResultReads>>,
     result_responses: Arc<Mutex<result_responses::Responses>>,
@@ -73,7 +74,7 @@ impl ReadSide {
             return Some(reply);
         }
         let route = Route::parse(uri)?;
-        if matches!(route, Route::Download(..) | Route::BacktestDownload(..)) && headers.contains_key(hyper::header::RANGE) {
+        if matches!(route, Route::Download(..) | Route::BacktestDownload(..) | Route::MatrixDetail(_, _, true)) && headers.contains_key(hyper::header::RANGE) {
             return Some(crate::gateway::error(StatusCode::RANGE_NOT_SATISFIABLE, "Download the complete file."));
         }
         if matches!(route, Route::MetricsRuns) {
@@ -91,6 +92,7 @@ impl ReadSide {
         let series = Arc::clone(&self.series);
         let dashboards = Arc::clone(&self.dashboards);
         let compositions = Arc::clone(&self.compositions);
+        let source_selections = Arc::clone(&self.source_selections);
         let registry = Arc::clone(&self.registry);
         let result_reads = Arc::clone(&self.result_reads);
         let root = root.to_owned();
@@ -100,8 +102,9 @@ impl ReadSide {
             let no_store = matches!(&route, Route::Composition(_, compositions::View::AiReadable));
             let body = match route {
                 Route::Composition(run, view) => compositions.lock().ok()?.get(&repo, &root, &run, view),
-                Route::CompositionSource(query) => return query.get(&root),
+                Route::CompositionSource(query) => return query.get(&repo, &root, &source_selections),
                 Route::BacktestDownload(run, candidate, raw) => return backtests::download(&root, &run, &candidate, raw),
+                Route::MatrixDetail(run, candidate, raw) => return screenshot_capture::matrix_detail(&root, &run, &candidate, raw),
                 Route::Download(run, role) => return compositions::download(&root, &run, &role),
                 Route::Export(run) => {
                     if !valid_run_id(&run) {
@@ -229,6 +232,7 @@ enum Route {
     CompositionSource(compositions::SourceQuery),
     Download(String, String),
     BacktestDownload(String, String, bool),
+    MatrixDetail(String, String, bool),
     Export(String),
     Replay(String, String),
     MetricsHeader(String),
@@ -259,6 +263,15 @@ impl Route {
             if let [run, candidate, suffix @ ("export.csv" | "export.raw")] = parts.as_slice() {
                 if !valid_run_id(run) { return None; }
                 return Some(Self::BacktestDownload((*run).into(), result_reads::candidate_id(candidate)?, *suffix == "export.raw"));
+            }
+        }
+        if let Some(tail) = path.strip_prefix("metrics/") {
+            let parts = tail.split('/').collect::<Vec<_>>();
+            if let [run, "parameter-matrix", "candidates", candidate, "detail", rest @ ..] = parts.as_slice() {
+                if !valid_run_id(run) || !matches!(rest, [] | ["raw"]) {
+                    return None;
+                }
+                return Some(Self::MatrixDetail((*run).into(), result_reads::candidate_id(candidate)?, !rest.is_empty()));
             }
         }
         if let Some(query) = result_reads::Query::parse(path, uri.query().unwrap_or("")) {

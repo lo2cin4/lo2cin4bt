@@ -116,11 +116,70 @@ fn perpetual(source: &mut Source<'_>, candidate: &str) -> Option<Option<Value>> 
     .then_some(Some(result))
 }
 
+// Matrix links must also work without a pre-rendered desktop_result_response.
+// Use the same candidate-bound readers as the backtest page. Do not invent
+// timeline or audit rows when the retained source did not publish them.
+pub(super) fn matrix_detail(
+    root: &Path,
+    run: &str,
+    candidate: &str,
+    raw: bool,
+) -> Option<GatewayResponse> {
+    let mut source = Source::open(root, run)?;
+    if !source.has_candidate(candidate) {
+        return None;
+    }
+    let canonical = source.canonical()?;
+    if canonical["schema_version"] != "canonical_result_bundle.v1"
+        || canonical["run_id"] != run || canonical["validation"]["status"] != "valid"
+    {
+        return None;
+    }
+    let mut matches = canonical["candidates"].as_array()?.iter()
+        .filter(|row| row["strategy_id"] == candidate);
+    let row = matches.next()?;
+    if matches.next().is_some() || row["run_validation"]["result_validation"]["status"] != "valid" {
+        return None;
+    }
+    let value = if raw {
+        row.clone()
+    } else if canonical["artifact_type"] == "cash_spot_bundle" {
+        let cash = cash_candidate(&mut source, candidate)??;
+        cash_detail(&mut source, candidate, &cash)?
+    } else {
+        let detail = if canonical["artifact_type"] == "perpetual_backtest_bundle" {
+            let result = perpetual(&mut source, candidate)??;
+            perpetual_detail(&mut source, candidate, &result)?
+        } else {
+            backtests::project(&mut source, candidate, &backtests::View::Initial)?
+        };
+        if detail["result_materialization"] == "summary_only" {
+            json!({"schema_version":"candidate_detail_api.v1","run_id":run,
+                "candidate_id":candidate,"status":"summary_available"})
+        } else {
+            json!({"schema_version":"candidate_detail_api.v2",
+                "contract_id":"lo2cin4bt.candidate_detail_artifact.v1",
+                "source":"legacy_candidate_detail_adapter","run_id":run,"candidate_id":candidate,
+                "status":"available","validation":{"source_projection_verified":true},
+                "result":detail,"timeline":detail["timeline"],"bar_time_audit":detail["bar_time_audit"]})
+        }
+    };
+    if !source.current() {
+        return None;
+    }
+    let mut response = native_response(StatusCode::OK, value.to_string().into());
+    if raw {
+        response.headers_mut().insert(hyper::header::CONTENT_DISPOSITION,
+            hyper::header::HeaderValue::from_static("attachment; filename=\"candidate-detail.json\""));
+    }
+    Some(response)
+}
+
 pub(super) async fn native_account_read(uri: &Uri, repo: &Path) -> Option<GatewayResponse> {
     let parts = uri.path().strip_prefix("/api/app/backtests/")?.split('/').collect::<Vec<_>>();
     let (run, candidate, view) = match parts.as_slice() {
         [run, candidate] => (run, candidate, ""),
-        [run, candidate, view @ ("perpetual-trade-report" | "perpetual-equity-report" | "perpetual-benchmark-report"
+        [run, candidate, view @ ("perpetual-trade-report" | "perpetual-equity-report" | "perpetual-benchmark-report" | "perpetual-price-chart"
             | "cash-analysis" | "cash-price-chart" | "market-price-reference" | "account-benchmark-report")] => (run, candidate, *view),
         _ => return None,
     };
@@ -181,7 +240,7 @@ pub(super) async fn native_account_read(uri: &Uri, repo: &Path) -> Option<Gatewa
                 let result = perpetual(&mut source, &candidate)??;
                 perpetual_detail(&mut source, &candidate, &result)?
             }
-            (Some("rust_perpetual_account"), _) if view.starts_with("perpetual-") || view == "account-benchmark-report" => {
+            (Some("rust_perpetual_account"), _) if view.starts_with("perpetual-") || matches!(view.as_str(), "account-benchmark-report" | "market-price-reference") => {
                 let view = if view == "account-benchmark-report" { "perpetual-benchmark-report" } else { &view };
                 crate::strategy_compiler::mutating_operation(&repo, "desktop_perpetual_report",
                     json!({"app_root":root,"run_id":run,"candidate_id":candidate,"view":view}), || false, |_| {}).ok()?

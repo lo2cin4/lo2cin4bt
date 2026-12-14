@@ -25,6 +25,7 @@ mod benchmark;
 mod perpetual;
 pub(in crate::desktop_runner) use benchmark::{comparison_terms, ACCOUNT_FILE};
 pub(in crate::desktop_runner) use cash::bind_stock_source;
+pub(in crate::desktop_runner) use cash::reports::{nanos, table};
 
 pub(in crate::desktop_runner) fn register_receipts(
     app:&Path, bundle:&Path, manifest:&Value, records:&mut Vec<Value>, canceled:&dyn Fn()->bool

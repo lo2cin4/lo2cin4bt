@@ -4,14 +4,14 @@ use std::path::Path;
 
 use bytes::Bytes;
 use hyper::StatusCode;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, value::RawValue, Value};
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::{fits_ascii_json, registry, Saved};
 use crate::gateway::GatewayResponse;
 use crate::read_side::catalog::canonical_json;
-use crate::read_side::filesystem::read;
-use crate::read_side::ordered_json::{compact, object};
+use crate::read_side::filesystem::{hash, read, safe_directory};
+use crate::read_side::ordered_json::object;
 use crate::read_side::series::{track, unchanged, Evidence};
 use crate::read_side::{digest, native_response, query_params, relative_path, valid_run_id};
 
@@ -37,10 +37,9 @@ impl SourceQuery {
             ["analysis", "sources", run, "selection"] => Self::Analysis((*run).into()),
             ["benchmarks", id, "selection"] => Self::ImportedBenchmark((*id).into()),
             ["benchmarks", "sources", run, "selection"] | ["sources", run, "selection"] => {
-                let candidate = query_params(query)?.remove("candidate_id")?;
-                if candidate.chars().count() > 256 {
-                    return None;
-                }
+                let candidate = query_params(query)
+                    .and_then(|mut params| params.remove("candidate_id"))
+                    .unwrap_or_default();
                 Self::Saved {
                     run: (*run).into(),
                     candidate,
@@ -70,7 +69,12 @@ impl SourceQuery {
         })
     }
 
-    pub(in crate::read_side) fn get(self, root: &Path) -> Option<GatewayResponse> {
+    pub(in crate::read_side) fn get(
+        self,
+        repo: &Path,
+        root: &Path,
+        selections: &std::sync::Mutex<SourceSelections>,
+    ) -> Option<GatewayResponse> {
         let run = match &self {
             Self::ImportedBenchmark(id) => {
                 if !valid_run_id(id) {
@@ -113,7 +117,25 @@ impl SourceQuery {
                 run,
                 candidate,
                 benchmark,
-            } => saved_selection(root, &run, &candidate, benchmark)?,
+            } => {
+                if candidate.trim().is_empty() || candidate.len() > 256 {
+                    return composition_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "source_identity_invalid",
+                        "Invalid composition candidate identity",
+                    );
+                }
+                let result = selections.lock().ok().and_then(|mut reads| {
+                    reads.saved_selection(repo, root, &run, &candidate, benchmark)
+                });
+                return result.or_else(|| {
+                    composition_error(
+                        StatusCode::CONFLICT,
+                        "source_provenance_missing",
+                        "Source evidence was unavailable or changed during selection.",
+                    )
+                });
+            }
             Self::Candidates {
                 run,
                 query,
@@ -226,79 +248,156 @@ fn analysis_selection(root: &Path, run: &str) -> Option<String> {
     ])
 }
 
-fn saved_selection(root: &Path, run: &str, candidate: &str, benchmark: bool) -> Option<String> {
-    let key = digest(serde_json::to_string(&[run, candidate]).ok()?.as_bytes());
-    let path = root
-        .join("read_side/composition_source")
-        .join(format!("{key}.json"));
+#[derive(Default)]
+pub(in crate::read_side) struct SourceSelections {
+    selection_pins: std::collections::HashMap<std::path::PathBuf, String>,
+}
+
+impl SourceSelections {
+    fn saved_selection(
+        &mut self,
+        repo: &Path,
+        root: &Path,
+        run: &str,
+        candidate: &str,
+        benchmark: bool,
+    ) -> Option<GatewayResponse> {
+        let key = digest(&serde_json::to_vec(&[run, candidate]).ok()?);
+        let path = root
+            .join("read_side/composition_source")
+            .join(format!("{key}.json"));
+        // A projection is writable, unlike a committed package. Trust only bytes
+        // pinned after verification in this process. Reverify on restart or move.
+        let cached = self
+            .selection_pins
+            .get(&path)
+            .and_then(|pin| cached_selection(root, &path, pin));
+        let selection = if let Some(value) = cached {
+            value
+        } else {
+            // Full table verification can exceed the compiler's 15-second
+            // metadata budget. Use the same service transport as admission.
+            let reply = crate::strategy_compiler::mutating_operation(
+                repo,
+                "desktop_composition_source_selection",
+                json!({"repo_root":repo,"run_id":run,"candidate_id":candidate}),
+                || false,
+                |_| {},
+            )
+            .ok()?;
+            let value = &reply["body"];
+            let status = reply["status"].as_u64()?;
+            if matches!(status, 409 | 422) {
+                return composition_error(
+                    StatusCode::from_u16(status as u16).ok()?,
+                    value["error"]["code"].as_str()?,
+                    value["error"]["message"].as_str()?,
+                );
+            }
+            if status != 200
+                || value["schema_version"] != "strategy_composition_source_selection.v1"
+                || value["identity"]["run_id"] != run
+                || value["identity"]["candidate_id"] != candidate
+            {
+                return None;
+            }
+            let pin = publish_selection(root, &path, run, &key, &reply)?;
+            if self.selection_pins.len() >= 256 {
+                self.selection_pins.clear();
+            }
+            self.selection_pins.insert(path, pin);
+            value.clone()
+        };
+        let body = if benchmark {
+            json!({
+                "schema_version":"composition_benchmark_selection.v1",
+                "benchmark":{"kind":"saved_strategy_nav","identity":selection["identity"]},
+                "label":"Saved strategy NAV comparator",
+                "valuation_currency":selection["valuation_currency"],
+                "calendar_id":selection["calendar_id"],
+                "availability_policy":"saved_verified_observation_time_and_valid_until"
+            })
+        } else {
+            selection
+        };
+        Some(native_response(
+            StatusCode::OK,
+            Bytes::from(body.to_string()),
+        ))
+    }
+}
+
+fn cached_selection(root: &Path, path: &Path, pin: &str) -> Option<Value> {
     let mut evidence = Evidence::new();
-    let bytes = read(root, &path, track(root, &path, &mut evidence)?)?;
-    #[derive(Deserialize)]
-    struct Stored<'a> {
-        schema_version: &'a str,
-        kind: &'a str,
-        run_id: &'a str,
-        files: std::collections::HashMap<String, Option<[u64; 6]>>,
-        value: &'a RawValue,
-    }
-    let stored: Stored<'_> = serde_json::from_slice(&bytes).ok()?;
-    if stored.schema_version != "desktop_run_projection.v1"
-        || stored.kind != "composition_source"
-        || stored.run_id != key
-    {
+    let bytes = read(root, path, track(root, path, &mut evidence)?)?;
+    if digest(&bytes) != pin {
         return None;
     }
-    let prefix = "outputs/app/";
-    let commit = format!("{prefix}result_packages/{run}.json");
-    if stored.files.get(&commit)?.is_none() {
-        return None;
-    }
-    for (relative, expected) in stored.files {
-        let relative = relative.strip_prefix(prefix)?;
-        if !relative_path(relative) {
-            return None;
-        }
-        let path = root.join(relative);
-        let generation = track(root, &path, &mut evidence)?;
-        if Some(generation.wire()) != expected || path.canonicalize().ok()? != path {
+    let mut stored: Value = serde_json::from_slice(&bytes).ok()?;
+    for (relative, expected) in stored["files"].as_object()? {
+        let file = root.join(relative.strip_prefix("outputs/app/")?);
+        let generation = track(root, &file, &mut evidence)?;
+        if json!(generation.wire()) != *expected || file.canonicalize().ok()? != file {
             return None;
         }
     }
+    unchanged(root, &evidence).then(|| stored["value"].take())
+}
+
+fn publish_selection(
+    root: &Path,
+    path: &Path,
+    run: &str,
+    key: &str,
+    reply: &Value,
+) -> Option<String> {
+    use std::io::Write;
+
+    let proofs = reply["files"].as_object()?;
+    let commit = format!("result_packages/{run}.json");
+    let registry = format!("run_registry/{run}.json");
+    let prefix = format!("run_snapshots/{run}/");
+    proofs.get(&commit)?;
+    let mut evidence = Evidence::new();
+    let mut files = serde_json::Map::new();
+    for (relative, expected) in proofs {
+        if !relative_path(relative)
+            || !(relative == &commit || relative == &registry || relative.starts_with(&prefix))
+        {
+            return None;
+        }
+        let file = root.join(relative);
+        let stamp = track(root, &file, &mut evidence)?;
+        // Bind the generation to the exact bytes read by the engine, including
+        // changes between the engine reply and this process opening the file.
+        if hash(root, &file, stamp)? != expected.as_str()? {
+            return None;
+        }
+        files.insert(format!("outputs/app/{relative}"), json!(stamp.wire()));
+    }
+    let bytes = serde_json::to_vec(&json!({
+        "schema_version":"desktop_run_projection.v1","kind":"composition_source",
+        "run_id":key,"files":files,"value":reply["body"]
+    }))
+    .ok()?;
+    let directory = path.parent()?;
+    for dir in [directory.parent()?, directory] {
+        match std::fs::create_dir(dir) {
+            Ok(()) => (),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(_) => return None,
+        }
+        safe_directory(dir)?;
+        if dir.canonicalize().ok()? != dir {
+            return None;
+        }
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(directory).ok()?;
+    temp.write_all(&bytes).ok()?;
+    temp.as_file().sync_all().ok()?;
     if !unchanged(root, &evidence) {
         return None;
     }
-    let body: Value = serde_json::from_str(stored.value.get()).ok()?;
-    if body["identity"]["run_id"] != run || body["identity"]["candidate_id"] != candidate {
-        return None;
-    }
-    if !benchmark {
-        return Some(stored.value.get().to_owned());
-    }
-    let selection = crate::read_side::ordered_json::fields(stored.value.get())?;
-    let get = |key| {
-        selection
-            .iter()
-            .find(|(name, _)| name == key)
-            .and_then(|(_, value)| compact(value.get()))
-    };
-    object([
-        (
-            "schema_version",
-            "\"composition_benchmark_selection.v1\"".into(),
-        ),
-        (
-            "benchmark",
-            object([
-                ("kind", "\"saved_strategy_nav\"".into()),
-                ("identity", get("identity")?),
-            ])?,
-        ),
-        ("label", "\"Saved strategy NAV comparator\"".into()),
-        ("valuation_currency", get("valuation_currency")?),
-        ("calendar_id", get("calendar_id")?),
-        (
-            "availability_policy",
-            "\"saved_verified_observation_time_and_valid_until\"".into(),
-        ),
-    ])
+    temp.persist(path).ok()?;
+    unchanged(root, &evidence).then(|| digest(&bytes))
 }

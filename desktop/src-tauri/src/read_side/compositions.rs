@@ -2,7 +2,7 @@ mod correlation;
 mod metrics_export;
 mod sources;
 
-pub(super) use sources::SourceQuery;
+pub(super) use sources::{SourceQuery, SourceSelections};
 
 use std::collections::HashMap;
 use std::path::Path;

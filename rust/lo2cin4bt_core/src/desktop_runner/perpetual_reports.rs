@@ -15,6 +15,8 @@ use super::selected_replay::{
 use crate::perpetual_benchmark_report::{self, Account, PairInput};
 use crate::saved_result_path::snapshot_relative;
 
+mod market;
+
 const CYCLES: &str = "perpetual_trade_cycles";
 const FILLS: &str = "perpetual_fills";
 const VALUATIONS: &str = "perpetual_valuation_series";
@@ -615,6 +617,9 @@ pub(crate) fn run(input: Value, canceled: &dyn Fn() -> bool) -> Result<Value, St
         Some("perpetual-trade-report") => source.trade()?,
         Some("perpetual-equity-report") => source.equity()?,
         Some("perpetual-benchmark-report") => source.benchmark()?,
+        Some(view @ ("perpetual-price-chart" | "market-price-reference")) => {
+            source.market(&entry, view)?
+        }
         _ => return Err("Unsupported perpetual report view".into()),
     };
     if load_package(&path, run)? != package || measure(&registry, canceled)?.1 != commit {

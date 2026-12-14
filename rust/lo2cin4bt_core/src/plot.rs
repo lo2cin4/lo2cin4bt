@@ -47,13 +47,17 @@ fn restored_price_bars(rows: &std::collections::BTreeMap<String, crate::market_d
     if bars.is_empty() || bars.windows(2).any(|pair| pair[0].start_time_ns == pair[1].start_time_ns) {
         return Err("restored price observations empty/duplicated".into());
     }
-    let size = bars.len().div_ceil(MAX_PRICE_CHART_BARS);
-    Ok(bars.chunks(size).map(|group| PriceChartBar {
+    Ok(aggregate_price_bars(&bars))
+}
+
+pub(crate) fn aggregate_price_bars(bars: &[PriceChartBar]) -> Vec<PriceChartBar> {
+    let size = bars.len().div_ceil(MAX_PRICE_CHART_BARS).max(1);
+    bars.chunks(size).map(|group| PriceChartBar {
         start_time_ns: group[0].start_time_ns.clone(), end_time_ns: group.last().unwrap().end_time_ns.clone(),
         open: group[0].open, high: group.iter().map(|row| row.high).fold(f64::NEG_INFINITY, f64::max),
         low: group.iter().map(|row| row.low).fold(f64::INFINITY, f64::min),
         close: group.last().unwrap().close, source_row_count: group.len() as u64,
-    }).collect())
+    }).collect()
 }
 
 pub fn project_cash_price_source(input: CashPriceSourceInput) -> Result<serde_json::Value, String> {

@@ -15,7 +15,7 @@ mod explicit_calendar;
 #[cfg(test)]
 mod golden;
 
-pub(super) fn table(
+pub(in crate::desktop_runner) fn table(
     path: &Path,
     names: &[&str],
     canceled: &dyn Fn() -> bool,
@@ -24,7 +24,7 @@ pub(super) fn table(
         ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(path).map_err(error)?)
             .map_err(error)?;
     if reader.metadata().file_metadata().num_rows() > 250_000 {
-        return Err("Cash report input exceeds row budget".into());
+        return Err("Report input exceeds row budget".into());
     }
     let selection = names
         .iter()
@@ -46,7 +46,7 @@ pub(super) fn table(
                 .map(|&name| {
                     let array = batch
                         .column_by_name(name)
-                        .ok_or("Cash report column missing")?;
+                        .ok_or("Report column missing")?;
                     Ok((
                         name.to_owned(),
                         crate::detail::detail_arrow_value(array.as_ref(), index)?,
@@ -59,12 +59,12 @@ pub(super) fn table(
     Ok(rows)
 }
 
-pub(super) fn nanos(value: &Value) -> Result<String, String> {
+pub(in crate::desktop_runner) fn nanos(value: &Value) -> Result<String, String> {
     chrono::DateTime::parse_from_rfc3339(string(value)?)
         .map_err(error)?
         .timestamp_nanos_opt()
         .map(|ns| ns.to_string())
-        .ok_or_else(|| "Cash report time exceeds nanosecond range".into())
+        .ok_or_else(|| "Report time exceeds nanosecond range".into())
 }
 
 pub(super) fn valuations(
@@ -612,25 +612,7 @@ fn publish_price_views(
                 });
             }
             let count = bars.len();
-            let step = count.div_ceil(crate::plot::MAX_PRICE_CHART_BARS).max(1);
-            let displayed = bars
-                .chunks(step)
-                .map(|chunk| crate::plot::PriceChartBar {
-                    start_time_ns: chunk[0].start_time_ns.clone(),
-                    end_time_ns: chunk.last().unwrap().end_time_ns.clone(),
-                    open: chunk[0].open,
-                    high: chunk
-                        .iter()
-                        .map(|bar| bar.high)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    low: chunk
-                        .iter()
-                        .map(|bar| bar.low)
-                        .fold(f64::INFINITY, f64::min),
-                    close: chunk.last().unwrap().close,
-                    source_row_count: chunk.len() as u64,
-                })
-                .collect::<Vec<_>>();
+            let displayed = crate::plot::aggregate_price_bars(&bars);
             (displayed, count as u64)
         };
         let mut markers = fills.iter().filter(|fill| fill["instrument"] == symbol)

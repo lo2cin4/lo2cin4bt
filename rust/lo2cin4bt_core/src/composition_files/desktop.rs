@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+pub(crate) mod selection;
 mod sources;
 
 const METADATA: u64 = 128 * 1024;
@@ -1344,6 +1345,57 @@ pub(crate) mod tests {
         }),false).unwrap();
         json!({"identity":{"run_id":id,"candidate_id":source.identity.candidate_id,"result_hash":source.identity.result_hash,
             "parameter_hash":parameter_hash,"data_version":data_version},"weight_bps":5000})
+    }
+
+    #[test]
+    fn composition_selection_rejects_incomplete_and_changed_evidence() {
+        let repo = tempfile::tempdir().unwrap();
+        let (_, root) = roots(&json!({"repo_root":repo.path()})).unwrap();
+        let source = commit_source(&root, "one", [0.0, 0.2, 0.0, 0.0]);
+        let candidate = &source["identity"]["candidate_id"];
+        let select = |id: &Value| selection::select(
+            json!({"repo_root":repo.path(),"run_id":"one","candidate_id":id}), &|| false,
+        ).unwrap();
+        let verified = select(candidate);
+        assert_eq!(verified["status"], 200, "{verified}");
+        assert_eq!(verified["body"]["identity"], source["identity"]);
+        let reject = |id: &Value, code: &str| {
+            let result = select(id);
+            assert_eq!(result["status"], 409, "{result}");
+            assert_eq!(result["body"]["error"]["code"], code, "{result}");
+            assert!(result["body"]["error"]["message"].is_string());
+            assert!(result.get("files").is_none());
+        };
+        reject(&json!("unknown"), "source_identity_invalid");
+        let (original, commit) = open_package(&root, "one").unwrap();
+        let save = |body: &Value| fs::write(root.join(&commit.relative_path), body.to_string()).unwrap();
+        for (kind, code) in [
+            ("asset_pnl_ledger", "source_ledger_missing"),
+            ("execution_equity_curve", "source_actual_holdings_missing"),
+            ("market.json", "source_provenance_missing"),
+            ("canonical.json", "source_provenance_missing"),
+        ] {
+            let mut package = original.clone();
+            package["artifacts"].as_array_mut().unwrap().retain(|r| r["artifact_type"] != kind);
+            save(&package);
+            reject(candidate, code);
+        }
+        let mut package = original.clone();
+        package["status"] = json!("pending");
+        save(&package);
+        reject(candidate, "source_provenance_missing");
+        let mut package = original;
+        let record = package["artifacts"].as_array_mut().unwrap().iter_mut()
+            .find(|r| r["artifact_type"] == "canonical.json").unwrap();
+        let path = root.join(record["relative_path"].as_str().unwrap());
+        let mut canonical: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        canonical["candidates"][0]["run_validation"]["result_validation"]["status"] = json!("invalid");
+        let bytes = python_bytes(&canonical).unwrap();
+        fs::write(path, &bytes).unwrap();
+        record["content_hash"] = json!(hash(&bytes));
+        record["size_bytes"] = json!(bytes.len());
+        save(&package);
+        reject(candidate, "source_not_validated");
     }
 
     #[test]
