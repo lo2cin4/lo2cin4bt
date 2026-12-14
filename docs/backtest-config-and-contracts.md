@@ -280,3 +280,65 @@ actual benchmark holdings, execution policy and both source identities.
 `first_eligible_close.v1` uses the first scored close when sealed prior reference history exists; otherwise its static calendar target is delayed one session with `offset_bars=1`. The score window stays unchanged. Existing saved `first_session_close.v1` accounts retain their original request and relation.
 
 For independently sealed cash accounts, the pair reader may normalize only nonfinancial initial-cash anchor labels to the verified first formal session after proving equal anchor time/cash/currency/scales and exact alignment of every financial NAV timestamp/session. The pair contract retains both original opening references and the normalization policy. Saved curves, native accounts, time and money atoms are unchanged; real NAV gaps still fail.
+
+### Scheduled cross-sectional portfolios
+
+Use `rotation_portfolio` with one daily decision/execution stream, a common
+exchange calendar and completed-close decisions. The shared rank compiler
+produces targets for the existing cash v4 or stock margin v5 matcher. Only
+short-enabled margin accounts can request a short leg. Costs, risk controls,
+share increments and gaps between the reference close and the opening fill
+can change realized weights.
+
+- Set `selection.rank_by` and optionally `eligible`. A missing score or
+  unavailable eligibility never qualifies. `long_top_pct` and
+  `short_bottom_pct` are fractions of the eligible population, with a
+  combined maximum of one. Exact decimal counts use `rounding` of `floor`
+  (default), `round` (half up) or `ceil`. Ties follow the declared universe
+  index in ascending order and reverse with descending order. An explicit
+  `tie_breaker` of `symbol` puts lexical symbol order first in either direction. Disjoint
+  tails share capacity proportionally. Equal remainders leave a seat unused.
+- For reference breakpoints replace the counts and rank order with
+  `selection.reference_subset`. Supply either a daily `field` equal to 1
+  for reference members or a fixed list of `symbols`. Supply `quantiles`
+  and a one-based `long_bucket`, optionally a distinct `short_bucket`.
+  Buckets run from lowest to highest. Each cut interpolates at zero-based
+  position `(N_ref - 1) * q / quantiles`. Equality belongs to the lower
+  bucket. An empty reference set produces flat targets. The same cuts
+  classify every eligible name until the next scheduled decision.
+- To combine two independent rankings use `top_n`, `equal_weight` and
+  `selection.second_rank` with its own `rank_by`, `rank_order`, `top_n`
+  and `share` in (0,1). Both use the same eligible names with two finite
+  scores. The primary leg receives the remaining share. Overlaps add.
+- Set `allocation.long_gross_exposure` for the long target and
+  `short_gross_exposure` for the absolute short target. New sizing methods
+  and dual ranks require `position_limit` at least as large as either leg.
+  Omit it to use the gross risk limit. An empty leg stays in cash.
+
+| `allocation.method` | Inputs and behavior |
+| --- | --- |
+| `market_cap` | Use `market_cap_field` for a declared per-asset field or `market_cap_fields` mapping symbols to sealed external feature IDs. Set nonnegative `lag_sessions` relative to the decision close. Missing and nonpositive caps are excluded before selection. Each leg normalizes separately. |
+| `score_proportional` | Normalize positive selected ranking scores. |
+| `capped_inverse_volatility` | Set `lookback_days` and `max_weight`. Use the aligned trailing simple returns through the decision close and redistribute excess iteratively among unsaturated assets. |
+| `ledoit_wolf_max_sharpe` | Also declare `min_assets`, `min_observations`, `risk_free_field` (a shared annual fraction) and `annualization_days`. Divide the current fixing by that day count. Use scaled-identity shrinkage and a long-only capped tangency portfolio. |
+
+The last two methods exclude zero-volatility assets. The optimizer falls
+back to capped inverse volatility on insufficient inputs, degenerate risk
+or excess return, or failure to certify the optimum. Fewer than two returns
+or no usable assets leave the portfolio flat. Insufficient capacity raises
+the cap to target divided by usable count. Inspect the cash rebalance audit
+under `selection.sizing` for `fallback_reason`, `shrinkage`, `cap_relaxed` and
+`cap_exception`. The rank accounting table stores `Decision_evidence`.
+
+For these policies `rebalance.trigger.op` of `calendar.month_start` or
+`calendar.quarter_start` targets the first official session open from the
+preceding close. With no preceding decision, do not move the boundary to a
+later session. Set `rebalance.force_rebalance_on_unchanged_membership` to
+`true` for full restoration even with the same signed membership, or
+`false` to skip unchanged membership. Omitting it keeps ordinary scheduled
+rebalancing. A forced restore requires full adjustment.
+
+Input identity and availability remain the caller's responsibility. A
+declared symbol list does not establish historical membership. Supply a
+point-in-time eligibility condition for delistings and a genuine market-cap
+source. No prices, rates or capitalization values are backfilled.

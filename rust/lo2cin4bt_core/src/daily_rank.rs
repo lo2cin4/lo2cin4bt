@@ -74,6 +74,10 @@ pub struct DailyRankAccountingInput {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DailyRankBatchCandidateInput {
+    #[serde(skip)]
+    pub(crate) prepared: Option<RankSelectionSummary>,
+    #[serde(skip)]
+    pub(crate) opening: Option<crate::cross_sectional::OpeningDecision>,
     #[serde(default)]
     pub adjustment: crate::rebalance_policy::RebalancePolicy,
     pub candidate_id: String,
@@ -324,17 +328,17 @@ fn default_long_gross_exposure() -> f64 {
 pub fn run_daily_rank_accounting(
     input: DailyRankAccountingInput,
 ) -> Result<DailyRankAccountingSummary, DailyRankAccountingError> {
-    run_daily_rank_with_policy(input, &Default::default())
+    run_daily_rank_with_policy(input, &Default::default(), None)
 }
 
-fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crate::rebalance_policy::RebalancePolicy)
+fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crate::rebalance_policy::RebalancePolicy, prepared: Option<RankSelectionSummary>)
     -> Result<DailyRankAccountingSummary, DailyRankAccountingError> {
     materialize_rust_producer_fields(&mut input)?;
     validate_input(&input)?;
     validate_accounting_config(&input.config)?;
     let rows = input.dates.len();
     let cols = input.symbols.len();
-    let selection = run_rank_selection(RankSelectionInput {
+    let selection = if let Some(prepared) = prepared { prepared } else { run_rank_selection(RankSelectionInput {
         rows,
         cols,
         eligible: input.eligible.clone(),
@@ -346,7 +350,7 @@ fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crat
         long_gross_exposure: input.long_gross_exposure,
         short_gross_exposure: input.short_gross_exposure,
         position_limit: input.position_limit,
-    })?;
+    })? };
 
     let mut pre_trade_returns = vec![0.0; rows * cols];
     let mut post_trade_returns = vec![0.0; rows * cols];
@@ -785,6 +789,11 @@ fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crat
     let settlement_events = settlement_ledger.events().to_vec();
     let mut result_tables =
         build_result_tables(&input, &events, &risk_gate_events, &settlement_events);
+    if !selection.decision_evidence.is_empty() {
+        for (audit, event) in result_tables.rebalance_audit.iter_mut().zip(events.iter().filter(|e| e.rebalance)) {
+            audit.insert("Decision_evidence".into(), Value::String(selection.decision_evidence[event.decision_row].to_string()));
+        }
+    }
     let ledger = trade_ledger.finish(equity)?;
     result_tables.asset_trade_ledger = ledger.cycles;
     result_tables.asset_fill_ledger = ledger.fills;
@@ -878,7 +887,7 @@ pub(crate) fn run_daily_rank_accounting_batch_with_control(
             eligible_rule: candidate.eligible_rule,
             rank_by: candidate.rank_by,
             target_change: candidate.target_change,
-        }, &candidate.adjustment)?;
+        }, &candidate.adjustment, candidate.prepared)?;
         if export_artifacts {
             full_summaries.push((candidate_id.clone(), summary.clone()));
         }

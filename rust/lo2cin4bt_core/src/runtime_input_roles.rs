@@ -285,6 +285,9 @@ impl<'a> RoleAnalysis<'a> {
                 self.unsupported("selection.rank_by", "rank_by must be a string root");
             }
         }
+        for (path, field) in crate::cross_sectional::roots(decision) {
+            self.collect_root(path, field);
+        }
         if let Some(score) = decision.selection.get("score") {
             if let Some(score) = score.as_str() {
                 self.collect_root("selection.score", score);

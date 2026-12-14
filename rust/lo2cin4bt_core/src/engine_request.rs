@@ -90,6 +90,7 @@ impl EngineRequestV2 {
             crate::engine_runtime::validate_cash_reset_timer(self)
                 .map_err(|err| ConfigError::InvalidEngineRequest(err.to_string()))?;
         }
+        crate::cross_sectional::validate(self).map_err(ConfigError::InvalidEngineRequest)?;
         let sized = ["top_pct", "long_top_pct", "short_bottom_pct", "rounding"].iter().any(|key| decision.selection.get(key).is_some());
         let adjusted = ["adjustment_fraction", "initial_entry"].iter().any(|key| decision.rebalance.get(key).is_some());
         if sized || adjusted {
@@ -99,7 +100,7 @@ impl EngineRequestV2 {
                 "rank and adjustment policies require weight, cash portfolio or stock margin")?;
         }
         if adjusted {
-            ensure(matches!(decision.allocation["method"].as_str(), Some("fixed_weights" | "equal_weight" | "equal_weight_long_short")),
+            ensure(matches!(decision.allocation["method"].as_str(), Some("fixed_weights" | "equal_weight" | "equal_weight_long_short")) || crate::cross_sectional::active(decision),
                 "partial rebalance requires fixed allocation or daily rank")?;
             crate::rebalance_policy::RebalancePolicy::from_contract(&decision.rebalance)
                 .map_err(|reason| ConfigError::InvalidEngineRequest(reason.into()))?;
@@ -172,7 +173,7 @@ impl EngineRequestV2 {
         let decision = &self.strategy.decision_plan;
         let has_ptd = decision.computed_fields.iter().any(|field| field["op"] == "return.period_to_date");
         let has_official_schedule = matches!(decision.rebalance["trigger"]["op"].as_str(),
-            Some("calendar.month_nth_trading_day" | "calendar.weekday"));
+            Some("calendar.month_nth_trading_day" | "calendar.weekday" | "calendar.quarter_start")) || crate::cross_sectional::active(decision);
         if has_ptd || has_official_schedule {
             let data = &self.data_requirements;
             let known_calendar = data.calendar.is_some()
@@ -2112,6 +2113,10 @@ fn validate_allocation_route(request: &EngineRequestV2) -> Result<(), ConfigErro
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if crate::cross_sectional::new_method(method) {
+        return ensure(request.strategy.strategy_profile_id == StrategyProfileId::RotationPortfolio,
+            "cross-sectional allocation requires rotation_portfolio");
+    }
     let executable = [
         "equal_weight",
         "equal_weight_long_short",
@@ -2747,6 +2752,18 @@ fn timeline_action_is_sealed_same_session_flatten(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OperationId {
+    #[serde(rename = "selection.reference_subset")]
+    ReferenceSubset,
+    #[serde(rename = "selection.second_rank")]
+    SecondRank,
+    #[serde(rename = "allocation.market_cap")]
+    MarketCap,
+    #[serde(rename = "allocation.score_proportional")]
+    ScoreProportional,
+    #[serde(rename = "allocation.capped_inverse_volatility")]
+    CappedInverseVolatility,
+    #[serde(rename = "allocation.ledoit_wolf_max_sharpe")]
+    LedoitWolfMaxSharpe,
     #[serde(rename = "position.hold_sessions")]
     HoldSessions,
     #[serde(rename = "and")]

@@ -135,14 +135,20 @@ pub(super) fn prepare(
             {
                 return unsupported("cash rank targets require next-session open and a compatible account");
             }
-            let clocks = if signed {
+            let clocks = if signed && candidate.prepared.is_none() {
                 None
             } else {
                 Some(rank_decision_clocks(request, bundle)?)
             };
-            let selection_input=crate::selection::RankSelectionInput {
+            let columns = evaluation.bundle.symbols.len();
+            let mut flags = None;
+            let computed;
+            let selected = if let Some(prepared) = &candidate.prepared {
+                prepared
+            } else {
+                let input = crate::selection::RankSelectionInput {
                     rows: evaluation.dates.len(),
-                    cols: evaluation.bundle.symbols.len(),
+                    cols: columns,
                     eligible: candidate.eligible.clone(),
                     score: candidate.score.clone(),
                     ascending: candidate.ascending,
@@ -153,38 +159,39 @@ pub(super) fn prepare(
                     short_gross_exposure: candidate.short_gross_exposure,
                     position_limit: candidate.position_limit,
                 };
-            let flags=if candidate.target_change { Some(crate::daily_rank::target_change_flags(selection_input.clone()).map_err(|error|EngineRuntimeError::InvalidAllocation(error.to_string()))?) } else {None};
-            let selected=crate::selection::run_rank_selection(selection_input).map_err(|error|EngineRuntimeError::InvalidAllocation(error.to_string()))?;
-            let columns = evaluation.bundle.symbols.len();
-            for (index, label) in labels.iter().enumerate() {
-                let decision_label=if candidate.execute_next_open {
-                    let current=evaluation.dates.iter().position(|d|d.get(..10)==Some(label.as_str())).ok_or_else(||EngineRuntimeError::InvalidBundle("rank financial session missing".into()))?;
-                    if current==0 {continue;}
-                    &evaluation.dates[current-1][..10]
-                }else{label.as_str()};
-                let row = evaluation
-                    .dates
-                    .iter()
-                    .position(|date| date.get(..10) == Some(decision_label))
-                    .ok_or_else(|| {
-                        EngineRuntimeError::InvalidBundle("rank financial session missing".into())
-                    })?;
-                if flags.as_ref().is_some_and(|flags|!flags[row]) || (!candidate.target_change && !candidate.rebalance.is_empty() && !candidate.rebalance[row]) {
-                    continue;
+                if candidate.target_change {
+                    flags = Some(crate::daily_rank::target_change_flags(input.clone())
+                        .map_err(|e| EngineRuntimeError::InvalidAllocation(e.to_string()))?);
                 }
-                let target = evaluation
-                    .bundle
-                    .symbols
-                    .iter()
-                    .enumerate()
-                    .map(|(column, symbol)| {
-                        (
-                            symbol.clone(),
-                            json!(selected.target_weights[row * columns + column]),
-                        )
-                    })
-                    .collect();
-                let mut selection = json!({"decision_session":decision_label,"ranked_indices":selected.ranked_indices[row],"selected_indices":selected.selected_indices[row]});
+                computed = crate::selection::run_rank_selection(input)
+                    .map_err(|e| EngineRuntimeError::InvalidAllocation(e.to_string()))?;
+                &computed
+            };
+            let frame = read_bundle_table(&evaluation.bundle, "close")?;
+            let sessions = super::super::super::rank_signal_execution::official_session_labels(
+                &evaluation.bundle, &frame, &evaluation.dates,
+            )?;
+            for (index, label) in labels.iter().enumerate() {
+                let current = sessions.binary_search(label)
+                    .map_err(|_| EngineRuntimeError::InvalidBundle("rank financial session missing".into()))?;
+                let (decision_label, weights, ranked, members, evidence) = if let Some(row) = current.checked_sub(1) {
+                    if flags.as_ref().is_some_and(|flags| !flags[row])
+                        || (!candidate.target_change && !candidate.rebalance.is_empty() && !candidate.rebalance[row]) {
+                        continue;
+                    }
+                    (sessions[row].as_str(), &selected.target_weights[row*columns..(row+1)*columns],
+                        &selected.ranked_indices[row], &selected.selected_indices[row], selected.decision_evidence.get(row))
+                } else if let Some(opening) = candidate.opening.as_ref().filter(|_| has_opening_reference) {
+                    (opening.session.as_str(), opening.weights.as_slice(), &opening.ranked, &opening.selected, Some(&opening.audit))
+                } else {
+                    continue;
+                };
+                let target = evaluation.bundle.symbols.iter().zip(weights)
+                    .map(|(symbol, &weight)| (symbol.clone(), rank_weight(weight))).collect();
+                let mut selection = json!({"decision_session":decision_label,"ranked_indices":ranked,"selected_indices":members});
+                if let Some(evidence) = evidence {
+                    selection["sizing"] = evidence.clone();
+                }
                 if let Some(clocks) = &clocks {
                     let available = clocks.get(decision_label).copied().ok_or_else(|| error("rank decision clock missing"))?;
                     selection["decision_available_ns"] = json!(available);
@@ -368,6 +375,18 @@ fn prepare_cash_reset_timer(
     Ok(result)
 }
 
+// A computed float can have a decimal denominator beyond the matcher's
+// i64 range. Keep every exactly representable target. Only sub-precision
+// residuals require conversion to a bounded decimal grid.
+fn rank_weight(weight: f64) -> Value {
+    let exact = json!(weight);
+    if crate::cash_execution_matcher::ExactWeight::from_json(&exact).is_ok() {
+        exact
+    } else {
+        json!((weight * 1e15).trunc() / 1e15)
+    }
+}
+
 fn rank_decision_clocks(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
@@ -377,32 +396,57 @@ fn rank_decision_clocks(
     let timeline = read_bundle_table(bundle, &bundle.execution_stream.timeline_table)?;
     let labels = super::super::super::rank_signal_execution::official_session_labels(bundle, &frame, &dates)?;
     let width = bundle.symbols.len();
-    let prices = close_prices(&frame, &bundle.symbols)?;
+    let prices = super::super::super::rank_signal_execution::rank_history_prices(request, bundle, &frame)?;
     let close: Vec<f64> = (0..labels.len()).flat_map(|row| prices.iter().map(move |col| col[row])).collect();
     let specs = feature_specs(request)?;
     let calendars = crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).map_err(error)?;
-    let market = feature_market_fields(bundle, &frame, required_market_field_names(std::iter::once(request)))?;
+    let market = super::super::super::rank_signal_execution::rank_market_fields(request, bundle, &frame)?;
     let fields = crate::daily_rank::compute_feature_fields_with_dates_calendars_and_market_fields(
         &close, &market, &labels, labels.len(), width, &specs, Some(&calendars),
     ).map_err(error)?;
-    let clocks = crate::computed_fields::availability::decision_clocks(
+    let mut clocks = crate::computed_fields::availability::decision_clocks(
         &timeline, &bundle.symbols, &labels, &specs, &fields, &calendars,
     ).map_err(error)?;
     let selection = &request.strategy.decision_plan.selection;
     let mut keys = std::collections::BTreeSet::from(["close".to_owned()]);
+    let plan = &request.strategy.decision_plan;
+    let mut lags = std::collections::BTreeSet::new();
+    for (path, field) in crate::cross_sectional::roots(plan) {
+        let lag = if path.starts_with("allocation.market_cap") {
+            plan.allocation["lag_sessions"].as_u64().unwrap_or(0) as usize
+        } else { 0 };
+        lags.insert((field.to_owned(), lag));
+    }
+    if crate::cross_sectional::active(plan) && market.keys().any(|name| bundle.tables[name].kind != RuntimeMarketDataTableKind::Ordinary) {
+        for name in market.keys() {
+            if bundle.tables[name].kind == RuntimeMarketDataTableKind::Ordinary { continue; }
+            let table = read_bundle_table(bundle, name)?;
+            let column = table.column("available_timestamp").map_err(error)?.str().map_err(error)?;
+            let mut available = Vec::with_capacity(width * labels.len());
+            for row in 0..labels.len() {
+                let clock = column.get(row).map(parse_utc_nanos).transpose().map_err(error)?;
+                available.extend(std::iter::repeat_n(clock, width));
+            }
+            clocks.insert(name.clone(), available);
+        }
+        clocks = crate::computed_fields::availability::derived_clocks(clocks, &labels, &specs,
+            &fields, width, Some(&calendars)).map_err(error)?;
+    }
     if let Some(rank) = selection.get("rank_by").and_then(Value::as_str) {
         keys.insert(rank.trim().to_ascii_lowercase());
     }
     if let Some(eligible) = selection.get("eligible") {
         super::super::super::rank_signal_execution::collect_condition_field_names(eligible, &mut keys);
     }
+    lags.extend(keys.into_iter().map(|name| (name, 0)));
     let mut result = BTreeMap::new();
     for (row, label) in labels.iter().enumerate() {
         let mut available = None;
         let mut complete = true;
-        for key in &keys {
+        for (key, lag) in &lags {
+            let Some(source_row) = row.checked_sub(*lag) else { continue };
             let values = fields.get(key).ok_or_else(|| error("rank decision field missing"))?.as_slice();
-            for index in row * width..(row + 1) * width {
+            for index in source_row * width..(source_row + 1) * width {
                 if values.get(index).is_some_and(|v| v.is_finite()) {
                     if let Some(ready) = clocks.get(key).and_then(|c| c.get(index)).copied().flatten() {
                         available = Some(available.map_or(ready, |previous: i64| previous.max(ready)));

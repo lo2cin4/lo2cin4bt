@@ -1,5 +1,11 @@
 {
   "alias_map": {
+    "selection.reference_subset": "selection.reference_subset",
+    "selection.second_rank": "selection.second_rank",
+    "allocation.market_cap": "allocation.market_cap",
+    "allocation.score_proportional": "allocation.score_proportional",
+    "allocation.capped_inverse_volatility": "allocation.capped_inverse_volatility",
+    "allocation.ledoit_wolf_max_sharpe": "allocation.ledoit_wolf_max_sharpe",
     "!=": "ne",
     "<": "lt",
     "<=": "le",
@@ -98,6 +104,1079 @@
   "ops": [
     {
       "aliases": [],
+      "canonical_id": "selection.reference_subset",
+      "block_kind": "selection",
+      "category": "Strategy Building Blocks",
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Reference subset quantiles"
+      },
+      "status": "supported",
+      "spec_version": "1.0",
+      "stability": "core",
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "data_alignment": {
+        "fill_policy": "no backfill",
+        "join_mode": "execution_session",
+        "missing_data_policy": "exclude unavailable assets or audit fallback",
+        "source_calendar": "official execution sessions",
+        "source_timezone": "exchange local"
+      },
+      "input_shape": "eligible daily cross section",
+      "output_shape": "asset vector",
+      "output_type": "target_weights",
+      "optimizable_params": [],
+      "params_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "quantiles",
+          "long_bucket"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "field"
+            ]
+          },
+          {
+            "required": [
+              "symbols"
+            ]
+          }
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "symbols": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "quantiles": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 1000
+          },
+          "long_bucket": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "short_bucket": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "selection.reference_subset"
+          ],
+          "site": "multi_asset.selection",
+          "support": "supported",
+          "notes": "Declared under selection.reference_subset"
+        }
+      ],
+      "temporal_metadata": {
+        "availability_time": "execution session close",
+        "calendar": "official daily sessions",
+        "earliest_trade_time": "next official open",
+        "lag_bars": 1,
+        "leakage_warnings": [
+          "No future observations or eligibility backfill."
+        ],
+        "lookback_bars": {
+          "kind": "dynamic",
+          "description": "Completed sessions per ranking and allocation settings"
+        },
+        "observation_time": "daily close",
+        "stateful": false,
+        "timezone": "exchange local"
+      },
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      },
+      "safety_warnings": [
+        "Use point-in-time inputs. Audit exclusions, fallback and cap exceptions."
+      ],
+      "unsupported_message": "Requires daily ranks on a common calendar.",
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "source_hash": "9638e5d47c3e3bae26bd2f68ac28caede360c653c14b41b471fcfae6a1ca4ffe",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "5217bf38dbb5e7c33a7d9ed20567d895483f97adbaf32c1d93896c453f35c8af",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
+          "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
+        },
+        "symbols": [
+          "buckets"
+        ]
+      }
+    },
+    {
+      "aliases": [],
+      "canonical_id": "selection.second_rank",
+      "block_kind": "selection",
+      "category": "Strategy Building Blocks",
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Second independent rank"
+      },
+      "status": "supported",
+      "spec_version": "1.0",
+      "stability": "core",
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "data_alignment": {
+        "fill_policy": "no backfill",
+        "join_mode": "execution_session",
+        "missing_data_policy": "exclude unavailable assets or audit fallback",
+        "source_calendar": "official execution sessions",
+        "source_timezone": "exchange local"
+      },
+      "input_shape": "eligible daily cross section",
+      "output_shape": "asset vector",
+      "output_type": "target_weights",
+      "optimizable_params": [],
+      "params_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank_by",
+          "rank_order",
+          "top_n",
+          "share"
+        ],
+        "properties": {
+          "rank_by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rank_order": {
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "top_n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "share": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 1
+          }
+        }
+      },
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "selection.second_rank"
+          ],
+          "site": "multi_asset.selection",
+          "support": "supported",
+          "notes": "Declared under selection.second_rank"
+        }
+      ],
+      "temporal_metadata": {
+        "availability_time": "execution session close",
+        "calendar": "official daily sessions",
+        "earliest_trade_time": "next official open",
+        "lag_bars": 1,
+        "leakage_warnings": [
+          "No future observations or eligibility backfill."
+        ],
+        "lookback_bars": {
+          "kind": "dynamic",
+          "description": "Completed sessions per ranking and allocation settings"
+        },
+        "observation_time": "daily close",
+        "stateful": false,
+        "timezone": "exchange local"
+      },
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      },
+      "safety_warnings": [
+        "Use point-in-time inputs. Audit exclusions, fallback and cap exceptions."
+      ],
+      "unsupported_message": "Requires daily ranks on a common calendar.",
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "source_hash": "9638e5d47c3e3bae26bd2f68ac28caede360c653c14b41b471fcfae6a1ca4ffe",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "5217bf38dbb5e7c33a7d9ed20567d895483f97adbaf32c1d93896c453f35c8af",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
+          "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
+        },
+        "symbols": [
+          "decide"
+        ]
+      }
+    },
+    {
+      "aliases": [],
+      "canonical_id": "allocation.market_cap",
+      "block_kind": "allocation",
+      "category": "Strategy Building Blocks",
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Market capitalization"
+      },
+      "status": "supported",
+      "spec_version": "1.0",
+      "stability": "core",
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "data_alignment": {
+        "fill_policy": "no backfill",
+        "join_mode": "execution_session",
+        "missing_data_policy": "exclude unavailable assets or audit fallback",
+        "source_calendar": "official execution sessions",
+        "source_timezone": "exchange local"
+      },
+      "input_shape": "eligible daily cross section",
+      "output_shape": "asset vector",
+      "output_type": "target_weights",
+      "optimizable_params": [],
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "market_cap_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "market_cap_fields": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "lag_sessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_weight": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "lookback_days": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_assets": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_observations": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "risk_free_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "annualization_days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "method": {
+            "const": "market_cap"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "target_exposure"
+              ]
+            },
+            {
+              "required": [
+                "target_weight"
+              ]
+            },
+            {
+              "required": [
+                "max_weight"
+              ]
+            },
+            {
+              "required": [
+                "lookback_days"
+              ]
+            },
+            {
+              "required": [
+                "min_assets"
+              ]
+            },
+            {
+              "required": [
+                "min_observations"
+              ]
+            },
+            {
+              "required": [
+                "risk_free_field"
+              ]
+            },
+            {
+              "required": [
+                "annualization_days"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "lag_sessions"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "market_cap_field"
+            ]
+          },
+          {
+            "required": [
+              "market_cap_fields"
+            ]
+          }
+        ]
+      },
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "allocation.market_cap"
+          ],
+          "site": "multi_asset.allocation",
+          "support": "supported",
+          "notes": "Derived from allocation.method = market_cap"
+        }
+      ],
+      "temporal_metadata": {
+        "availability_time": "execution session close",
+        "calendar": "official daily sessions",
+        "earliest_trade_time": "next official open",
+        "lag_bars": 1,
+        "leakage_warnings": [
+          "No future observations or eligibility backfill."
+        ],
+        "lookback_bars": {
+          "kind": "dynamic",
+          "description": "Completed sessions per ranking and allocation settings"
+        },
+        "observation_time": "daily close",
+        "stateful": false,
+        "timezone": "exchange local"
+      },
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      },
+      "safety_warnings": [
+        "Use point-in-time inputs. Audit exclusions, fallback and cap exceptions."
+      ],
+      "unsupported_message": "Requires daily ranks on a common calendar.",
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "source_hash": "9638e5d47c3e3bae26bd2f68ac28caede360c653c14b41b471fcfae6a1ca4ffe",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "5217bf38dbb5e7c33a7d9ed20567d895483f97adbaf32c1d93896c453f35c8af",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
+          "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
+        },
+        "symbols": [
+          "decide"
+        ]
+      }
+    },
+    {
+      "aliases": [],
+      "canonical_id": "allocation.score_proportional",
+      "block_kind": "allocation",
+      "category": "Strategy Building Blocks",
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Positive score"
+      },
+      "status": "supported",
+      "spec_version": "1.0",
+      "stability": "core",
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "data_alignment": {
+        "fill_policy": "no backfill",
+        "join_mode": "execution_session",
+        "missing_data_policy": "exclude unavailable assets or audit fallback",
+        "source_calendar": "official execution sessions",
+        "source_timezone": "exchange local"
+      },
+      "input_shape": "eligible daily cross section",
+      "output_shape": "asset vector",
+      "output_type": "target_weights",
+      "optimizable_params": [],
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "market_cap_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "market_cap_fields": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "lag_sessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_weight": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "lookback_days": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_assets": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_observations": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "risk_free_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "annualization_days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "method": {
+            "const": "score_proportional"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "target_exposure"
+              ]
+            },
+            {
+              "required": [
+                "target_weight"
+              ]
+            },
+            {
+              "required": [
+                "market_cap_field"
+              ]
+            },
+            {
+              "required": [
+                "market_cap_fields"
+              ]
+            },
+            {
+              "required": [
+                "lag_sessions"
+              ]
+            },
+            {
+              "required": [
+                "max_weight"
+              ]
+            },
+            {
+              "required": [
+                "lookback_days"
+              ]
+            },
+            {
+              "required": [
+                "min_assets"
+              ]
+            },
+            {
+              "required": [
+                "min_observations"
+              ]
+            },
+            {
+              "required": [
+                "risk_free_field"
+              ]
+            },
+            {
+              "required": [
+                "annualization_days"
+              ]
+            }
+          ]
+        }
+      },
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "allocation.score_proportional"
+          ],
+          "site": "multi_asset.allocation",
+          "support": "supported",
+          "notes": "Derived from allocation.method = score_proportional"
+        }
+      ],
+      "temporal_metadata": {
+        "availability_time": "execution session close",
+        "calendar": "official daily sessions",
+        "earliest_trade_time": "next official open",
+        "lag_bars": 1,
+        "leakage_warnings": [
+          "No future observations or eligibility backfill."
+        ],
+        "lookback_bars": {
+          "kind": "dynamic",
+          "description": "Completed sessions per ranking and allocation settings"
+        },
+        "observation_time": "daily close",
+        "stateful": false,
+        "timezone": "exchange local"
+      },
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      },
+      "safety_warnings": [
+        "Use point-in-time inputs. Audit exclusions, fallback and cap exceptions."
+      ],
+      "unsupported_message": "Requires daily ranks on a common calendar.",
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
+        "source_hash": "9638e5d47c3e3bae26bd2f68ac28caede360c653c14b41b471fcfae6a1ca4ffe",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "5217bf38dbb5e7c33a7d9ed20567d895483f97adbaf32c1d93896c453f35c8af",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
+          "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
+        },
+        "symbols": [
+          "decide"
+        ]
+      }
+    },
+    {
+      "aliases": [],
+      "canonical_id": "allocation.capped_inverse_volatility",
+      "block_kind": "allocation",
+      "category": "Strategy Building Blocks",
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Capped inverse volatility"
+      },
+      "status": "supported",
+      "spec_version": "1.0",
+      "stability": "core",
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "data_alignment": {
+        "fill_policy": "no backfill",
+        "join_mode": "execution_session",
+        "missing_data_policy": "exclude unavailable assets or audit fallback",
+        "source_calendar": "official execution sessions",
+        "source_timezone": "exchange local"
+      },
+      "input_shape": "eligible daily cross section",
+      "output_shape": "asset vector",
+      "output_type": "target_weights",
+      "optimizable_params": [],
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "market_cap_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "market_cap_fields": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "lag_sessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_weight": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "lookback_days": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_assets": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_observations": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "risk_free_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "annualization_days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "method": {
+            "const": "capped_inverse_volatility"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "target_exposure"
+              ]
+            },
+            {
+              "required": [
+                "target_weight"
+              ]
+            },
+            {
+              "required": [
+                "market_cap_field"
+              ]
+            },
+            {
+              "required": [
+                "market_cap_fields"
+              ]
+            },
+            {
+              "required": [
+                "lag_sessions"
+              ]
+            },
+            {
+              "required": [
+                "min_assets"
+              ]
+            },
+            {
+              "required": [
+                "min_observations"
+              ]
+            },
+            {
+              "required": [
+                "risk_free_field"
+              ]
+            },
+            {
+              "required": [
+                "annualization_days"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "max_weight",
+          "lookback_days"
+        ]
+      },
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "allocation.capped_inverse_volatility"
+          ],
+          "site": "multi_asset.allocation",
+          "support": "supported",
+          "notes": "Derived from allocation.method = capped_inverse_volatility"
+        }
+      ],
+      "temporal_metadata": {
+        "availability_time": "execution session close",
+        "calendar": "official daily sessions",
+        "earliest_trade_time": "next official open",
+        "lag_bars": 1,
+        "leakage_warnings": [
+          "No future observations or eligibility backfill."
+        ],
+        "lookback_bars": {
+          "kind": "dynamic",
+          "description": "Completed sessions per ranking and allocation settings"
+        },
+        "observation_time": "daily close",
+        "stateful": false,
+        "timezone": "exchange local"
+      },
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      },
+      "safety_warnings": [
+        "Use point-in-time inputs. Audit exclusions, fallback and cap exceptions."
+      ],
+      "unsupported_message": "Requires daily ranks on a common calendar.",
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs",
+        "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs",
+        "source_hash": "160454663eb27bab8517e8210f200a18eb9863521b7ae4a63174f946740c5720",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "5217bf38dbb5e7c33a7d9ed20567d895483f97adbaf32c1d93896c453f35c8af",
+          "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs": "c223de82165eb0506e6ef4ffc5ed2ee55a97d62bc372a3cc9129e03928f6ba19",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
+          "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
+        },
+        "symbols": [
+          "size"
+        ]
+      }
+    },
+    {
+      "aliases": [],
+      "canonical_id": "allocation.ledoit_wolf_max_sharpe",
+      "block_kind": "allocation",
+      "category": "Strategy Building Blocks",
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Ledoit-Wolf capped maximum Sharpe"
+      },
+      "status": "supported",
+      "spec_version": "1.0",
+      "stability": "core",
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "data_alignment": {
+        "fill_policy": "no backfill",
+        "join_mode": "execution_session",
+        "missing_data_policy": "exclude unavailable assets or audit fallback",
+        "source_calendar": "official execution sessions",
+        "source_timezone": "exchange local"
+      },
+      "input_shape": "eligible daily cross section",
+      "output_shape": "asset vector",
+      "output_type": "target_weights",
+      "optimizable_params": [],
+      "params_schema": {
+        "type": "object",
+        "properties": {
+          "market_cap_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "market_cap_fields": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "lag_sessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_weight": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "lookback_days": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_assets": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "min_observations": {
+            "type": "integer",
+            "minimum": 2
+          },
+          "risk_free_field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "annualization_days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "method": {
+            "const": "ledoit_wolf_max_sharpe"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "target_exposure"
+              ]
+            },
+            {
+              "required": [
+                "target_weight"
+              ]
+            },
+            {
+              "required": [
+                "market_cap_field"
+              ]
+            },
+            {
+              "required": [
+                "market_cap_fields"
+              ]
+            },
+            {
+              "required": [
+                "lag_sessions"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "max_weight",
+          "lookback_days",
+          "min_assets",
+          "min_observations",
+          "risk_free_field",
+          "annualization_days"
+        ]
+      },
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "allocation.ledoit_wolf_max_sharpe"
+          ],
+          "site": "multi_asset.allocation",
+          "support": "supported",
+          "notes": "Derived from allocation.method = ledoit_wolf_max_sharpe"
+        }
+      ],
+      "temporal_metadata": {
+        "availability_time": "execution session close",
+        "calendar": "official daily sessions",
+        "earliest_trade_time": "next official open",
+        "lag_bars": 1,
+        "leakage_warnings": [
+          "No future observations or eligibility backfill."
+        ],
+        "lookback_bars": {
+          "kind": "dynamic",
+          "description": "Completed sessions per ranking and allocation settings"
+        },
+        "observation_time": "daily close",
+        "stateful": false,
+        "timezone": "exchange local"
+      },
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      },
+      "safety_warnings": [
+        "Use point-in-time inputs. Audit exclusions, fallback and cap exceptions."
+      ],
+      "unsupported_message": "Requires daily ranks on a common calendar.",
+      "evidence_paths": [
+        "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs",
+        "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs",
+        "source_hash": "160454663eb27bab8517e8210f200a18eb9863521b7ae4a63174f946740c5720",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "5217bf38dbb5e7c33a7d9ed20567d895483f97adbaf32c1d93896c453f35c8af",
+          "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs": "c223de82165eb0506e6ef4ffc5ed2ee55a97d62bc372a3cc9129e03928f6ba19",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
+          "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
+        },
+        "symbols": [
+          "ledoit_wolf"
+        ]
+      }
+    },
+    {
+      "aliases": [],
       "canonical_id": "position.hold_sessions",
       "block_kind": "condition_logic",
       "category": "Strategy Building Blocks",
@@ -184,9 +1263,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -311,12 +1390,12 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs",
-        "source_hash": "fc299f62ca4a2f344cf754e7bf5d72ab5b1720352a3ab94d87772700f4c76d52",
+        "source_hash": "28eeea90a682986cdba00ba6693a71b9db90fa3b80a3043ce5d7cf9c8c2a3a9d",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "df089a74323ec55bcde6a05d1022b534fcbe1200cca3294f76e24c9e4c5c91b6",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "6fc935fb2c451e9268f71d1f8e019f1adfb46dc01bbf184c51bf2233078f5e12",
           "rust/lo2cin4bt_core/src/preflight.rs": "bdf8976d06319b50ee8f9cb1b38ba6e5d109119d6e831cbb5df59afdca74596c",
-          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "35d0aa1b260159434fc09413fe03d0c639835c98755026e8aca787e43ec4fed7"
+          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "4059bfeee9907bbd3bc8cb8fb4a5a86c9e061851efb485fd4b6a4be3e2d11395"
         },
         "symbols": [
           "explicit_session_targets",
@@ -684,9 +1763,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_request.rs",
-        "source_hash": "c552c46ee8f7778629a15ffe64393ec105fe1c8436c048003057ec6f83cca9c9",
+        "source_hash": "19724bebd7a5d2b1f8eff738e274dfbd1e43d341890da0c0e97863134d913a53",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_request.rs": "beea80a2a29cf20a75727d3adb7664367ddb2be773224c8b871551e8fe77055e"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "67b43be9b14b8941c4d6815070ed2ae0262338b0d50daa88d1dc24f87e424c1a"
         },
         "symbols": [
           "OperationId"
@@ -1012,9 +2091,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_request.rs",
-        "source_hash": "c552c46ee8f7778629a15ffe64393ec105fe1c8436c048003057ec6f83cca9c9",
+        "source_hash": "19724bebd7a5d2b1f8eff738e274dfbd1e43d341890da0c0e97863134d913a53",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_request.rs": "beea80a2a29cf20a75727d3adb7664367ddb2be773224c8b871551e8fe77055e"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "67b43be9b14b8941c4d6815070ed2ae0262338b0d50daa88d1dc24f87e424c1a"
         },
         "symbols": [
           "OperationId"
@@ -1745,6 +2824,7 @@
         ]
       },
       "canonical_id": "calendar.quarter_start",
+      "rebalance_options": {"force_rebalance_on_unchanged_membership":{"type":"boolean","description":"True restores the scheduled targets even for unchanged signed membership. False suppresses unchanged membership. Omit for ordinary scheduled execution."}},
       "category": "Strategy Building Blocks",
       "data_alignment": {
         "fill_policy": "no backfill for tradable signals",
@@ -1766,9 +2846,11 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "ec65a44d19a21d2ea802d728eb0e9de6e2d876234aae49816fe917bd07ce6b6c",
+        "source_hash": "ff213c407bbecceedcc159679b66944da9ad54e1cb50aae7e05ffe910af067e4",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce"
+          "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce",
+          "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "a5454555aafdacffce2ec6e050989eff1c18fd4fd4a80ee4d00503dc82eec968"
         },
         "symbols": [
           "boundary_flags"
@@ -2197,9 +3279,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_request.rs",
-        "source_hash": "c552c46ee8f7778629a15ffe64393ec105fe1c8436c048003057ec6f83cca9c9",
+        "source_hash": "19724bebd7a5d2b1f8eff738e274dfbd1e43d341890da0c0e97863134d913a53",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_request.rs": "beea80a2a29cf20a75727d3adb7664367ddb2be773224c8b871551e8fe77055e"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "67b43be9b14b8941c4d6815070ed2ae0262338b0d50daa88d1dc24f87e424c1a"
         },
         "symbols": [
           "OperationId"
@@ -2651,9 +3733,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -3296,9 +4378,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -3416,9 +4498,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -3536,9 +4618,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -3656,9 +4738,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -5518,9 +6600,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -5638,9 +6720,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -6692,9 +7774,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -6810,9 +7892,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -6926,9 +8008,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "evaluate_condition"
@@ -8045,9 +9127,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "00d24351a80de294e0c9c4928ef7761bda0f353deecd451f6f2af65aa604f252",
+        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "61b489028fb4968b7e6b867da901364b527c034c87eae052903edd724b36615d"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
         },
         "symbols": [
           "target_change_flags"
@@ -9401,6 +10483,7 @@
               }
             ]
           },
+          "tie_breaker": {"enum":["symbol"]},
           "long_top_pct": {
             "exclusiveMinimum": 0,
             "maximum": 1,

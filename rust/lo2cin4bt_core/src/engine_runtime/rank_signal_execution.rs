@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "../cross_sectional/golden.rs"]
+mod golden;
+
 pub(super) fn execute_daily_rank_request_batch(
     input: RuntimeEngineRequestBatchExecutionInput,
     control: &BatchExecutionControl<'_>,
@@ -220,7 +224,7 @@ pub(super) fn execute_daily_rank(
     serde_json::to_value(summary).map_err(|error| EngineRuntimeError::Accounting(error.to_string()))
 }
 
-fn rank_history_prices(request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle, frame: &ArrowTable) -> Result<Vec<Vec<f64>>, EngineRuntimeError> {
+pub(super) fn rank_history_prices(request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle, frame: &ArrowTable) -> Result<Vec<Vec<f64>>, EngineRuntimeError> {
     let sparse = request.simulation.cash_quantity_capability.as_ref().is_some_and(|capability| capability["schema_version"] == "cash_quantity_execution.v5")
         && bundle.execution_stream.bar_spec.unit == ContractBarUnitV1::Day;
     if !sparse { return close_prices(frame, &bundle.symbols); }
@@ -295,11 +299,7 @@ pub(super) fn daily_rank_evaluation_data(
         let candidate_history_close = (0..candidate_close_frame.height())
             .flat_map(|row| candidate_prices.iter().map(move |column| column[row]))
             .collect::<Vec<_>>();
-        let candidate_market_fields = feature_market_fields(
-            candidate_bundle,
-            &candidate_close_frame,
-            required_market_field_names(std::iter::once(request)),
-        )?;
+        let candidate_market_fields = rank_market_fields(request, candidate_bundle, &candidate_close_frame)?;
         let schedule = official_session_labels(candidate_bundle, &candidate_close_frame, &history_dates)?;
         let mut candidate = daily_rank_candidate(
             request,
@@ -415,6 +415,11 @@ pub(super) fn materialize_daily_rank_candidate_for_evaluation(
                 ))
             })?;
     }
+    if crate::cross_sectional::active(&request.strategy.decision_plan) {
+        asset_calendars[0].check_session_sequence(history_dates).map_err(EngineRuntimeError::InvalidBundle)?;
+        crate::cross_sectional::prepare(request, candidate, &fields, history_dates, history_close,
+            evaluation_start, evaluation_rows).map_err(EngineRuntimeError::InvalidAllocation)?;
+    }
     candidate.eligible = slice_flat_rows(
         &candidate.eligible,
         history_rows,
@@ -513,13 +518,23 @@ pub(super) fn daily_rank_candidate(
             EngineRuntimeError::InvalidAllocation("allocation.method is required".to_string())
         })?;
     let cap = request.simulation.risk["max_positions"].as_u64().map(|n| n as usize);
-    let sizing = crate::selection::RankSizing::from_contract(selection, allocation_method, cap)
+    let mut sizing = crate::selection::RankSizing::from_contract(selection, allocation_method, cap)
         .map_err(|error| EngineRuntimeError::InvalidAllocation(error.to_string()))?;
-    let signed = allocation_method == "equal_weight_long_short";
+    if selection["tie_breaker"] == "symbol" {
+        let symbols = &request.data_requirements.symbols;
+        let mut indices: Vec<usize> = (0..symbols.len()).collect();
+        indices.sort_by_key(|&i| &symbols[i]);
+        sizing.symbol_priority = vec![0; symbols.len()];
+        for (rank, index) in indices.into_iter().enumerate() {
+            sizing.symbol_priority[index] = rank;
+        }
+    }
+    let signed = crate::cross_sectional::signed(selection, allocation_method);
+    let buckets = selection.get("reference_subset").is_some();
     let count = |key: &str| selection.get(key).and_then(Value::as_u64).map(|n| n as usize)
         .ok_or_else(|| EngineRuntimeError::InvalidAllocation(format!("selection.{key} is required")));
-    let top_n = if sizing.long_pct.is_some() { 0 } else { count(if signed { "long_top_n" } else { "top_n" })? };
-    let short_bottom_n = if signed && sizing.short_pct.is_none() { count("short_bottom_n")? } else { 0 };
+    let top_n = if buckets || sizing.long_pct.is_some() { 0 } else { count(if signed { "long_top_n" } else { "top_n" })? };
+    let short_bottom_n = if !buckets && signed && sizing.short_pct.is_none() { count("short_bottom_n")? } else { 0 };
     let long_gross_exposure = allocation
         .get("long_gross_exposure")
         .and_then(Value::as_f64)
@@ -562,6 +577,8 @@ pub(super) fn daily_rank_candidate(
             EngineRuntimeError::InvalidAllocation("rebalance.trigger.op is required".to_string())
         })?;
     Ok(DailyRankBatchCandidateInput {
+        prepared: None,
+        opening: None,
         adjustment: crate::rebalance_policy::RebalancePolicy::from_contract(&decision.rebalance)
             .map_err(|reason| EngineRuntimeError::InvalidAllocation(reason.into()))?,
         candidate_id,
@@ -646,6 +663,9 @@ pub(super) fn required_market_field_names<'a>(
                 names.extend(["high".to_string(), "low".to_string()]);
             }
         }
+        for (_, field) in crate::cross_sectional::roots(decision) {
+            if !computed_names.contains(field) { names.insert(field.to_owned()); }
+        }
         if let Some(name) = decision.selection.get("rank_by").and_then(Value::as_str) {
             names.insert(name.trim().to_lowercase());
         }
@@ -695,6 +715,21 @@ pub(super) fn collect_condition_field_names(value: &Value, names: &mut BTreeSet<
             collect_condition_field_names(child, names);
         }
     }
+}
+
+/// A sealed reference has one observation per session. It is already
+/// cutoff-aligned by MDBv3. Preserve its null eligibility when broadcasting.
+pub(super) fn rank_market_fields(request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    frame: &ArrowTable) -> Result<BTreeMap<String, Vec<f64>>, EngineRuntimeError> {
+    let mut fields = feature_market_fields(bundle, frame, required_market_field_names(std::iter::once(request)))?;
+    if crate::cross_sectional::active(&request.strategy.decision_plan) {
+        for (name, values) in &mut fields {
+            if bundle.tables[name].kind != RuntimeMarketDataTableKind::Ordinary && values.len() == frame.height() {
+                *values = values.iter().flat_map(|v| std::iter::repeat_n(*v,bundle.symbols.len())).collect();
+            }
+        }
+    }
+    Ok(fields)
 }
 
 pub(super) fn feature_market_fields(

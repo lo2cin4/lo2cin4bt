@@ -406,7 +406,16 @@ fn profile_defaults(c: &mut Value) {
         let long_short = positive_integer(&c["selection"]["long_top_n"])
             .zip(positive_integer(&c["selection"]["short_bottom_n"]));
         let max = positive_integer(&c["risk"]["max_positions"]);
-        if let Some((l, s)) = long_short {
+        let reference = c["selection"].get("reference_subset").is_some();
+        let second = positive_integer(&c["selection"]["second_rank"]["top_n"]);
+        let percent = ["top_pct","long_top_pct","short_bottom_pct"].iter().any(|k| c["selection"].get(k).is_some());
+        let custom = crate::cross_sectional::new_method(text(&c["allocation"]["method"])) || second.is_some();
+        if reference || percent || second.is_some() {
+            if max.is_none() {
+                let count = c["universe"]["symbols"].as_array().map_or(0, Vec::len) as u64;
+                c["risk"]["max_positions"] = json!(top.zip(second).map_or(count, |(a,b)| a.saturating_add(b).min(count)));
+            }
+        } else if let Some((l, s)) = long_short {
             if max.is_none() {
                 c["risk"]["max_positions"] = json!(l.saturating_add(s));
             }
@@ -416,7 +425,13 @@ fn profile_defaults(c: &mut Value) {
         } else if max.is_none() && top.is_some() {
             c["risk"]["max_positions"] = json!(top);
         }
-        set_default(&mut c["selection"], "rank_order", json!("desc"));
+        if !reference {
+            set_default(&mut c["selection"], "rank_order", json!("desc"));
+        }
+        if custom || reference || percent {
+            let gross = number(&c["risk"]["max_gross_exposure"]).unwrap_or(1.0);
+            set_default(&mut c["allocation"], "position_limit", json!(gross));
+        }
         if !truth(&c["allocation"]["method"]) {
             c["allocation"]["method"] = json!("equal_weight");
         }
@@ -532,7 +547,7 @@ fn execution_defaults(c: &mut Value) -> Result<(), CompileError> {
         }
     }
     let method = text(&c["allocation"]["method"]).trim().to_lowercase();
-    if method == "equal_weight" {
+    if method == "equal_weight" || crate::cross_sectional::new_method(&method) {
         defaults(
             &mut c["allocation"],
             json!({"long_gross_exposure":gross,"short_gross_exposure":0.0}),

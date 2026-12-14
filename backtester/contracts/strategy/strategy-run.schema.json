@@ -774,9 +774,13 @@
         "long_top_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
         "short_bottom_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
         "rounding": {"enum": ["floor", "round", "ceil"], "default": "floor"},
-        "tie_breaker": {}
+        "reference_subset": {"type":"object","additionalProperties":false,"required":["quantiles","long_bucket"],"oneOf":[{"required":["field"]},{"required":["symbols"]}],"properties":{"field":{"type":"string","minLength":1},"symbols":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}},"quantiles":{"type":"integer","minimum":2,"maximum":1000},"long_bucket":{"type":"integer","minimum":1},"short_bucket":{"type":"integer","minimum":1}}},
+        "second_rank": {"type":"object","additionalProperties":false,"required":["rank_by","rank_order","top_n","share"],"properties":{"rank_by":{"type":"string","minLength":1},"rank_order":{"enum":["asc","desc"]},"top_n":{"type":"integer","minimum":1},"share":{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":1}}},
+        "tie_breaker": {"enum":["symbol"],"description":"Lexical symbol order at the head of either ranking. Omit to break ties by declared column order, reversed for descending scores."}
       },
       "allOf": [
+        {"if":{"required":["second_rank"]},"then":{"required":["rank_by","top_n"],"not":{"anyOf":[{"required":["reference_subset"]},{"required":["long_top_n"]},{"required":["short_bottom_n"]},{"required":["short_bottom_pct"]}]}}},
+        {"if":{"required":["reference_subset"]},"then":{"required":["rank_by"],"not":{"anyOf":[{"required":["top_n"]},{"required":["long_top_n"]},{"required":["short_bottom_n"]},{"required":["top_pct"]},{"required":["long_top_pct"]},{"required":["short_bottom_pct"]},{"required":["rounding"]},{"required":["rank_order"]}]}}},
         {"not": {"required": ["long_top_pct", "long_top_n"]}},
         {"not": {"required": ["long_top_pct", "top_n"]}},
         {"not": {"required": ["top_pct", "top_n"]}},
@@ -788,13 +792,33 @@
     },
     "allocation": {
       "type": "object",
+      "allOf": [
+        {"if":{"required":["method"],"properties":{"method":{"const":"market_cap"}}},"then":{"not":{"anyOf":[{"required":["target_exposure"]},{"required":["target_weight"]},{"required":["max_weight"]},{"required":["lookback_days"]},{"required":["min_assets"]},{"required":["min_observations"]},{"required":["risk_free_field"]},{"required":["annualization_days"]}]},"required":["lag_sessions"],"oneOf":[{"required":["market_cap_field"]},{"required":["market_cap_fields"]}]}},
+        {"if":{"required":["method"],"properties":{"method":{"const":"score_proportional"}}},"then":{"not":{"anyOf":[{"required":["target_exposure"]},{"required":["target_weight"]},{"required":["market_cap_field"]},{"required":["market_cap_fields"]},{"required":["lag_sessions"]},{"required":["max_weight"]},{"required":["lookback_days"]},{"required":["min_assets"]},{"required":["min_observations"]},{"required":["risk_free_field"]},{"required":["annualization_days"]}]}}},
+        {"if":{"required":["method"],"properties":{"method":{"const":"capped_inverse_volatility"}}},"then":{"not":{"anyOf":[{"required":["target_exposure"]},{"required":["target_weight"]},{"required":["market_cap_field"]},{"required":["market_cap_fields"]},{"required":["lag_sessions"]},{"required":["min_assets"]},{"required":["min_observations"]},{"required":["risk_free_field"]},{"required":["annualization_days"]}]},"required":["max_weight","lookback_days"]}},
+        {"if":{"required":["method"],"properties":{"method":{"const":"ledoit_wolf_max_sharpe"}}},"then":{"not":{"anyOf":[{"required":["target_exposure"]},{"required":["target_weight"]},{"required":["market_cap_field"]},{"required":["market_cap_fields"]},{"required":["lag_sessions"]}]},"required":["max_weight","lookback_days","min_assets","min_observations","risk_free_field","annualization_days"]}}
+      ],
       "not": {"required":["target_exposure","target_weight"]},
       "properties": {
+        "market_cap_field": {"type":"string","minLength":1},
+        "market_cap_fields": {"type":"object","minProperties":1,"additionalProperties":{"type":"string","minLength":1}},
+        "lag_sessions": {"type":"integer","minimum":0},
+        "max_weight": {"type":"number","exclusiveMinimum":0,"maximum":1},
+        "lookback_days": {"type":"integer","minimum":2},
+        "min_assets": {"type":"integer","minimum":2},
+        "min_observations": {"type":"integer","minimum":2},
+        "risk_free_field": {"type":"string","minLength":1},
+        "annualization_days": {"type":"integer","minimum":1},
         "target_exposure": {"type":"number","exclusiveMinimum":0,"maximum":1,"description":"Exact fraction of cash equity at the completed reference close. Floor to the quantity increment. Replaces target_weight."},
         "method": {
           "enum": [
             "equal_weight",
             "equal_weight_long_short",
+            "market_cap",
+            "score_proportional",
+            "capped_inverse_volatility",
+            "ledoit_wolf_max_sharpe",
+
             "fixed_weights",
             "position_state",
             "calendar_event_overlay",
@@ -821,6 +845,7 @@
     "rebalance": {
       "type": "object",
       "properties": {
+        "force_rebalance_on_unchanged_membership": {"type":"boolean","description":"True restores the scheduled targets even for unchanged signed membership. False suppresses unchanged membership. Omit for ordinary scheduled execution."},
         "adjustment_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 1},
         "event_window": {"$ref":"#/$defs/eventWindow"},
         "initial_entry": {"enum": ["full", "partial"], "default": "full", "description": "Applies whenever all actual pre-rebalance positions are zero."},

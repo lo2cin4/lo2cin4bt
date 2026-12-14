@@ -77,6 +77,7 @@ pub(crate) mod runtime_market_data_view;
 pub(crate) mod runtime_projection_interval;
 mod runtime_route;
 pub mod selection;
+mod cross_sectional;
 pub mod session_labels;
 mod session_progress;
 pub mod signal_timeline;

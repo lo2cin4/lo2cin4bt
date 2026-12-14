@@ -228,7 +228,7 @@ fn is_daily_rank_request(request: &EngineRequestV2) -> bool {
             .allocation
             .get("method")
             .and_then(Value::as_str),
-        Some("equal_weight" | "equal_weight_long_short")
+        Some(method) if matches!(method, "equal_weight" | "equal_weight_long_short") || crate::cross_sectional::new_method(method)
     )
 }
 

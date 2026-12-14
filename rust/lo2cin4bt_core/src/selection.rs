@@ -21,6 +21,8 @@ pub struct RankSizing {
     #[serde(default)]
     pub rounding: CountRounding,
     pub max_positions: Option<usize>,
+    #[serde(skip)]
+    pub(crate) symbol_priority: Vec<usize>,
 }
 
 impl RankSizing {
@@ -29,9 +31,9 @@ impl RankSizing {
         if !["top_pct", "long_top_pct", "short_bottom_pct", "rounding"].iter().any(|key| has(key)) {
             return Ok(Self::default());
         }
-        let signed = method == "equal_weight_long_short";
+        let signed = crate::cross_sectional::signed(selection, method);
         let long = if signed { "long_top_pct" } else { "top_pct" };
-        if (!signed && method != "equal_weight") || has(if signed { "top_pct" } else { "long_top_pct" })
+        if (!signed && method != "equal_weight" && !crate::cross_sectional::new_method(method)) || has(if signed { "top_pct" } else { "long_top_pct" })
             || (!signed && has("short_bottom_pct")) || (!has(long) && !has("short_bottom_pct"))
             || (has(long) && (has("top_n") || has("long_top_n")))
             || (has("short_bottom_pct") && has("short_bottom_n")) {
@@ -46,6 +48,7 @@ impl RankSizing {
                 Some(value) => serde_json::from_value(value.clone()).map_err(|_| RankSelectionError::InvalidSizing)?,
             },
             max_positions: cap,
+            symbol_priority: Vec::new(),
         };
         result.ratios()?;
         Ok(result)
@@ -109,6 +112,8 @@ pub struct RankSelectionSummary {
     pub target_weights: Vec<f64>,
     pub selected_indices: Vec<Vec<usize>>,
     pub ranked_indices: Vec<Vec<usize>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decision_evidence: Vec<Value>,
 }
 
 #[derive(Debug, Error)]
@@ -158,7 +163,14 @@ pub fn run_rank_selection(
             left_score
                 .partial_cmp(&right_score)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| left.cmp(right))
+                .then_with(|| {
+                    let priority = &input.sizing.symbol_priority;
+                    if priority.is_empty() { return left.cmp(right); }
+                    // Explicit symbol priority stays lexical at the top of
+                    // either ranking. Reversing the tail preserves disjointness.
+                    let order = priority[*left].cmp(&priority[*right]);
+                    if input.ascending { order } else { order.reverse() }
+                })
         });
         if !input.ascending {
             valid_indices.reverse();
@@ -215,12 +227,13 @@ pub fn run_rank_selection(
         target_weights,
         selected_indices,
         ranked_indices,
+        decision_evidence: Vec::new(),
     })
 }
 
 /// Allocate a leftover slot to the larger fractional remainder. On an equal
 /// remainder leave it empty, so exchanging the long and short sides is symmetric.
-fn proportional_counts(long: usize, short: usize, cap: usize) -> (usize, usize) {
+pub(crate) fn proportional_counts(long: usize, short: usize, cap: usize) -> (usize, usize) {
     let total = long as u128 + short as u128;
     if total <= cap as u128 { return (long, short); }
     let long_quota = long as u128 * cap as u128;
@@ -234,6 +247,9 @@ fn proportional_counts(long: usize, short: usize, cap: usize) -> (usize, usize) 
 fn validate_rank_selection_input(input: &RankSelectionInput) -> Result<(), RankSelectionError> {
     if input.rows == 0 || input.cols == 0 {
         return Err(RankSelectionError::InvalidShape);
+    }
+    if !input.sizing.symbol_priority.is_empty() && input.sizing.symbol_priority.len() != input.cols {
+        return Err(RankSelectionError::InvalidSizing);
     }
     let expected_len = input.rows * input.cols;
     if input.eligible.len() != expected_len || input.score.len() != expected_len {

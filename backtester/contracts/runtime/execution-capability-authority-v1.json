@@ -13,7 +13,9 @@
     "allowed_usage_sites": [
       "multi_asset.condition",
       "multi_asset.indicators",
-      "multi_asset.rebalance_trigger"
+      "multi_asset.rebalance_trigger",
+      "multi_asset.selection",
+      "multi_asset.allocation"
     ]
   },
   "cash_next_open": {
@@ -60,6 +62,28 @@
     "default_fraction": 1,
     "reference": "actual_drifted_holdings",
     "evidence": "rust/lo2cin4bt_core/src/rebalance_policy.rs"
+  },
+  "daily_rank": {
+    "profile": "rotation_portfolio",
+    "decision": "completed_daily_close",
+    "selector_fields": [
+      "reference_subset",
+      "second_rank"
+    ],
+    "allocation_methods": [
+      "market_cap",
+      "score_proportional",
+      "capped_inverse_volatility",
+      "ledoit_wolf_max_sharpe"
+    ],
+    "reference_quantiles": "type_7_lower_bucket_includes_cut",
+    "tie_order": "declared_symbol_index_reversed_with_descending_scores_or_explicit_lexical_symbol",
+    "start_triggers": "month_start and quarter_start on the first official open using prior completed close",
+    "force_rebalance_on_unchanged_membership": "optional boolean",
+    "risk_free_field": "annual fraction / annualization_days",
+    "fallback": "capped_inverse_volatility",
+    "infeasible_cap": "relax to target / usable count and record exception",
+    "evidence": "rust/lo2cin4bt_core/src/cross_sectional/golden.rs"
   },
   "daily_rank_percentage_selection": {
     "parameters": [
@@ -202,6 +226,9 @@
       }
     ],
     "pairs_by_usage_site": {
+      "multi_asset.selection": ["selection.reference_subset","selection.second_rank"],
+      "multi_asset.allocation": ["allocation.market_cap","allocation.score_proportional","allocation.capped_inverse_volatility","allocation.ledoit_wolf_max_sharpe"],
+
       "multi_asset.condition": [
         "and",
         "position.hold_sessions",

@@ -21,7 +21,8 @@ impl YahooChartTransport for Stock<'_> {
         window: &YahooChartWindow,
         interval: &str,
     ) -> Result<YahooHttpResponse, YahooHttpError> {
-        assert_eq!((symbol, interval), ("QQQ", "1d"));
+        assert!(matches!(symbol, "QQQ" | "VOO" | "GLD"));
+        assert_eq!(interval, "1d");
         let mut times = Vec::new();
         let mut open = Vec::new();
         let mut close = Vec::new();
@@ -127,6 +128,58 @@ fn seal(root: &Path, c: &Value, bars: &[Bar]) -> EngineRequestExecutionV3Input {
     crate::preflight::execution_guard(&input.engine_request, &input.market_data_bundle, None)
         .unwrap();
     input
+}
+
+#[test]
+fn sealed_rank_quarter_open_preserves_overlap_and_optimizer_evidence() {
+    let bars = [
+        ("2025-06-26", 100, 100),
+        ("2025-06-27", 100, 102),
+        ("2025-06-30", 102, 100),
+        ("2025-07-01", 100, 101),
+        ("2025-07-02", 101, 102),
+        ("2025-07-03", 102, 103),
+    ];
+    let mut c:Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../backtester/contracts/strategy/examples/strategy-run-voo-gld-yfinance-daily-momentum90-sma250-rotation-example.json"))).unwrap();
+    for key in ["benchmark", "tradable_benchmark"] {
+        c["data"].as_object_mut().unwrap().remove(key);
+    }
+    c["data"]["start_date"] = json!(bars[0].0);
+    c["data"]["end_date"] = json!(bars.last().unwrap().0);
+    c["risk"]["max_positions"] = json!(2);
+    c["computed_fields"] = json!([]);
+    c["rebalance"] = json!({"trigger":{"op":"calendar.quarter_start"},
+        "force_rebalance_on_unchanged_membership":true});
+    for optimize in [false, true] {
+        c["selection"] = json!({"rank_by":"close","top_n":2});
+        if optimize {
+            c["allocation"] = json!({"method":"ledoit_wolf_max_sharpe","max_weight":0.2,
+                "lookback_days":504,"min_assets":5,"min_observations":20,
+                "risk_free_field":"volume","annualization_days":252});
+        } else {
+            c["selection"]["second_rank"] = json!({"rank_by":"volume","top_n":1,"rank_order":"asc","share":0.5});
+            c["allocation"] = json!({"method":"equal_weight"});
+        }
+        let root = tempfile::tempdir().unwrap();
+        let result = execute_engine_request_v3(seal(root.path(), &c, &bars)).unwrap();
+        assert_eq!(result["cash_native_validation"]["status"], "valid");
+        let audit = result["cash_runtime"]["rebalance_audit"].as_array().unwrap();
+        let decisions: Vec<_> = audit.iter().filter(|row| row["reason"]=="rank_completed_close").collect();
+        assert_eq!(decisions.len(), 2);
+        for row in decisions {
+            assert_eq!(row["session"], "2025-07-01");
+            assert_eq!(row["selection"]["decision_session"], "2025-06-30");
+            if optimize {
+                assert_eq!(row["selection"]["sizing"]["fallback_reason"], "insufficient_assets");
+                assert_eq!(row["selection"]["sizing"]["cap_relaxed"], true);
+                assert_eq!(row["target_weights"], json!({"VOO":0.5,"GLD":0.5}));
+            } else {
+                assert_eq!(row["target_weights"], json!({"VOO":0.75,"GLD":0.25}));
+            }
+        }
+        assert_eq!(audit.iter().filter(|row| row["fill_price_field"]=="open" && row["fill_count"]==1).count(), 2);
+    }
 }
 
 // Whole shares, dollars per share, fee cents and post-fill cash cents.

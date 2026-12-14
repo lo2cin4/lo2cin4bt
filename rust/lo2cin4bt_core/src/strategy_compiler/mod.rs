@@ -193,6 +193,9 @@ fn request(
     ] {
         collect_ops(&c[section], &mut required_ops)?;
     }
+    for (_, op) in crate::cross_sectional::operations(&c["selection"], &c["allocation"]) {
+        required_ops.insert(text(&operation(op)?["canonical_id"]).to_owned());
+    }
     let required_actions: BTreeSet<_> = c["fill_model"]["actions"]
         .as_array()
         .into_iter()

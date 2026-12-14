@@ -121,7 +121,7 @@ pub(super) fn build(c: &Value) -> Result<(String, Value, Value, Value), CompileE
     let benchmark = d["benchmark"]
         .as_str()
         .unwrap_or_else(|| text(&d["benchmark"]["symbol"]));
-    let plan = json!({
+    let mut plan = json!({
         "schema_version":"execution_plan.v1","strategy_mode_id":mode,"strategy_profile_id":profile,
         "strategy_preset_id":preset,"workflow_id":workflow,"result_type":result,"universe_size":symbols.len(),
         "uses_factor_pipeline":factor,"vector_precompute":vector,"accounting_backend":"sequential",
@@ -168,6 +168,14 @@ pub(super) fn build(c: &Value) -> Result<(String, Value, Value, Value), CompileE
         },
         "param_axes":axes,"combo_guard":guard
     });
+    if !crate::cross_sectional::operations(s, a).is_empty()
+        || r.get("force_rebalance_on_unchanged_membership").is_some()
+        || ["top_pct", "long_top_pct", "short_bottom_pct"].iter().any(|key| s.get(key).is_some())
+    {
+        plan["resolved_strategy_snapshot"]["rank_policy"] = json!({
+            "selection":s, "allocation":a, "rebalance":r
+        });
+    }
     Ok((hash(&plan, true), contract, guard, json!(axes)))
 }
 
@@ -203,7 +211,7 @@ fn profile_contract(c: &Value, symbols: &[Value], count: usize) -> Value {
                 .values()
                 .any(|v| v.as_f64().is_some_and(|w| w > 0.0));
     }
-    let holdings = [&s["top_n"], &k["max_positions"]]
+    let holdings = [if s.get("second_rank").is_some() { &k["max_positions"] } else { &s["top_n"] }, &k["max_positions"]]
         .into_iter()
         .filter_map(super::positive_integer)
         .next();

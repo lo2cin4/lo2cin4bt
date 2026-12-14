@@ -28,6 +28,8 @@ pub(crate) fn strategy_capabilities() -> Value {
         "admission_intent":AdmissionIntent::NewRun,
         "authority_id":AUTHORITY["authority_id"],
         "cash_next_open":AUTHORITY["cash_next_open"],
+        "daily_rank":AUTHORITY["daily_rank"],
+        "daily_rank_percentage_selection":AUTHORITY["daily_rank_percentage_selection"],
         "profiles":AUTHORITY["profiles"],
         "output_combinations":combinations,
         "operations_by_usage_site":AUTHORITY["operation_usage_capabilities"]["pairs_by_usage_site"],
@@ -353,6 +355,9 @@ fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value,
             &mut found,
             &mut observed,
         )?;
+    }
+    for (site, op) in crate::cross_sectional::operations(&decision["selection"], &decision["allocation"]) {
+        collect(authority, &json!({"op":op}), op, site, &mut found, &mut observed)?;
     }
     if let Some(parts) = decision.as_object() {
         for (key, node) in parts {
