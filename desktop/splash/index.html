@@ -149,15 +149,15 @@
     }
 
     .playing .curve-line {
-      animation: drawCurve 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      animation: drawCurve 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
 
     .playing .curve-area {
-      animation: fadeArea 0.75s ease-out 0.12s forwards;
+      animation: fadeArea 0.48s ease-out 0.08s forwards;
     }
 
     .playing .curve-tip {
-      animation: popTip 0.32s cubic-bezier(0.16, 1, 0.3, 1) 0.72s forwards;
+      animation: popTip 0.2s cubic-bezier(0.16, 1, 0.3, 1) 0.46s forwards;
     }
 
     .footer {
@@ -327,12 +327,24 @@
       frame.classList.add("fade-out");
     };
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        frame.classList.add("playing");
-        window.__TAURI__?.core?.invoke("splash_painted").catch(() => {});
-      });
-    });
+    async function revealSplash() {
+      // On a cold WebView2 start, animation frames can precede the first rendered text.
+      // Rust owns the deadline if the webview never reports a paint.
+      if (window.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
+        await new Promise(resolve => {
+          const observer = new PerformanceObserver(entries => {
+            if (!entries.getEntriesByName("first-contentful-paint").length) return;
+            observer.disconnect();
+            resolve();
+          });
+          observer.observe({ type: "paint", buffered: true });
+        });
+      }
+      await window.__TAURI__?.core?.invoke("splash_painted").catch(() => {});
+      frame.classList.add("playing");
+    }
+
+    requestAnimationFrame(() => requestAnimationFrame(revealSplash));
   </script>
 </body>
 </html>

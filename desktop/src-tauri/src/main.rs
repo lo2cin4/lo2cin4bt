@@ -21,7 +21,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tauri::webview::PageLoadEvent;
 use tauri::{LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewWindow};
+use tokio::sync::Notify;
+use tokio::time::{sleep, timeout};
 
 const DEFAULT_PORT: u16 = 2424;
 const WINDOW_STATE_VERSION: u8 = 2;
@@ -29,10 +32,36 @@ const MIN_MAIN_WIDTH: f64 = 1080.0;
 const MIN_MAIN_HEIGHT: f64 = 700.0;
 const MAX_DEFAULT_WIDTH: f64 = 1920.0;
 const MAX_DEFAULT_HEIGHT: f64 = 1140.0;
-const MIN_SPLASH_VISIBLE_MS: u64 = 900;
+const STARTUP_TIMEOUT: Duration = Duration::from_millis(2500);
+const MIN_SPLASH_VISIBLE: Duration = Duration::from_millis(700);
+const SPLASH_FADE: Duration = Duration::from_millis(160);
 
+#[derive(Default)]
 struct SplashSync {
-    painted: OnceLock<Instant>,
+    painted: OnceLock<Option<Instant>>,
+    splash_ready: Notify,
+    main_ready: Notify,
+}
+
+impl SplashSync {
+    fn show_once(&self, show: impl FnOnce() -> tauri::Result<()>) {
+        self.painted.get_or_init(|| {
+            show().ok()?;
+            Some(Instant::now())
+        });
+        self.splash_ready.notify_one();
+    }
+
+    async fn wait_for_startup(&self, limit: Duration) -> Option<Instant> {
+        // Both webviews load concurrently. A notification before setup is retained.
+        let _ = timeout(limit, async {
+            self.splash_ready.notified().await;
+            self.main_ready.notified().await;
+        })
+        .await;
+        // Claim an unpainted splash on timeout so a late callback cannot reopen it.
+        *self.painted.get_or_init(|| None)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,8 +76,10 @@ struct SavedWindowState {
 }
 
 #[tauri::command]
-fn splash_painted(state: tauri::State<'_, SplashSync>) {
-    let _ = state.painted.set(Instant::now());
+fn splash_painted(window: WebviewWindow, state: tauri::State<'_, SplashSync>) {
+    if window.label() == "splash" {
+        state.show_once(|| window.show());
+    }
 }
 
 fn workbench_window(window: &WebviewWindow) -> Result<&WebviewWindow, String> {
@@ -388,8 +419,15 @@ async fn wait_for_shutdown() -> io::Result<()> {
 
 fn run_gui(url: Url) -> tauri::Result<()> {
     let app = tauri::Builder::default()
-        .manage(SplashSync {
-            painted: OnceLock::new(),
+        .manage(SplashSync::default())
+        .on_page_load(|webview, page| {
+            // Ignore the initial about:blank document.
+            if webview.label() == "main"
+                && page.url().scheme() == "http"
+                && matches!(page.event(), PageLoadEvent::Finished)
+            {
+                webview.state::<SplashSync>().main_ready.notify_one();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             splash_painted,
@@ -400,33 +438,28 @@ fn run_gui(url: Url) -> tauri::Result<()> {
             window_start_dragging
         ])
         .setup(move |app| {
+            for label in ["splash", "main"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    let _ = window.set_background_color(Some(tauri::window::Color(9, 10, 13, 255)));
+                }
+            }
             let handle = app.handle().clone();
-            let url = url.clone();
-            std::thread::spawn(move || {
-                let splash_started = Instant::now();
-
+            tauri::async_runtime::spawn(async move {
                 // Preload the workbench while the splash curve draws.
                 if let Some(main_window) = handle.get_webview_window("main") {
                     apply_optimal_window_geometry(&handle, &main_window);
                     let _ = main_window.navigate(url);
                 }
 
-                let mut visible_since = splash_started;
-                if let Some(sync) = handle.try_state::<SplashSync>() {
-                    let paint_wait = Instant::now() + Duration::from_millis(600);
-                    while sync.painted.get().is_none() && Instant::now() < paint_wait {
-                        std::thread::sleep(Duration::from_millis(20));
+                let sync = handle.state::<SplashSync>();
+                if let Some(painted) = sync.wait_for_startup(STARTUP_TIMEOUT).await {
+                    if let Some(remaining) = MIN_SPLASH_VISIBLE.checked_sub(painted.elapsed()) {
+                        sleep(remaining).await;
                     }
-                    visible_since = sync.painted.get().copied().unwrap_or(splash_started);
-                }
-                let min_duration = Duration::from_millis(MIN_SPLASH_VISIBLE_MS);
-                if let Some(remaining) = min_duration.checked_sub(visible_since.elapsed()) {
-                    std::thread::sleep(remaining);
-                }
-
-                if let Some(splash_window) = handle.get_webview_window("splash") {
-                    let _ = splash_window.eval("window.__lo2cin4btFadeOut?.()");
-                    std::thread::sleep(Duration::from_millis(160));
+                    if let Some(splash_window) = handle.get_webview_window("splash") {
+                        let _ = splash_window.eval("window.__lo2cin4btFadeOut?.()");
+                        sleep(SPLASH_FADE).await;
+                    }
                 }
                 if let Some(main_window) = handle.get_webview_window("main") {
                     let _ = main_window.show();
@@ -448,4 +481,38 @@ fn run_gui(url: Url) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn early_paint_is_recorded_only_once_after_show() {
+        let sync = SplashSync::default();
+        let mut shown = Instant::now();
+        sync.show_once(|| {
+            shown = Instant::now();
+            Ok(())
+        });
+        sync.show_once(|| panic!("duplicate paint reopened splash"));
+        sync.main_ready.notify_one();
+        let painted = sync.wait_for_startup(STARTUP_TIMEOUT).await.unwrap();
+        assert!(painted >= shown);
+    }
+
+    #[tokio::test]
+    async fn missing_paint_skips_fade_and_blocks_late_show() {
+        let sync = SplashSync::default();
+        sync.main_ready.notify_one();
+        assert_eq!(sync.wait_for_startup(Duration::ZERO).await, None);
+        sync.show_once(|| panic!("late paint reopened splash"));
+    }
+
+    #[tokio::test]
+    async fn missing_main_load_does_not_block_a_painted_splash() {
+        let sync = SplashSync::default();
+        sync.show_once(|| Ok(()));
+        assert!(sync.wait_for_startup(Duration::ZERO).await.is_some());
+    }
 }

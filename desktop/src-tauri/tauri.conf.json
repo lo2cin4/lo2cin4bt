@@ -18,9 +18,10 @@
         "resizable": false,
         "decorations": false,
         "transparent": false,
+        "backgroundColor": "#090a0d",
         "center": true,
         "alwaysOnTop": true,
-        "visible": true
+        "visible": false
       },
       {
         "label": "main",
@@ -32,6 +33,7 @@
         "minHeight": 700,
         "decorations": false,
         "resizable": true,
+        "backgroundColor": "#090a0d",
         "center": true,
         "visible": false
       }
