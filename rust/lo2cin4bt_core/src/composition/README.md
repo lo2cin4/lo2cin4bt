@@ -46,6 +46,29 @@ net + fee_rate × Σ |weight_i × net − before_value_i| = gross
 - 核心的統計基準是完整 UTC 格點：固定週期用 `365 × 86400 / seconds`，月週期用 `12 / months`；CAGR 用真實經過日數／365。這是明示的新研究口徑，不更改舊回測的 session-close 年化契約。
 - 目前只支援 `unconverted_return_index`：百分比可以形成研究指數，但不是已換匯的實際資金。逐一保留來源計價幣別；不能當成 USD=USDT。正式共同幣別版本需額外 FX 契約。
 
+## 策略相關性矩陣
+
+兩個或以上策略的組合與指定期間分析，在同一份已驗證的結果摘要保存
+`correlation_matrix`（`composition_correlation_matrix.v1`）。矩陣列、欄及配對的
+`left`、`right` 從 0 起算，依次對應 `identities` 和總覽的 `sources`。顯示名稱可重複，
+配對仍以原本的 `run_id` 和 `candidate_id` 識別。舊檔和單一策略可省略整個欄位。
+
+- 每日格點直接沿用已對齊的來源報酬、平均名次及回撤。日內格點只取完整 UTC 日的兩端，
+  不補值或拆分粗於日線的區間。`overlap_return_count` 是共同日報酬筆數，起點不算一筆。
+- `pearson` 是簡單日報酬的 Pearson 相關係數。`spearman` 是相同報酬取平均名次後的
+  Pearson 相關係數。`drawdown` 使用相同報酬終點的每日回撤，即當日 NAV 除以共同起點以來
+  的最高收市 NAV 再減 1。三個矩陣均對稱，有定義的對角線為 1，變異數為零或少於兩筆時為 `null`。
+- `average_pairwise_correlation` 只平均有定義的 Pearson 配對（`left < right`），
+  分母為 `valid_pair_count`。`max_pairwise_correlation` 和 `min_pairwise_correlation`
+  同值時保留按索引排列的第一對。無有效配對時三者均為 `null`。
+- 以設定的目標權重 `w_i = weight_bps / 10000` 計算。`diversification_ratio` 為
+  `sum(w_i * sample_std(r_i)) / sample_std(sum(w_i * r_i))`，分母使用每天的目標權重報酬，
+  不計權重漂移及外層再平衡費。分母為零或樣本不足時為 `null`。
+  `effective_strategy_count` 量度權重集中度，`effective_strategy_count_method` 為
+  `1 / sum(w_i^2)`，沒有按相關性調整。
+
+原有的全期及滾動相關表仍按共同估值週期計算，同時虧損或回撤的比例與每日回撤相關係數分開顯示。
+
 ## 交易與持倉證據
 
 `closed_asset_trades = None` 代表沒有證據，空陣列才代表正式帳本沒有已平倉交易。

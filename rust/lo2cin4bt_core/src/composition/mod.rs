@@ -10,6 +10,7 @@ mod analysis;
 mod benchmark;
 mod cash_attribution;
 mod contracts;
+mod correlation;
 mod diagnostics;
 mod metric_catalog;
 mod metrics_v2;

@@ -15,6 +15,7 @@ import { Plot } from '../components/LazyPlot'
 import { SectionCard } from '../components/SectionCard'
 import { StrategyPerformanceMetrics } from '../components/StrategyPerformanceMetrics'
 import { CompositionSummaryCharts, CompositionContributionChart } from './CompositionSummaryCharts'
+import { CompositionCorrelationMatrix } from './CompositionCorrelationMatrix'
 import { Link } from '../routing'
 import { CompositionPagination, useCompositionCopy } from './CompositionControls'
 import { CompositionMetricExportControls } from './CompositionMetricExportControls'
@@ -213,28 +214,6 @@ function EquityChart({ charts, result }: { charts: CompositionCharts; result: Co
   </>
 }
 
-function ResultCharts({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
-  const text = useCompositionCopy()
-  const height = Math.max(220, result.sources.length * 38 + 120)
-  const [correlationKind, setCorrelationKind] = useState('pearson')
-  const matrix = useMemo(() => {
-    const rows = result.sources.map(() => result.sources.map(() => null as Cell))
-    for (const pair of charts.correlations) {
-      const left = Number(pair.left), right = Number(pair.right)
-      rows[left][right] = pair[correlationKind]; rows[right][left] = pair[correlationKind]
-    }
-    return rows
-  }, [charts, result, correlationKind])
-  return <SectionCard title={text('策略相關性', 'Strategy correlations')} actions={<><InfoHint label={text('相關性說明', 'Correlation')} body={text('相關係數 -1 表示反向、0 表示沒有明顯線性關係、+1 表示同向；同虧比例是兩策略同時虧損的期間比例。', 'Correlation -1 is opposite, 0 has no clear linear relationship, and +1 moves together; joint loss is the share of periods when both lose.')} /><select aria-label={text('相關性種類', 'Correlation measure')} value={correlationKind} onChange={e => setCorrelationKind(e.target.value)}>
-      {['pearson', 'spearman', 'joint_loss_frequency', 'joint_drawdown_frequency'].map(key => <option value={key} key={key}>{text(...columns[key])}</option>)}
-    </select></>}>
-      <Plot data={[{ type: 'heatmap', z: matrix, x: result.sources.map((_, i) => String(i + 1)), y: result.sources.map((_, i) => String(i + 1)),
-        zmin: correlationKind.includes('frequency') ? 0 : -1, zmax: 1, colorscale: correlationKind.includes('frequency') ? [[0, '#312a23'], [1, '#477d7d']] : [[0, '#554565'], [0.5, '#2c2824'], [1, '#477d7d']], customdata: result.sources.map(left => result.sources.map(right => `${left.label} / ${right.label}`)), colorbar: correlationKind.includes('frequency') ? { tickformat: '.0%' } : { tickvals: [-1, 0, 1] }, hovertemplate: correlationKind.includes('frequency') ? '%{customdata}: %{z:.2%}<extra></extra>' : '%{customdata}: %{z:.2f}<extra></extra>', hoverongaps: false }]}
-        layout={makeChartLayout({ height, xTitle: text('策略編號', 'Source number'), yTitle: text('策略編號', 'Source number'), xaxis: { type: 'category' }, yaxis: { type: 'category' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height }} />
-      <p className="section-subtitle">{text('空白代表未定義；零變異及不足樣本不當作零相關。完整值、樣本數及原因見下方全期相關性表。', 'Blank means undefined, not zero correlation. Exact values, sample counts and reasons are in the correlation table.')}</p>
-    </SectionCard>
-}
-
 function ResultAuditCharts({ charts, result }: { charts: CompositionCharts; result: CompositionResult }) {
   const text = useCompositionCopy()
   const trades = useQuery({ queryKey: ['composition-timeline', result.run_id], queryFn: ({ signal }) => api.compositionTable(result.run_id, 'composition_trades', 1, 50, signal), enabled: Boolean(result.tables.composition_trades), gcTime: 0 })
@@ -319,15 +298,16 @@ function AuditDetails({ count, children }: { count: number; children: import('re
   </details>
 }
 
-function CompositionHealth({ metrics, cash, charts, sourceCount, correlation }: {
-  metrics: Record<string, Metric>; cash: TradeValues; charts?: CompositionCharts; sourceCount: number
-  correlation?: CompositionCharts['correlations']
+function CompositionHealth({ result, cash, charts }: {
+  result: CompositionPublicResult; cash: TradeValues; charts?: CompositionCharts
 }) {
   const text = useCompositionCopy()
-  const savedPair = sourceCount === 2 ? (charts?.correlations ?? correlation)?.find(row =>
-    (row.left === 0 && row.right === 1) || (row.left === 1 && row.right === 0)) : undefined
-  const pairValue = typeof savedPair?.pearson === 'number' ? savedPair.pearson : null
-  const correlationValue = savedNumber(metrics, 'average_pairwise_correlation') ?? pairValue
+  const { metrics, sources, correlation_matrix } = result
+  const savedPair = !correlation_matrix && sources.length === 2 ? charts?.correlations?.find(row =>
+    (row.left === 0 && row.right === 1) || (row.left === 1 && row.right === 0))?.pearson : null
+  const pairValue = typeof savedPair === 'number' ? savedPair : typeof savedPair === 'object' ? savedPair?.value ?? null : null
+  const correlationValue = correlation_matrix ? correlation_matrix.average_pairwise_correlation
+    : savedNumber(metrics, 'average_pairwise_correlation') ?? pairValue
   function item(label: string, value: number | null, kind: 'number' | 'percent' | 'pnl' = 'number') {
     if (value == null || !Number.isFinite(value)) return null
     const amount = kind === 'percent' ? value * 100 : value
@@ -346,7 +326,7 @@ function CompositionHealth({ metrics, cash, charts, sourceCount, correlation }: 
       item(text('淨盈虧', 'Net P&L'), savedNumber(cash, 'reconciled_net_pnl'), 'pnl'),
     ] },
     { title: text('分散度', 'Diversification'), rows: [
-      item(text('全期策略相關性', 'Full-period source correlation'), correlationValue),
+      item(correlation_matrix ? text('日報酬平均相關性', 'Average daily Pearson') : text('全期策略相關性', 'Full-period source correlation'), correlationValue),
     ] },
     { title: text('曝險概況', 'Exposure'), rows: [
       item(text('總曝險', 'Gross exposure'), savedNumber(metrics, 'time_weighted_gross_exposure'), 'percent'),
@@ -462,10 +442,9 @@ export function CompositionResultView({ runId, onAnalyze, onAdjust }: { runId: s
       curve={charts.error ? <p role="alert">{errorText(charts.error)}</p> : charts.data && <EquityChart charts={charts.data} result={result} />}
       benchmark={result.benchmark && <BenchmarkMetadata benchmark={result.benchmark} window={result.effective_window} />} />}
       riskReturns={<>
-        <CompositionHealth metrics={result.metrics} cash={cash} charts={charts.data} sourceCount={result.sources.length} />
-        <div className="composition-core-charts"><CompositionContributionChart result={result} />
-          {charts.data && <ResultCharts charts={charts.data} result={result} />}
-        </div>
+        <CompositionHealth result={result} cash={cash} charts={charts.data} />
+        <CompositionCorrelationMatrix key={result.run_id} result={result} pairs={charts.data?.correlations} />
+        <CompositionContributionChart result={result} />
       </>}
       records={<AuditDetails count={Object.keys(result.metrics).length}>
         <SectionCard title={text('績效明細', 'Performance breakdown')}>
@@ -521,8 +500,10 @@ function SavedAnalysisResult({ result, charts, chartError, projection, projectio
         layout={makeChartLayout({ height: 360 })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 360 }} />
       <details><summary>{text('圖表資料說明', 'Chart data')}</summary><small>{text('完整資料點', 'Full observations')} {charts.source_observations} · {text('圖上資料點', 'Display observations')} {charts.display_observations}</small></details>
       </>} />}
-      riskReturns={<CompositionHealth metrics={result.metrics} cash={result.analysis_cash_attribution}
-        charts={charts} sourceCount={result.sources.length} />}
+      riskReturns={<>
+        <CompositionHealth result={result} cash={result.analysis_cash_attribution} charts={charts} />
+        <CompositionCorrelationMatrix key={result.run_id} result={result} pairs={charts?.correlations} />
+      </>}
       records={<AuditDetails count={Object.keys(result.metrics).length}>
         <DrawdownSection data={projection} pending={projectionPending} />
         <CompositionSummaryCharts result={result} />

@@ -4,14 +4,22 @@ use chrono::{Datelike, TimeZone, Utc};
 
 use super::{alignment, contracts::*, diagnostics};
 
-/// No I/O, hidden clock, downloads, changes to component trading or sampling.
-pub fn compose(
-    input: CompositionInput,
+pub(super) struct Allocation {
+    pub aligned: alignment::Alignment,
+    pub rows: Vec<CompositionRow>,
+    pub transfers: Vec<TransferRow>,
+    cumulative_pnl: Vec<f64>,
+    total_fees: f64,
+}
+
+// Both fresh and reconfigured windows allocate once before their own diagnostics.
+pub(super) fn allocate(
+    input: &CompositionInput,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&str, usize, usize),
-) -> Result<CompositionOutput, CompositionError> {
+) -> Result<Allocation, CompositionError> {
     progress("source_validation", 0, input.sources.len());
-    alignment::validate(&input)?;
+    alignment::validate(input)?;
     if cancelled() {
         return Err(CompositionError::Cancelled);
     }
@@ -183,8 +191,19 @@ pub fn compose(
             progress("composition_accounting", index + 1, aligned.times.len());
         }
     }
+    Ok(Allocation { aligned, rows, transfers, cumulative_pnl, total_fees })
+}
+
+/// No I/O, hidden clock, downloads, changes to component trading or sampling.
+pub fn compose(
+    input: CompositionInput,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&str, usize, usize),
+) -> Result<CompositionOutput, CompositionError> {
+    let Allocation { aligned, rows, transfers, cumulative_pnl, total_fees } =
+        allocate(&input, cancelled, progress)?;
     progress("composition_statistics", 0, 1);
-    let (metrics, correlations, rolling_correlations, variance_contributions) =
+    let (metrics, correlations, correlation_matrix, rolling_correlations, variance_contributions) =
         diagnostics::analyze(&input, &aligned, &rows, cancelled)?;
     let (trades, mut trade_statistics) = diagnostics::pool_trades(
         &input.sources,
@@ -226,6 +245,7 @@ pub fn compose(
         monthly_returns,
         yearly_returns,
         correlations,
+        correlation_matrix,
         rolling_correlations,
         cumulative_sleeve_pnl: cumulative_pnl,
         total_rebalance_fees: total_fees,

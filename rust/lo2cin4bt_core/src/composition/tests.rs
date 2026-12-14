@@ -6,6 +6,9 @@ use chrono::{TimeZone, Utc};
 use super::*;
 use crate::statistics::{average_ranks, correlation, rolling_correlation};
 
+#[path = "tests_correlation.rs"]
+mod composition_correlation_matrix;
+
 #[test]
 fn signed_receivable_is_separate_from_cash_and_must_reconcile() {
     let mut v = input();

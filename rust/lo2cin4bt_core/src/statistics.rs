@@ -6,6 +6,9 @@ pub fn correlation(left: &[f64], right: &[f64]) -> Option<f64> {
     if left.len() != right.len()
         || left.len() < 2
         || left.iter().chain(right).any(|v| !v.is_finite())
+        // A rounded mean can otherwise give an exactly constant series variance.
+        || left.iter().all(|v| *v == left[0])
+        || right.iter().all(|v| *v == right[0])
     {
         return None;
     }
@@ -21,6 +24,7 @@ pub fn correlation(left: &[f64], right: &[f64]) -> Option<f64> {
     let denominator = left_variance.sqrt() * right_variance.sqrt();
     (denominator > 0.0 && denominator.is_finite())
         .then(|| (covariance / denominator).clamp(-1.0, 1.0))
+        .filter(|value| value.is_finite())
 }
 
 pub fn average_ranks(values: &[f64]) -> Vec<f64> {

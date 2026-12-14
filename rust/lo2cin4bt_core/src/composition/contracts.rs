@@ -366,6 +366,34 @@ pub struct TransferRow {
     pub cash_transfer: f64,
 }
 
+/// Indices into the ordered identities (and the overview's labelled sources).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CorrelationPair {
+    pub left: usize,
+    pub right: usize,
+    pub value: f64,
+}
+
+/// Full common UTC days only. Each drawdown is observed at a return's end.
+/// The portfolio is the constant-target-weight return series, before outer fees.
+#[derive(Debug, Clone, Serialize)]
+pub struct CorrelationMatrix {
+    pub schema_version: &'static str,
+    pub overlap_return_count: usize,
+    pub pearson: Vec<Vec<Option<f64>>>,
+    pub spearman: Vec<Vec<Option<f64>>>,
+    pub drawdown: Vec<Vec<Option<f64>>>,
+    /// Count of defined Pearson pairs with left < right, the mean's denominator.
+    pub valid_pair_count: usize,
+    pub average_pairwise_correlation: Option<f64>,
+    pub max_pairwise_correlation: Option<CorrelationPair>,
+    pub min_pairwise_correlation: Option<CorrelationPair>,
+    pub diversification_ratio: Option<f64>,
+    /// Weight concentration only, 1 / sum(w_i^2) using target weights.
+    pub effective_strategy_count: f64,
+    pub effective_strategy_count_method: &'static str,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CorrelationRow {
     pub left: usize,
@@ -430,6 +458,7 @@ pub struct CompositionOutput {
     pub monthly_returns: Vec<CalendarReturnRow>,
     pub yearly_returns: Vec<CalendarReturnRow>,
     pub correlations: Vec<CorrelationRow>,
+    pub correlation_matrix: Option<CorrelationMatrix>,
     pub rolling_correlations: Vec<RollingCorrelationRow>,
     pub cumulative_sleeve_pnl: Vec<f64>,
     pub total_rebalance_fees: f64,

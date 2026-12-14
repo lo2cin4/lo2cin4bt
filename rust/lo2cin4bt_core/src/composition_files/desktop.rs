@@ -631,7 +631,7 @@ fn parent_request(
         candidate_role(&package, "composition", "composition_manifest")?,
         Some(1),
     )?;
-    let (manifest, manifest_proof) = read_meta(root, &parent_manifest.relative_path, METADATA)?;
+    let (manifest, manifest_proof) = read_meta(root, &parent_manifest.relative_path, super::MANIFEST_LIMIT)?;
     if parent_manifest.content_hash != parent.manifest_content_hash
         || manifest_proof.content_hash != parent_manifest.content_hash
         || manifest_proof.size_bytes != parent_manifest.size_bytes
@@ -1068,7 +1068,7 @@ fn publish_package(
     let (manifest, proof) = read_meta(
         root,
         &format!("{base}/manifest.json"),
-        if analyze { 2 * METADATA } else { METADATA },
+        if analyze { super::ANALYSIS_MANIFEST_LIMIT } else { super::MANIFEST_LIMIT },
     )?;
     let manifest_schema = if analyze {
         "strategy_composition_analysis_bundle.v2"
@@ -1151,7 +1151,7 @@ fn publish_package(
     if analyze {
         for (name, limit) in [
             ("parent_package", PACKAGE_LIMIT),
-            ("parent_manifest", METADATA),
+            ("parent_manifest", super::MANIFEST_LIMIT),
         ] {
             let reference: FileRef = decode(&manifest[name])?;
             let (_, current) = read_meta(root, &reference.relative_path, limit)?;
@@ -1393,6 +1393,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn g17_composition_correlation_matrix_publish_and_relocate() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("original");
+        fs::create_dir(&repo).unwrap();
+        let mut call = json!({"repo_root":repo,"run_id":"g17","owner_pid":1,"owner_process_started_at":1.0,
+            "batch_id":"batch-g17","session_id":"session","key":"key","nonce":"a".repeat(32)});
+        let (_, root) = roots(&call).unwrap();
+        let sources = [
+            ("alpha", [0., -0.25, 0.25, 0.25], 5000),
+            ("beta", [0., -0.25, 0., 0.5], 2500),
+            ("gamma", [0., 0.25, -0.25, -0.25], 2500),
+        ].map(|(id, returns, weight)| {
+            let mut member = commit_source(&root, id, returns);
+            member["weight_bps"] = json!(weight);
+            member
+        });
+        call["job"] = json!({"schema_version":"strategy_composition_job.v1","name":"G17",
+            "sources":sources,
+            "config":{"schema_version":"strategy_composition.v1","mode":"initial_only","rebalance_schedule":null,
+                "rebalance_fee_bps":0,"risk_free_rate_annual":0.04,"rolling_window":3,"rolling_pairs":[],
+                "valuation_mode":"unconverted_return_index"}});
+        admit(call.clone()).unwrap();
+        let mut confirmation = call.clone();
+        confirmation["confirm"] = json!(true);
+        assert_eq!(admit(confirmation).unwrap()["confirmed"], true);
+        assert_eq!(run(call, &|| false, &|_| {}).unwrap()["status"], "completed");
+
+        // When testing both crates, pass a fresh, caller-owned path to the desktop
+        // test. Standalone core tests keep the entire fixture in the tempdir.
+        let moved = std::env::var_os("LO2CIN4BT_G17_FIXTURE_DIR").map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().join("G17 relocated 組合"));
+        assert!(!moved.exists());
+        fs::rename(&repo, &moved).unwrap();
+        let app = moved.join("outputs/app").canonicalize().unwrap();
+        let (package, _) = open_package(&app, "g17").unwrap();
+        for record in records(&package) {
+            let proof = reference(&app, "g17", record, None).unwrap();
+            assert!(Path::new(&proof.relative_path).is_relative());
+            verify_file(&app, &proof, &|| false).unwrap();
+        }
+        let record = candidate_role(&package, "composition", "composition_manifest").unwrap();
+        let (saved, _) = read_meta(&app, record["relative_path"].as_str().unwrap(), METADATA).unwrap();
+        let matrix = &saved["correlation_matrix"];
+        assert_eq!(matrix["overlap_return_count"], 3);
+        assert!((matrix["average_pairwise_correlation"].as_f64().unwrap() + 1./3.).abs() < 1e-12);
+        assert!((matrix["diversification_ratio"].as_f64().unwrap() - (6. + 7_f64.sqrt()) / 19_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
     fn durable_admission_commit_analysis_and_cancellation() {
         let repo = tempfile::tempdir().unwrap();
         let mut call = fixture_call(repo.path());
@@ -1487,6 +1536,11 @@ pub(crate) mod tests {
             "completed"
         );
         let (package, _) = open_package(&root, "analysis").unwrap();
+        let proof = candidate_role(&package, "composition", "composition_analysis_manifest").unwrap();
+        let (analysis, _) = read_meta(&root, proof["relative_path"].as_str().unwrap(), super::super::ANALYSIS_MANIFEST_LIMIT).unwrap();
+        assert_eq!(analysis["identities"], manifest["identities"]);
+        assert_eq!(analysis["correlation_matrix"]["overlap_return_count"], 3);
+        assert_eq!(analysis["correlation_matrix"], manifest["correlation_matrix"]);
         assert_eq!(package["workflow"], "strategy_composition_analysis");
         for record in records(&package) {
             verify_file(

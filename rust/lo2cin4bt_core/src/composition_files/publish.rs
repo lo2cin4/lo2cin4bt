@@ -215,6 +215,9 @@ fn save_composition(
         "source_file_hashes":source_hashes,"artifacts":artifacts,
         "validation":{"status":"valid","checks":["source_identity_and_hash","complete_execution_clock",
             "asset_ledger_reconciliation","actual_weight_evidence","composition_capital_reconciliation","per_valuation_trade_cash_reconciliation"]}});
+    if let Some(matrix) = &output.correlation_matrix {
+        manifest["correlation_matrix"] = json!(matrix);
+    }
     if let Some((v2, ledger)) = reconfigured {
         let role = "composition_period_cash_attribution";
         let record = write_table(
@@ -262,7 +265,7 @@ fn save_composition(
         object.insert("analysis_cash_attribution".into(), cash);
     }
     let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-    if bytes.len() > 128 * 1024 {
+    if bytes.len() as u64 > super::MANIFEST_LIMIT {
         return Err("composition manifest exceeds metadata budget".into());
     }
     let mut file = File::create(stage.path().join("manifest.json")).map_err(|e| e.to_string())?;
@@ -348,6 +351,8 @@ pub(super) fn save_analysis(
         "status":"artifacts_ready",
         "run_id":request.run_id,
         "execution_mode":"analyze_saved",
+        "identities":request.sources.iter().map(|s| &s.identity).collect::<Vec<_>>(),
+        "weights_bps":request.sources.iter().map(|s| s.weight_bps).collect::<Vec<_>>(),
         "parent":request.parent,
         "parent_package":request.parent_package,
         "parent_manifest":request.parent_manifest,
@@ -388,6 +393,9 @@ pub(super) fn save_analysis(
             "no_allocation_rerun"
         ]}
     });
+    if let Some(matrix) = &output.correlation_matrix {
+        manifest["correlation_matrix"] = json!(matrix);
+    }
     if let Some(descriptor) = &request.benchmark {
         let (benchmark, alignment) = super::benchmark::evaluate(
             root,
@@ -408,7 +416,7 @@ pub(super) fn save_analysis(
         selected_benchmark_applicability(&mut manifest);
     }
     let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-    if bytes.len() > 256 * 1024 {
+    if bytes.len() as u64 > super::ANALYSIS_MANIFEST_LIMIT {
         return Err("composition analysis manifest exceeds metadata budget".into());
     }
     let path = stage.path().join("manifest.json");

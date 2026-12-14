@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use chrono::{Datelike, TimeZone, Utc};
 
 use super::{alignment::Alignment, contracts::*};
-use crate::metrics::nav_performance;
+use crate::metrics::{nav_performance, NavPerformance};
 use crate::statistics::{
     average_ranks, correlation, lower_tail_mean, quantile, rolling_correlation, standardized_moment,
 };
@@ -11,6 +11,7 @@ use crate::statistics::{
 type Analysis = (
     BTreeMap<String, MetricValue>,
     Vec<CorrelationRow>,
+    Option<CorrelationMatrix>,
     Vec<RollingCorrelationRow>,
     Vec<MetricValue>,
 );
@@ -232,9 +233,13 @@ pub(super) fn analyze(
         },
     );
 
-    let mut returns = Vec::with_capacity(input.sources.len());
-    let mut drawdowns = Vec::with_capacity(input.sources.len());
+    let mut members = Vec::with_capacity(input.sources.len());
+    let mut daily = Vec::new();
+    let closes = super::correlation::daily_closes(aligned);
     for (i, source) in input.sources.iter().enumerate() {
+        if cancelled() {
+            return Err(CompositionError::Cancelled);
+        }
         let source_equity: Vec<f64> = aligned.indices[i]
             .iter()
             .map(|j| source.observations[*j].nav)
@@ -246,50 +251,34 @@ pub(super) fn analyze(
             input.config.risk_free_rate_annual,
         )
         .map_err(|e| CompositionError::Preflight(e.to_string()))?;
-        returns.push(perf.returns);
-        drawdowns.push(perf.drawdown);
-    }
-    let ranks: Vec<Vec<f64>> = returns.iter().map(|r| average_ranks(r)).collect();
-    let mut correlations = Vec::new();
-    for a in 0..returns.len() {
-        for b in a..returns.len() {
-            if cancelled() {
-                return Err(CompositionError::Cancelled);
-            }
-            let n = returns[a].len();
-            correlations.push(CorrelationRow {
-                left: a,
-                right: b,
-                sample_count: n,
-                pearson: corr_metric(correlation(&returns[a], &returns[b]), n),
-                spearman: corr_metric(correlation(&ranks[a], &ranks[b]), n),
-                joint_loss_frequency: MetricValue::finite(
-                    returns[a]
-                        .iter()
-                        .zip(&returns[b])
-                        .filter(|(x, y)| **x < 0.0 && **y < 0.0)
-                        .count() as f64
-                        / n as f64,
-                    "no_returns",
-                ),
-                joint_drawdown_frequency: MetricValue::finite(
-                    drawdowns[a][1..]
-                        .iter()
-                        .zip(&drawdowns[b][1..])
-                        .filter(|(x, y)| **x < 0.0 && **y < 0.0)
-                        .count() as f64
-                        / n as f64,
-                    "no_returns",
-                ),
-            });
+        members.push(perf);
+        if closes.len() >= 2 {
+            let equity: Vec<_> = closes.iter().map(|&j| source_equity[j]).collect();
+            daily.push(
+                nav_performance(
+                    &equity,
+                    (equity.len() - 1) as f64 / 365.0,
+                    365.0,
+                    input.config.risk_free_rate_annual,
+                )
+                .map_err(|e| CompositionError::Preflight(e.to_string()))?,
+            );
         }
     }
+    let correlations = pairwise(&members, cancelled)?;
+    // Reuse both the aligned returns and the existing triangular pair table on daily grids.
+    let matrix = if aligned.period == (SamplingPeriod::Fixed { seconds: 86_400 }) {
+        super::correlation::matrix(&input.sources, &members, &correlations, cancelled)?
+    } else {
+        let daily_pairs = pairwise(&daily, cancelled)?;
+        super::correlation::matrix(&input.sources, &daily, &daily_pairs, cancelled)?
+    };
     let mut rolling = Vec::new();
     for &[a, b] in &input.config.rolling_pairs {
         if cancelled() {
             return Err(CompositionError::Cancelled);
         }
-        for (i, value) in rolling_correlation(&returns[a], &returns[b], input.config.rolling_window)
+        for (i, value) in rolling_correlation(&members[a].returns, &members[b].returns, input.config.rolling_window)
             .into_iter()
             .enumerate()
         {
@@ -325,7 +314,49 @@ pub(super) fn analyze(
             )
         })
         .collect();
-    Ok((metrics, correlations, rolling, risk_contributions))
+    Ok((metrics, correlations, matrix, rolling, risk_contributions))
+}
+
+fn pairwise(
+    members: &[NavPerformance],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<CorrelationRow>, CompositionError> {
+    let ranks: Vec<Vec<f64>> = members.iter().map(|m| average_ranks(&m.returns)).collect();
+    let mut correlations = Vec::new();
+    for a in 0..members.len() {
+        for b in a..members.len() {
+            if cancelled() {
+                return Err(CompositionError::Cancelled);
+            }
+            let n = members[a].returns.len();
+            correlations.push(CorrelationRow {
+                left: a,
+                right: b,
+                sample_count: n,
+                pearson: corr_metric(correlation(&members[a].returns, &members[b].returns), n),
+                spearman: corr_metric(correlation(&ranks[a], &ranks[b]), n),
+                joint_loss_frequency: MetricValue::finite(
+                    members[a].returns
+                        .iter()
+                        .zip(&members[b].returns)
+                        .filter(|(x, y)| **x < 0.0 && **y < 0.0)
+                        .count() as f64
+                        / n as f64,
+                    "no_returns",
+                ),
+                joint_drawdown_frequency: MetricValue::finite(
+                    members[a].drawdown[1..]
+                        .iter()
+                        .zip(&members[b].drawdown[1..])
+                        .filter(|(x, y)| **x < 0.0 && **y < 0.0)
+                        .count() as f64
+                        / n as f64,
+                    "no_returns",
+                ),
+            });
+        }
+    }
+    Ok(correlations)
 }
 
 fn corr_metric(value: Option<f64>, n: usize) -> MetricValue {

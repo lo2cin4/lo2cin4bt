@@ -5879,8 +5879,8 @@ a.ghost-button { text-decoration: none; }
 .composition-health dl>div{display:flex;justify-content:space-between;gap:6px;min-height:23px;align-items:baseline}
 .composition-health dt{font-size:12px;color:var(--dim)}
 .composition-health dd{font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
-.composition-core-charts,.composition-result .composition-metric-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
-.composition-core-charts>*{min-width:0}
+.composition-result .composition-metric-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
+.composition-matrix td:hover{outline:2px solid var(--gold)}
 .composition-result .backtest-performance-board{align-items:stretch}
 .composition-audit{border:var(--edge);border-radius:8px;background:var(--bg-panel)}
 .composition-audit>summary{cursor:pointer;padding:12px 16px;color:var(--gold)}

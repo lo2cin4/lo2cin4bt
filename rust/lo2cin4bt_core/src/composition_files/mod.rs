@@ -19,6 +19,9 @@ use std::path::PathBuf;
 
 pub const CONTRACT: &str = "strategy_composition_files.v1";
 pub const ANALYSIS_CONTRACT: &str = "strategy_composition_analysis_files.v2";
+// Bound the additional 3 x 32 x 32 nullable coefficients and their summary.
+const MANIFEST_LIMIT: u64 = (128 + 80) * 1024;
+const ANALYSIS_MANIFEST_LIMIT: u64 = (256 + 80) * 1024;
 type Row = BTreeMap<String, serde_json::Value>;
 type Rows = Vec<Row>;
 

@@ -22,6 +22,7 @@ pub struct SavedAnalysisOutput {
     pub monthly_returns: Vec<CalendarReturnRow>,
     pub yearly_returns: Vec<CalendarReturnRow>,
     pub correlations: Vec<CorrelationRow>,
+    pub correlation_matrix: Option<CorrelationMatrix>,
     pub rolling_correlations: Vec<RollingCorrelationRow>,
     pub variance_contributions: Vec<MetricValue>,
     pub trades: Vec<PooledTrade>,
@@ -220,8 +221,8 @@ pub fn reconfigure(
     let (period, times, indices, rows) = if chosen.len() == 1 {
         one_common_row(&input, full.period, full.times[chosen[0]])?
     } else {
-        let aligned = super::alignment::align(&input.sources, cancelled)?;
-        let composed = super::accounting::compose(input.clone(), cancelled, progress)?;
+        let composed = super::accounting::allocate(&input, cancelled, progress)?;
+        let aligned = composed.aligned;
         transfers = composed.transfers;
         (
             aligned.period,
@@ -230,6 +231,7 @@ pub fn reconfigure(
             composed.rows,
         )
     };
+    progress("composition_statistics", 0, 1);
     let analysis = analyze_saved(
         input.clone(),
         period,
@@ -243,6 +245,7 @@ pub fn reconfigure(
         0.0,
         cancelled,
     )?;
+    progress("composition_statistics", 1, 1);
     let aligned = Alignment {
         period,
         times,
@@ -278,6 +281,7 @@ pub fn reconfigure(
         monthly_returns: analysis.monthly_returns,
         yearly_returns: analysis.yearly_returns,
         correlations: analysis.correlations,
+        correlation_matrix: analysis.correlation_matrix,
         rolling_correlations: analysis.rolling_correlations,
         cumulative_sleeve_pnl,
         total_rebalance_fees,
@@ -486,11 +490,12 @@ pub fn analyze_saved(
         indices,
     };
     input.config.risk_free_rate_annual = calculation.risk_free_rate_annual;
-    let (mut metrics, correlations, rolling_correlations, variance_contributions) =
+    let (mut metrics, correlations, correlation_matrix, rolling_correlations, variance_contributions) =
         if rows.len() == 1 {
             (
                 one_point_metrics(&rows[0], aligned.period),
                 Vec::new(),
+                super::correlation::empty(&input.sources),
                 Vec::new(),
                 Vec::new(),
             )
@@ -547,6 +552,7 @@ pub fn analyze_saved(
         monthly_returns,
         yearly_returns,
         correlations,
+        correlation_matrix,
         rolling_correlations,
         variance_contributions,
         trades,

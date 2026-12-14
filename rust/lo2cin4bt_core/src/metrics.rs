@@ -709,7 +709,7 @@ fn calc_total_return(equity: &[f64]) -> f64 {
     simple_return(equity[equity.len() - 1], equity[0])
 }
 
-fn sample_std(values: &[f64]) -> f64 {
+pub(crate) fn sample_std(values: &[f64]) -> f64 {
     if values.len() < 2 {
         return f64::NAN;
     }

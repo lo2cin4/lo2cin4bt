@@ -79,7 +79,11 @@ manifest 的 `cash_attribution` 分列金額統計、外層費用及資金核對
 
 ## 資源與啟用門檻
 
-來源上限 32；檔案入口有 128 KiB 請求／manifest、每個控制檔 16 MiB、候選索引 4 MiB／5 萬列／解碼 32 MiB、
+來源上限 32。請求上限 128 KiB，結果 manifest 上限 208 KiB，指定期間分析 manifest 上限 336 KiB，
+兩者均已預留 80 KiB 給[每日相關性矩陣](../composition/README.md#策略相關性矩陣)。
+總覽 `GET /api/app/compositions/{run_id}` 按已提交套件的相對路徑及 SHA-256 核對整份 manifest，
+再檢查矩陣大小、對稱性及配對索引。舊結果沒有矩陣時不會重算。
+每個控制檔 16 MiB、候選索引 4 MiB／5 萬列／解碼 32 MiB、
 每來源表 2 GiB／1000 萬實體列、400 萬 selected cells／128 MiB 文字、單 row group 解碼 256 MiB 限制。
 純計算核心另有 200 萬完整來源 NAV／25 萬對齊格點限制。
 超限是明確拒絕，不取摘要代替、不自動砍掉歷史。
@@ -104,5 +108,10 @@ manifest 的 `cash_attribution` 分列金額統計、外層費用及資金核對
 - 圖表保留首尾完整時間組，最多1500 NAV點、6000策略點、6000滾動配對點。
   此限量只影響顯示密度；金融指標及完整九表不截斷。
 - 使用現有本地 Plotly；離頁取消查詢、移除圖表及 query cache，不新增 CDN 或圖表框架。
+
+G17 可獨立測試核心與桌面。要跨兩個程式核對同一份正式結果，可在兩次測試設定相同的
+`LO2CIN4BT_G17_FIXTURE_DIR`，指定與系統暫存目錄同一磁碟、尚未存在的測試資料夾。
+先跑核心測試，發布並搬移合成組合，再跑桌面測試，核對總覽回應及竄改後的拒絕行為。
+指定目錄會保留測試結果，請放在原始碼目錄以外。
 
 請參閱[原生測試](tests.rs)、[前端測試](../../../../plotter/web/e2e/composition.spec.ts)及[免安裝版驗證](../../../../scripts/README.md#verify-the-portable-zip)。

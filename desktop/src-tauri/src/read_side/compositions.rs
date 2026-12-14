@@ -1,3 +1,4 @@
+mod correlation;
 mod metrics_export;
 mod sources;
 
@@ -245,7 +246,8 @@ impl Saved {
         };
         let record = candidate_record(&package, &candidate, role)?;
         if record["row_count"] != 1
-            || record["size_bytes"].as_u64()? > (if analysis { 256 } else { 128 }) * 1024
+            // Reserve 80 KiB for up to three 32 x 32 matrices and their summary.
+            || record["size_bytes"].as_u64()? > ((if analysis { 256 } else { 128 }) + 80) * 1024
         {
             return None;
         }
@@ -266,6 +268,9 @@ impl Saved {
             || body["validation"]["status"] != "valid"
         {
             return None;
+        }
+        if let Some(matrix) = body.get("correlation_matrix") {
+            correlation::validate(matrix, &body, analysis)?;
         }
         let artifacts = body["artifacts"].as_object()?;
         let expected = if analysis { ANALYSIS_ROLES } else { ROLES };

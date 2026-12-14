@@ -183,7 +183,7 @@ pub fn load(
     {
         return Err("saved composition result package identity mismatch".into());
     }
-    let (manifest_value, manifest_bytes) = read_json(root, &request.parent_manifest, 128 * 1024)?;
+    let (manifest_value, manifest_bytes) = read_json(root, &request.parent_manifest, super::MANIFEST_LIMIT)?;
     if hash_bytes(&manifest_bytes) != request.parent.manifest_content_hash
         || output_identity(&manifest_value)? != request.parent.composition_output_hash
     {

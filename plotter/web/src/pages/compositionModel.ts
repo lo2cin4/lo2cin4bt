@@ -67,7 +67,23 @@ export type CompositionJob = {
   };
   sources: { identity: SourceIdentity; weight_bps: number }[]
 }
+type CorrelationPair = { left: number; right: number; value: number }
+export type CorrelationMatrix = {
+  schema_version: 'composition_correlation_matrix.v1'
+  pearson: (number | null)[][]
+  spearman: (number | null)[][]
+  drawdown: (number | null)[][]
+  overlap_return_count: number
+  valid_pair_count: number
+  average_pairwise_correlation: number | null
+  max_pairwise_correlation: CorrelationPair | null
+  min_pairwise_correlation: CorrelationPair | null
+  diversification_ratio: number | null
+  effective_strategy_count: number
+  effective_strategy_count_method: '1 / sum(w_i^2)'
+}
 export type CompositionResult = {
+  correlation_matrix?: CorrelationMatrix | null
   schema_version?: 'strategy_composition_bundle.v1' | 'strategy_composition_bundle.v2';
   execution_mode?: 'reconfigure_new'; requested_window?: CompositionWindow; effective_window?: CompositionWindow;
   calculation?: CompositionCalculation; boundary_trade_policy?: string;
@@ -86,6 +102,7 @@ export type CompositionResult = {
   benchmark?: CompositionBenchmarkSummary
 }
 export type CompositionAnalysisResult = {
+  correlation_matrix?: CorrelationMatrix | null
   schema_version: 'strategy_composition_analysis_bundle.v2'; execution_mode: 'analyze_saved';
   run_id: string; name: string; metric_contract_version: string;
   metrics: Record<string, Metric>; metric_definitions: Record<string, MetricDefinition>;
@@ -104,7 +121,7 @@ export type CompositionPublicResult = CompositionResult | CompositionAnalysisRes
 export type CompositionCharts = {
   equity: Record<string, number | null>[]; sleeves: Record<string, number>[];
   benchmark?: Record<string, number | string | boolean | null>[];
-  correlations: Record<string, Cell>[]; rolling: Record<string, Cell>[];
+  correlations: Record<string, Cell | Metric>[]; rolling: Record<string, Cell>[];
   source_observations: number; display_observations: number; sampled: boolean
 }
 
