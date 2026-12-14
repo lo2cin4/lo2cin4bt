@@ -1,4 +1,4 @@
-import { DrawdownChart, DrawdownSummary, MonthlyReturnHeatmap, TradeSummary } from './BacktestAnalysisVisuals'
+import { DrawdownChart, DrawdownSummary, equityPlotStyle, MonthlyReturnHeatmap, TradeSummary } from './BacktestAnalysisVisuals'
 import {metricTone,pnlTone,signedDifference} from './metricPresentation'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -492,7 +492,6 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
       && ratio(stats.maximum_drawdown) && ratio(stats.total_simple_return) && count(stats.recovery_segment_count) && count(stats.recovered_segment_count) && integer(stats.longest_observed_duration_ns)
       : stats === null && typeof report.reason === 'string' && report.reason.length > 0)
   const monthlyCalendar = savedMonthlyCalendar(valid && report.available ? report.months : [])
-  const monthLabels = Array.from({length:12}, (_,index) => text((index + 1) + '月', ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][index]))
   const equityUnit = report?.public_value_basis === 'index_base_100'
     ? text('指數點','index points') : account.identity.base_currency
   const amount = (value: unknown) => displayDecimal(exactPerpetualAmount(value,account.scales.money_scale)) + ' ' + equityUnit
@@ -561,7 +560,7 @@ export function NativeEquityReportCard({query,account,summaryOnly=false,runId,ca
         <div className="data-table-wrap" style={{maxHeight:'28rem',overflow:'auto'}}><table className="data-table recovery-timeline-table"><thead><tr><th>{text('前高時間','Peak time')}</th><th>{text('恢復／觀察終點','Recovery / observed end')}</th><th>{text('持續時間','Duration')}</th><th>{text('狀態','Status')}</th></tr></thead><tbody>{report.recovery_segments.map(segment=><tr key={segment.peak_row_index}><td title={time(segment.peak_time_ns)+' · '+segment.peak_time_ns+' ns'}>{ledgerDisplayValue('observation_time_ns',segment.peak_time_ns,account.scales,language).split(' ')[0]}</td><td title={time(segment.status==='open'?segment.observed_until_time_ns:segment.recovery_time_ns??'')}>{segment.status === 'open' ? ledgerDisplayValue('observation_time_ns',segment.observed_until_time_ns,account.scales,language).split(' ')[0] : segment.recovery_time_ns ? ledgerDisplayValue('observation_time_ns',segment.recovery_time_ns,account.scales,language).split(' ')[0] : '—'}</td><td title={segment.duration_ns+' ns'}>{readableRecoveryDuration(segment.duration_ns,language)}</td><td><span className="semantic-badge">{segment.status === 'open' ? text('尚未恢復','Open') : text('已恢復','Recovered')}</span></td></tr>)}</tbody></table></div>
         </details>
         <h3>{text('月度報酬','Monthly returns')} <InfoHint label={text('月度報酬範圍','Monthly return coverage')} body={text('每格沿用保存報告的報酬，只涵蓋格內列出的首末交易日期。＊表示局部期間，尚未證明完整日曆月覆蓋。缺月留空；日期與淨值可在下方明細查看。','Each cell uses the saved report return and covers only its listed first and last trading dates. * marks partial coverage, not a verified full calendar month. Missing months stay blank; dates and equity remain in the details below.')} /></h3>
-        {report.months.length ? <div data-testid="equity-report-monthly-heatmap"><MonthlyReturnHeatmap language={language} years={monthlyCalendar.years} months={monthLabels} values={monthlyCalendar.z}
+        {report.months.length ? <div data-testid="equity-report-monthly-heatmap"><MonthlyReturnHeatmap language={language} years={monthlyCalendar.years} values={monthlyCalendar.z}
           labels={monthlyCalendar.cells.map(row=>row.map(period=>period && period.simple_return !== null ? percent(period.simple_return,period.reason)+'＊' : ''))}
           hover={monthlyCalendar.cells.map(row=>row.map(period=>period ? `${escapePlotlyText(period.period)}<br>${escapePlotlyText(percent(period.simple_return,period.reason))}<br>${escapePlotlyText(text('局部期間','Partial period'))}<br>${escapePlotlyText(period.first_session_label)} → ${escapePlotlyText(period.last_session_label)}` : ''))}
           onRendered={()=>setRenderedMonths(report)} onError={()=>setFailedReport(report)} /></div>
@@ -924,7 +923,7 @@ export function PerpetualBacktestSections({ runId, candidateId, detail, language
           layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:indexBasis
             ? text('策略淨值指數（起點 100）', 'Strategy Equity Index (Base 100)')
             : text('帳戶淨值','Account equity') + ' (' + currency + ')',yaxis:{type:displayedScale}})}
-          config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}} />
+          config={plotConfig} className="plot-card" useResizeHandler style={equityPlotStyle} />
           : !seriesQuery.isFetching && !seriesQuery.error ? <p>{text('未提供資金曲線。', 'Equity curve not provided.')}</p> : null}
       </div>
     </SectionCard>

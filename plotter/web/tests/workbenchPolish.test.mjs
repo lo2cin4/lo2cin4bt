@@ -47,7 +47,8 @@ test('the sidebar identifies the lifetime membership and both free groups in eac
   let language = 'en'
   const { AppShell } = load('components/AppShell.tsx', {
     react: { lazy: React.lazy, Suspense: React.Suspense, useCallback: fn => fn, useEffect: noop, useLayoutEffect: noop, useRef: () => ({}), useState },
-    '@tanstack/react-query': { useIsFetching: () => 0 },
+    '@tanstack/react-query': { useIsFetching: () => 0, useQuery: () => ({}) },
+    '../api': { api: {} },
     '../routing': { Link: passthrough, useRouterState: () => '/' },
     '../memberEmbed': { memberEmbed: true },
     '../store': { useAppStore: select => select({ language }) },
@@ -62,23 +63,49 @@ test('the sidebar identifies the lifetime membership and both free groups in eac
   assert.equal(declarations('.sidebar-promotion :is(.sidebar-cta-kicker,.sidebar-cta-copy,.sidebar-cta-community-title)').display, undefined)
 })
 
-test('the Run Center link shows a spinner only while batches are active', () => {
-  let count = 2
+function sidebarActivity(batches, language = 'zh-Hant') {
   const { AppShell } = load('components/AppShell.tsx', {
     react: { lazy: React.lazy, Suspense: () => null, useCallback: fn => fn, useEffect: noop, useLayoutEffect: noop, useRef: () => ({}), useState },
     '@tanstack/react-query': {
       useIsFetching: () => 0,
-      useQuery: ({ select }) => ({ data: select({ resource_snapshot: { active_batch_count: count } }) }),
+      useQuery: ({ select }) => ({ data: select({ active_batches: batches, resource_snapshot: { active_batch_count: batches.length } }) }),
     },
     '../api': { api: {} },
     '../routing': { Link: ({ to, children }) => React.createElement('a', { href: to }, children), useRouterState: () => '/metrics' },
-    '../store': { useAppStore: select => select({ language: 'zh-Hant' }) },
+    '../store': { useAppStore: select => select({ language }) },
     '../i18n': copy,
   })
-  const render = () => renderToStaticMarkup(AppShell({}))
-  assert.match(render(), /href="\/run-center">執行中心<span class="nav-spinner" role="status" aria-label="執行中"/)
-  count = 0
-  assert.doesNotMatch(render(), /nav-spinner/)
+  const html = renderToStaticMarkup(AppShell({}))
+  const links = [...html.matchAll(/<a href="([^"]+)">(.*?)<\/a>/g)]
+  return { html, running: links.filter(([, , content]) => content.includes('nav-spinner')).map(([, to]) => to) }
+}
+
+const runningBatch = module => ({ module, status: 'running' })
+
+test('only Run Center spins for backtests, WFA, matrices, replays and other general jobs', () => {
+  for (const module of ['autorunner', 'wfa', 'mixed', 'parameter_matrix', 'selected_replay', 'other']) {
+    const { html, running } = sidebarActivity([runningBatch(module), { module: 'composition', status: 'queued' }])
+    assert.deepEqual(running, ['/run-center'], module)
+    assert.match(html, /href="\/run-center">執行中心<span class="nav-spinner" role="status" aria-label="執行中"/)
+  }
+})
+
+test('only Strategy Allocation spins for a composition or its saved analysis', () => {
+  for (const module of ['composition', 'composition_analysis']) {
+    const { html, running } = sidebarActivity([runningBatch(module), { module: 'wfa', status: 'queued' }], 'en')
+    assert.deepEqual(running, ['/compositions'], module)
+    assert.match(html, /class="nav-spinner" role="status" aria-label="Running"/)
+  }
+})
+
+test('each running page gets one ring and idle navigation has none', () => {
+  const { html, running } = sidebarActivity(['wfa', 'composition', 'autorunner'].map(runningBatch))
+  assert.deepEqual(running, ['/run-center', '/compositions'])
+  assert.equal(html.match(/nav-spinner/g).length, 2)
+  assert.doesNotMatch(sidebarActivity([]).html, /nav-spinner/)
+  assert.doesNotMatch(sidebarActivity([{ module: 'composition', status: 'queued' }]).html, /nav-spinner/)
+  const ring = declarations('.nav-spinner')
+  assert.deepEqual([ring.width, ring.height, ring['border-top-color']], ['14px', '14px', 'var(--gold-soft)'])
 })
 
 test('a pathname change resets main and document scroll before paint without resetting query changes', () => {
@@ -94,6 +121,8 @@ test('a pathname change resets main and document scroll before paint without res
         previous = deps
       },
     },
+    '@tanstack/react-query': { useQuery: () => ({}) },
+    '../api': { api: {} },
     '../routing': { Link: passthrough, useRouterState: ({ select }) => select({ location }) },
     '../store': { useAppStore: select => select({ language: 'en' }) },
     '../i18n': copy,

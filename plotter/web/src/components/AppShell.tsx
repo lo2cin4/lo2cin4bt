@@ -21,8 +21,14 @@ const NAV_ITEMS = [
   { to: '/run-center', labelKey: 'nav.runCenter' },
   { to: '/metrics', labelKey: 'nav.metrics' },
   { to: '/wfa', labelKey: 'nav.walkForward', compactLabelKey: 'nav.walkForwardCompact' },
-  { to: '/compositions', labelKey: 'nav.compositions', compactLabelKey: 'nav.compositionsCompact' },
+  { to: '/compositions', labelKey: 'nav.compositions', compactLabelKey: 'nav.compositionsCompact', modules: ['composition', 'composition_analysis'] },
 ] as const
+
+// The scheduler also lists queued batches. Run Center owns modules without a dedicated page.
+function runningNavItems({ active_batches }: { active_batches: { module: string; status: string }[] }) {
+  return active_batches?.filter(batch => batch.status === 'running').map(({ module }) =>
+    NAV_ITEMS.find(item => 'modules' in item && item.modules.some(name => name === module))?.to ?? '/run-center')
+}
 
 // These query families are driven by scheduled polling, even when first mounted.
 const pollingQuery = /^(live-status|composition-batch|selected-replay-batch)$/
@@ -31,19 +37,6 @@ const LEFT_SIDEBAR_KEY = 'lo2cin4bt.sidebar.open'
 function AppLoadingProgress() {
   const fetching = useIsFetching({ predicate: query => !pollingQuery.test(String(query.queryKey[0])) })
   return <div className="app-loading-progress" data-active={fetching > 0} aria-hidden="true" />
-}
-
-function RunCenterActivity({ pathname, label }: { pathname: string; label: string }) {
-  const { data: running } = useQuery({
-    queryKey: ['live-status'],
-    queryFn: api.liveStatus,
-    // Command Center and Run Center already refresh this cache entry.
-    enabled: pathname !== '/' && pathname !== '/run-center',
-    staleTime: 1000,
-    refetchInterval: 2000,
-    select: live => (live.resource_snapshot?.active_batch_count ?? live.active_batches?.length) > 0,
-  })
-  return running ? <span className="nav-spinner" role="status" aria-label={label} /> : null
 }
 
 export function AppShell({ children }: PropsWithChildren) {
@@ -70,6 +63,16 @@ export function AppShell({ children }: PropsWithChildren) {
   })
   const [copilotResizing, setCopilotResizing] = useState(false)
   const t = useCopy(language)
+  const showActivity = sidebarOpen && !memberEmbed
+  const { data: running } = useQuery({
+    queryKey: ['live-status'],
+    queryFn: api.liveStatus,
+    // Command Center and Run Center already refresh this cache entry.
+    enabled: showActivity && pathname !== '/' && pathname !== '/run-center',
+    staleTime: 1000,
+    refetchInterval: 2000,
+    select: runningNavItems,
+  })
 
   const handleCopilotWidthChange = (nextWidth: number) => {
     const clamped = Math.max(320, Math.min(640, Math.round(nextWidth)))
@@ -181,8 +184,8 @@ export function AppShell({ children }: PropsWithChildren) {
                 <span className="nav-label-full">{t(item.labelKey)}</span>
                 <span className="nav-label-compact">{t(item.compactLabelKey)}</span>
               </> : t(item.labelKey)}
-              {item.to === '/run-center' && showSidebar && !memberEmbed &&
-                <RunCenterActivity pathname={pathname} label={t('commandCenter.running')} />}
+              {showActivity && running?.includes(item.to) &&
+                <span className="nav-spinner" role="status" aria-label={t('commandCenter.running')} />}
             </Link>
           ))}
         </nav>

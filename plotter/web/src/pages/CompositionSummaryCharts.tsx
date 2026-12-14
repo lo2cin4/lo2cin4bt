@@ -7,13 +7,14 @@ import { Plot } from '../components/LazyPlot'
 import { SectionCard } from '../components/SectionCard'
 import { useCompositionCopy } from './CompositionControls'
 import { calendarMatrix } from './compositionModel'
-import type { CalendarRow, CompositionAnalysisResult, CompositionResult } from './compositionModel'
+import type { CalendarRow, CompositionPublicResult, CompositionResult } from './compositionModel'
 
-export function CompositionSummaryCharts({ result }: { result: CompositionResult | CompositionAnalysisResult }) {
+export function CompositionSummaryCharts({ result }: { result: CompositionPublicResult }) {
   const text = useCompositionCopy()
   const language = useAppStore(state => state.language)
   const analysis = result.schema_version === 'strategy_composition_analysis_bundle.v2'
-  const calendar = useQuery({ queryKey: ['composition-calendar-all', result.run_id], enabled: !analysis && Boolean(result.tables.composition_calendar), gcTime: 0,
+  const loadCalendar = !analysis && Boolean(result.tables.composition_calendar)
+  const calendar = useQuery({ queryKey: ['composition-calendar-all', result.run_id], enabled: loadCalendar, gcTime: 0,
     queryFn: async ({ signal }) => {
       const first = await api.compositionTable(result.run_id, 'composition_calendar', 1, 50, signal)
       const pages = Math.ceil(first.total_rows / first.page_size)
@@ -24,19 +25,31 @@ export function CompositionSummaryCharts({ result }: { result: CompositionResult
     ? [...result.monthly_returns.map(row => ({ ...(row as CalendarRow), kind: 'monthly' })), ...result.yearly_returns.map(row => ({ ...(row as CalendarRow), kind: 'yearly' }))]
     : calendar.data || []
   const matrix = calendarMatrix(rows)
+  const monthly = matrix.months.map((_, month) => matrix.z.map(year => year[month]))
   const yearly = rows.filter(row => row.kind === 'yearly' && typeof row.period === 'string')
+  const hasMonths = matrix.years.length > 0
+  const hasYears = yearly.length > 0
+  const pending = loadCalendar && calendar.isPending
   return <SectionCard title={text('每月及每年報酬', 'Monthly and annual returns')}>
     {calendar.error && <p role="alert">{text('無法讀取完整日曆資料。', 'Unable to read complete calendar data.')}</p>}
-    {!analysis && Boolean(result.tables.composition_calendar) && calendar.isPending && <p role="status" className="inline-loading">{text('載入日曆資料…', 'Loading calendar data…')}</p>}
-    {(matrix.years.length > 0 || yearly.length > 0) && <div className="composition-calendar">
-      {matrix.years.length > 0 && <section>
+    {pending && <p role="status" className="inline-loading">{text('載入日曆資料…', 'Loading calendar data…')}</p>}
+    {!hasMonths && !hasYears && !calendar.error && !pending && <p>{text('未提供', 'Not provided')}</p>}
+    {(hasMonths || hasYears) && <div className={hasMonths && hasYears ? 'composition-calendar two-column-chart-grid' : 'composition-calendar'}>
+      {hasMonths && <section>
         <h3>{text('月度報酬', 'Monthly returns')}</h3>
-        <MonthlyReturnHeatmap language={language} years={matrix.years} months={matrix.months} values={matrix.months.map((_, month) => matrix.z.map(year => year[month]))} />
+        <MonthlyReturnHeatmap language={language} years={matrix.years} values={monthly}
+          labels={monthly.map(row => row.map(value => value == null ? '' : `${(value * 100).toFixed(2)}%`))} />
       </section>}
-      {yearly.length > 0 && <section>
+      {hasYears && <section>
         <h3>{text('年度報酬', 'Annual returns')}</h3>
-        <Plot data={[{ type: 'bar', x: yearly.map(row => String(row.period)), y: yearly.map(row => row.net_return), marker: { color: '#e8b97d' }, hovertemplate: '%{x}: %{y:.2%}<extra></extra>' }]}
-          layout={makeChartLayout({ autosize: true, xaxis: { type: 'category' }, yaxis: { tickformat: '.0%' } })} config={plotConfig} useResizeHandler style={{ width: '100%', height: 360 }} />
+        <Plot data={[{
+          type: 'bar', x: yearly.map(row => String(row.period)), y: yearly.map(row => row.net_return),
+          marker: { color: yearly.map(row => typeof row.net_return === 'number' && row.net_return < 0 ? '#ff9b8d' : '#e8b97d') },
+          hovertemplate: '%{x}: %{y:.2%}<extra></extra>',
+        }]} layout={makeChartLayout({
+          autosize: true, xTitle: text('年份', 'Year'), yTitle: text('報酬', 'Return'),
+          xaxis: { type: 'category' }, yaxis: { tickformat: '.0%' },
+        })} config={plotConfig} className="plot-card" useResizeHandler style={{ width: '100%', height: '360px' }} />
       </section>}
     </div>}
   </SectionCard>

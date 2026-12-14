@@ -32,8 +32,11 @@ test('complete Rust result renders, all rows remain pageable, charts release on 
   await page.goto(`/compositions?runId=${saved.run_id}`)
   const result = page.getByTestId('composition-result')
   await expect(result).toContainText('已驗證測試組合')
-  // The initially expanded plots are the equity curve and the contribution bars.
-  await expect(result.locator('.js-plotly-plot')).toHaveCount(2)
+  await expect(result.locator('.composition-audit')).toHaveJSProperty('open', false)
+  await expect(result.locator('.cash-performance-curve .js-plotly-plot')).toBeVisible()
+  await expect(result.locator('.section-card').filter({ hasText: '回撤與風險' }).locator('.js-plotly-plot')).toBeVisible()
+  await expect(result.locator('.composition-calendar .js-plotly-plot')).toHaveCount(2)
+  await expect(result.locator('.section-card').filter({ hasText: '各策略的盈虧貢獻' }).locator('.js-plotly-plot')).toBeVisible()
   const matrix = result.getByRole('table', { name: /策略相關性矩陣/ })
   await expect(matrix).toBeVisible()
   await result.getByRole('button', { name: /Spearman/ }).click()

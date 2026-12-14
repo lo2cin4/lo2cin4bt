@@ -26,7 +26,7 @@ const DEFINITION: &str = "formula_id unit basis definition cost_scope sample_bas
 const ROOT: &str = "schema_version status run_id validation config identities weights_bps
     source_currencies aligned_period start_time_ms end_time_ms observation_count metrics
     metric_contract_version metric_definitions cumulative_sleeve_pnl total_rebalance_fees
-    variance_contributions trade_statistics cash_attribution source_file_hashes artifacts";
+    variance_contributions correlation_matrix trade_statistics cash_attribution source_file_hashes artifacts";
 const V2: &str = "analysis_cash_attribution analysis_trade_statistics analysis_metric_namespaces
     boundary_trade_policy calculation consumed_parent_roles correlations effective_window
     excluded_first_row_rebalance_fee execution_mode initial_allocation_fee_policy interval_boundary

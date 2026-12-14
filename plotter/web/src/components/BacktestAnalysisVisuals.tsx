@@ -6,6 +6,8 @@ type Callbacks = { onRendered?: () => void; onError?: () => void }
 type Language = 'en' | 'zh-Hant'
 type DisplayMetric = { label: ReactNode; value: ReactNode; tone?: string; testId?: string }
 
+export const equityPlotStyle = { width: '100%', height: '320px' }
+
 export function DrawdownSummary({maximum,opening,terminal,period,average,recovery}:{
   maximum:DisplayMetric; opening:DisplayMetric; terminal:DisplayMetric; period:DisplayMetric; average:DisplayMetric; recovery:DisplayMetric
 }) {
@@ -36,11 +38,12 @@ export function DrawdownChart({ x, y, hoverText, range, trough, language, timeLa
 }
 
 export function MonthlyReturnHeatmap({years,months,values,labels,hover,language,onRendered,onError}:Callbacks & {
-  years:string[]; months:string[]; values:Array<Array<number|null>>; labels?:string[][]; hover?:string[][]; language:Language
+  years:string[]; months?:string[]; values:Array<Array<number|null>>; labels?:string[][]; hover?:string[][]; language:Language
 }) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
+  const monthLabels = months ?? ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].map((name, i) => text(`${i + 1}月`, name))
   return <Plot onInitialized={onRendered} onUpdate={onRendered} onError={onError}
-    data={[{type:'heatmap',x:years,y:months,z:values,text:labels,hovertext:hover,
+    data={[{type:'heatmap',x:years,y:monthLabels,z:values,text:labels,hovertext:hover,
       hovertemplate:hover?'%{hovertext}<extra></extra>':`%{y} %{x}<br>${text('報酬','Return')} %{z:.1%}<extra></extra>`,
       texttemplate:labels && years.length<=6?'%{text}':'',hoverongaps:false,zmid:0,
       colorscale:[[0,'#ff9b8d'],[0.5,'#1b1d26'],[1,'#7ae0a4']],colorbar:{tickformat:'.0%',title:{text:text('報酬','Return')}}}]}

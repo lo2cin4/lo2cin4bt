@@ -250,6 +250,11 @@ impl Api {
             assert_eq!(grid[0][1], grid[1][0]);
         }
         assert_eq!(diagnostics["average_pairwise_correlation"], diagnostics["pearson"][0][1]);
+        let export = self.get(&format!("compositions/{run}/export")).await;
+        assert_eq!(export["surface"], "export");
+        assert_eq!(export["run_id"], run);
+        assert_eq!(export["metric_values"]["metrics.total_return"], result["metrics"]["total_return"]);
+        assert!(export.get("correlation_matrix").is_none());
         println!("Backtest, matrix, WFA, composition and 2x2 Pearson, Spearman and drawdown matrices passed ({} daily returns)", diagnostics["overlap_return_count"]);
         let identity = &single["identity"];
         let capture = self

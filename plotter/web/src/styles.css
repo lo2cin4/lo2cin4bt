@@ -5894,8 +5894,7 @@ a.ghost-button { text-decoration: none; }
 .composition-result .composition-allocation-key a{color:var(--ink);text-decoration:none}
 .composition-result .composition-allocation-key a:is(:hover,:focus-visible){color:var(--gold);text-decoration:underline}
 .composition-result-period{font-variant-numeric:tabular-nums}
-.composition-calendar{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:10px}
-.composition-calendar>section{min-width:0;border:var(--edge);border-radius:6px;padding:12px}
+.composition-calendar>section{min-width:0}
 .composition-calendar h3{font-size:15px;color:var(--gold);margin:0 0 8px}
 
 .app-loading-progress {

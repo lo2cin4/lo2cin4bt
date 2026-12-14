@@ -1,6 +1,6 @@
 import { AveragePnlChart } from '../components/AveragePnlChart'
 import { SharedReturnHistogram } from '../components/PerpetualPercentageAnalysis'
-import { DrawdownChart, DrawdownSummary, MonthlyReturnHeatmap, TradeSummary } from '../components/BacktestAnalysisVisuals'
+import { DrawdownChart, DrawdownSummary, equityPlotStyle, MonthlyReturnHeatmap, TradeSummary } from '../components/BacktestAnalysisVisuals'
 import { SharedTradeOutcome } from '../components/SharedTradeOutcome'
 import type { ReactNode } from 'react'
 import { BacktestIdentity, BacktestPerformance, BacktestReportLayout } from '../components/BacktestReportLayout'
@@ -1267,8 +1267,7 @@ function PortfolioBacktestDetail({
   }).filter((row: any) => row.year !== null && row.month !== null)
   const yearlyReturnRows = detail.yearly_return_rows || []
   const monthlyYears = Array.from(new Set<number>(monthlyReturnRows.map((row: any) => Number(row.year)))).sort((left, right) => left - right)
-  const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  const monthlyHeatmapZ = monthLabels.map((_, monthIndex) =>
+  const monthlyHeatmapZ = Array.from({ length: 12 }, (_, monthIndex) =>
     monthlyYears.map((year) => {
       const row = monthlyReturnRows.find((item: any) => item.year === year && item.month === monthIndex + 1)
       return row?.return ?? null
@@ -1465,7 +1464,7 @@ function PortfolioBacktestDetail({
         {monthlyReturnRows.length || yearlyReturnRows.length ? (
           <div className="two-column-chart-grid">
             {monthlyReturnRows.length ? (
-              <MonthlyReturnHeatmap language={language} years={monthlyYears.map(String)} months={monthLabels} values={monthlyHeatmapZ} />
+              <MonthlyReturnHeatmap language={language} years={monthlyYears.map(String)} values={monthlyHeatmapZ} />
             ) : (
               <MissingState message={bt('這份結果沒有月度報酬列。', 'This result has no monthly return rows.')} />
             )}
@@ -2019,7 +2018,7 @@ function CashNativePerformance({detail,overview,runId,candidateId,language}:{det
 <div className="chart-toolbar"><span className="muted">{text('帳戶幣別','Account currency')}: {link.currency}</span>{pair && <BenchmarkToggleButton visible={visible} onChange={setVisible} language={language} />}{series && <span className="chart-metadata" data-testid="cash-nav-sampling">{text('涵蓋完整期間','Full period covered')} <InfoHint label={text('曲線顯示','Curve display')} body={text(`完整曲線 ${link.curve_row_count} 點，畫面 ${series.x.length} 點；顯示取樣不改變保存績效。取樣方式：${series.sampling.mode}。`,`Full curve: ${link.curve_row_count} points; displayed: ${series.x.length}. Display sampling does not change saved performance. Method: ${series.sampling.mode}.`)} /></span>}</div>
       {query.isFetching?<p className="inline-loading">{text('載入淨值曲線…',"Loading account value…")}</p>:query.error || query.data && !seriesValid?<p role="alert" className="page-error" data-testid="cash-nav-error">{text("帳戶淨值資料未通過核對，暫不繪製曲線。","Account value data failed verification; the curve is not shown.")}</p>:null}
       {series ? <div data-testid="cash-native-nav"><Plot data={pair ? pairedAccountTraces(pair,link.money_scale,language,visible) : [{type:'scatter',mode:'lines',name:text("帳戶淨值","Account value"),x:series.x,y:series.y}]}
-        layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值（','Account value (')+link.currency+text('）',')')})} config={plotConfig} className="plot-card" useResizeHandler style={{width:'100%',height:'320px'}}/>
+        layout={makeChartLayout({xTitle:text('時間','Time'),yTitle:text('帳戶淨值（','Account value (')+link.currency+text('）',')')})} config={plotConfig} className="plot-card" useResizeHandler style={equityPlotStyle}/>
 </div>:null}
 </SectionCard> : null} benchmark={valid && link?.available ? <AccountBenchmarkSummary detail={detail} strategy={row} runId={runId} candidateId={candidateId} language={language} /> : null} />
 }

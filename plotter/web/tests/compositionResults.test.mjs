@@ -7,6 +7,8 @@ import React from 'react'
 import * as jsx from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import * as frontendTruth from '../src/frontendTruth.js'
+import * as compositionModel from '../src/pages/compositionModel.ts'
 
 const panelCode = ts.transpileModule(fs.readFileSync(new URL('../src/pages/CompositionCorrelationMatrix.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -108,44 +110,61 @@ test('Traditional Chinese matrix preserves unavailable summaries', () => {
   assert.doesNotMatch(html, />0\.00</)
 })
 
+function renderResult(result, { language = 'en', charts, projection, calendar } = {}) {
+  const plots = []
+  const queries = {
+    'composition-result': result, 'composition-charts': charts,
+    'composition-saved-projection': projection, 'composition-calendar-all': calendar,
+  }
+  const dependencies = {
+    react: React, 'react/jsx-runtime': jsx,
+    '@tanstack/react-query': { useQuery: ({ queryKey, enabled }) => ({ data: enabled === false ? undefined : queries[queryKey[0]], isPending: false, error: null }) },
+    '../api': { api: { compositionDownload: (run, role) => `/api/app/compositions/${run}/tables/${role}/download` }, AppApiError: class extends Error {} },
+    '../frontendTruth.js': frontendTruth,
+    './compositionModel': compositionModel,
+    '../store': { useAppStore: select => select({ language }) },
+    '../routing': { Link: ({ children }) => React.createElement('a', {}, children) },
+    '../memberEmbed': { memberEmbed: false },
+    './CompositionControls': { useCompositionCopy: () => (zh, en) => language === 'en' ? en : zh, CompositionPagination: () => null },
+    './CompositionMetricExportControls': { CompositionMetricExportControls: () => React.createElement('button', {}, 'Export') },
+    './CompositionCorrelationMatrix': loadMatrix(React, language),
+    '../components/AveragePnlChart': { AveragePnlChart: () => null },
+    '../components/InfoHint': { InfoHint: () => null },
+    '../components/SharedTradeOutcome': { SharedTradeOutcome: () => null },
+    '../components/PerpetualPercentageAnalysis': { SharedReturnHistogram: () => null },
+    '../components/PerpetualTradeAnalysisCharts': { SharedProfitCurve: () => null },
+  }
+  // Render the report and its chart components, capturing only the Plotly boundary.
+  dependencies['./LazyPlot'] = dependencies['../components/LazyPlot'] = {
+    Plot: props => { plots.push(props); return React.createElement('div', { className: props.className }) },
+  }
+  function load(path) {
+    const source = fs.readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    })
+    const exports = {}
+    vm.runInNewContext(outputText, { exports, require: key => { assert.ok(key in dependencies, key); return dependencies[key] } })
+    return exports
+  }
+  dependencies['../chartTheme'] = load('chartTheme.ts')
+  dependencies['./SectionCard'] = dependencies['../components/SectionCard'] = load('components/SectionCard.tsx')
+  for (const name of ['BacktestAnalysisVisuals', 'BacktestReportLayout', 'StrategyPerformanceMetrics']) {
+    dependencies['../components/' + name] = load('components/' + name + '.tsx')
+  }
+  dependencies['./CompositionSummaryCharts'] = load('pages/CompositionSummaryCharts.tsx')
+  const { CompositionResultView } = load('pages/CompositionResultView.tsx')
+  const html = renderToStaticMarkup(React.createElement(CompositionResultView, { runId: result.run_id }))
+  return { html, plots }
+}
+
 const freezePath = process.env.LO2CIN4BT_ANALYSIS_FREEZE
 const freeze = freezePath ? JSON.parse(fs.readFileSync(freezePath, 'utf8')) : null
 for (let index = 0; index < 5; index++) test(`frozen result ${index} renders exact namespaces, definitions and UTC metadata`, { skip: !freeze }, () => {
   const sample = freeze.samples[index], bytes = fs.readFileSync(sample.path)
   assert.equal(createHash('sha256').update(bytes).digest('hex'), sample.sha256)
   const data = JSON.parse(bytes)
-  const source = fs.readFileSync(new URL('../src/pages/CompositionResultView.tsx', import.meta.url), 'utf8')
-  const dependencies = {
-    react: React, 'react/jsx-runtime': jsx,
-    '@tanstack/react-query': { useQuery: options => options.queryKey[0] === 'composition-result' ? { data } : { data: undefined, isPending: false, error: null } },
-    '../api': { api: { compositionDownload: (run,role) => `/api/app/compositions/${run}/tables/${role}/download` }, AppApiError: class extends Error {} },
-    '../chartTheme': { makeChartLayout: value => value, plotConfig: {} },
-    '../components/LazyPlot': { Plot: () => React.createElement('span', {}, 'plot placeholder') },
-    '../components/AveragePnlChart': { AveragePnlChart: () => null },
-    '../components/BacktestAnalysisVisuals': { DrawdownChart: () => null },
-    '../components/BacktestReportLayout': {
-      BacktestPerformance: ({ summary, curve, benchmark }) => React.createElement('div', {}, summary, curve, benchmark),
-      BacktestReportLayout: ({ performance, price, riskReturns, trades, allocationExtras, records }) => React.createElement('div', {}, performance, price, riskReturns, trades, allocationExtras, records),
-    },
-    '../frontendTruth.js': { safeIsoString: value => String(value ?? ''), safeUtcString: value => String(value ?? '') },
-    '../components/InfoHint': { InfoHint: () => null },
-    '../components/SharedTradeOutcome': { SharedTradeOutcome: () => null },
-    '../components/PerpetualPercentageAnalysis': { SharedReturnHistogram: () => null },
-    '../components/PerpetualTradeAnalysisCharts': { SharedProfitCurve: () => null },
-    '../store': { useAppStore: select => select({ language: 'en' }) },
-    '../components/StrategyPerformanceMetrics': { StrategyPerformanceMetrics: ({ metrics }) => React.createElement('div', {}, metrics.map(item => React.createElement('span', { key: item.key }, item.label, item.value))) },
-    './CompositionSummaryCharts': { CompositionSummaryCharts: () => null, CompositionContributionChart: () => null },
-    './CompositionCorrelationMatrix': loadMatrix(),
-    '../components/SectionCard': { SectionCard: ({ title, subtitle, actions, children }) => React.createElement('section', {}, title, subtitle, actions, children) },
-    '../routing': { Link: ({ children }) => React.createElement('a', {}, children) },
-    './CompositionControls': { useCompositionCopy: () => (_zh,en) => en, CompositionPagination: () => null },
-    './CompositionMetricExportControls': { CompositionMetricExportControls: () => null },
-    './compositionModel': { groupCompositionMetrics: values => ({ other: values }), metricText: metric => metric?.value === null ? '—' : String(metric?.value), sourceSearch: identity => identity },
-  }
-  const exports = {}
-  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText,
-    { exports, require: key => { assert.ok(key in dependencies,key); return dependencies[key] } })
-  const html = renderToStaticMarkup(React.createElement(exports.CompositionResultView, { runId: data.run_id }))
+  const { html } = renderResult(data)
   for (const [id, definition] of Object.entries(data.metric_definitions)) {
     assert.ok(html.includes(`data-metric-id="${id}"`),id)
     assert.ok(html.includes(definition.formula_id), definition.formula_id)
@@ -161,54 +180,93 @@ for (let index = 0; index < 5; index++) test(`frozen result ${index} renders exa
   if (data.execution_mode) assert.ok(html.includes('Effective UTC'))
 })
 
+const benchmarkResult = {
+  schema_version: 'strategy_composition_bundle.v2', execution_mode: 'reconfigure_new', run_id: 'benchmark-result', name: 'Benchmark result',
+  config: { schema_version: 'strategy_composition.v1', mode: 'initial_only', rebalance_schedule: null, rebalance_fee_bps: 0, risk_free_rate_annual: 0.04, rolling_window: 3, rolling_pairs: [], valuation_mode: 'unconverted_return_index' },
+  weights_bps: [10000], source_currencies: ['USD'], sources: [{ identity: { run_id: 'source', candidate_id: 'candidate', result_hash: 'sha256:' + '1'.repeat(64), parameter_hash: 'sha256:' + '2'.repeat(64), data_version: 'data' }, label: 'Source' }],
+  start_time_ms: 1000, end_time_ms: 2000, observation_count: 2, aligned_period: { kind: 'fixed', seconds: 86400 }, metrics: { total_return: { value: 0.1, unavailable_reason: null } }, metric_definitions: {},
+  analysis_cash_attribution: {}, analysis_trade_statistics: {}, cumulative_sleeve_pnl: [0], variance_contributions: [], total_rebalance_fees: 0,
+  tables: { composition_equity: { row_count: 2 } }, requested_window: { start_time_ms: 1000, end_time_ms: 2000 }, effective_window: { start_time_ms: 1000, end_time_ms: 2000 }, calculation: { risk_free_rate_annual: 0.04, minimum_acceptable_return_annual: 0, interval_boundary: 'left_open_right_closed', initial_allocation_fee_policy: 'no_initial_allocation_fee' },
+  benchmark: { selection: { kind: 'saved_strategy_nav', identity: { run_id: 'benchmark-run', candidate_id: 'candidate', result_hash: 'sha256:' + '3'.repeat(64), parameter_hash: 'sha256:' + '4'.repeat(64), data_version: 'mdbv3-sha256-' + '5'.repeat(64) } }, label: 'Saved strategy NAV comparator', valuation_currency: 'USD', calendar_id: 'UTC', provenance_kind: 'saved_verified_nav', availability_policy: 'saved_verified_observation_time_and_valid_until' },
+}
+
 test('benchmark result metadata uses server label, currency, provenance and window', () => {
-  const data = {
-    schema_version: 'strategy_composition_bundle.v2', execution_mode: 'reconfigure_new', run_id: 'benchmark-result', name: 'Benchmark result',
-    config: { schema_version: 'strategy_composition.v1', mode: 'initial_only', rebalance_schedule: null, rebalance_fee_bps: 0, risk_free_rate_annual: 0.04, rolling_window: 3, rolling_pairs: [], valuation_mode: 'unconverted_return_index' },
-    weights_bps: [10000], source_currencies: ['USD'], sources: [{ identity: { run_id: 'source', candidate_id: 'candidate', result_hash: 'sha256:' + '1'.repeat(64), parameter_hash: 'sha256:' + '2'.repeat(64), data_version: 'data' }, label: 'Source' }],
-    start_time_ms: 1000, end_time_ms: 2000, observation_count: 2, aligned_period: { kind: 'fixed', seconds: 86400 }, metrics: { total_return: { value: 0.1, unavailable_reason: null } }, metric_definitions: {},
-    analysis_cash_attribution: {}, analysis_trade_statistics: {}, cumulative_sleeve_pnl: [0], variance_contributions: [], total_rebalance_fees: 0,
-    tables: { composition_equity: { row_count: 2 } }, requested_window: { start_time_ms: 1000, end_time_ms: 2000 }, effective_window: { start_time_ms: 1000, end_time_ms: 2000 }, calculation: { risk_free_rate_annual: 0.04, minimum_acceptable_return_annual: 0, interval_boundary: 'left_open_right_closed', initial_allocation_fee_policy: 'no_initial_allocation_fee' },
-    benchmark: { selection: { kind: 'saved_strategy_nav', identity: { run_id: 'benchmark-run', candidate_id: 'candidate', result_hash: 'sha256:' + '3'.repeat(64), parameter_hash: 'sha256:' + '4'.repeat(64), data_version: 'mdbv3-sha256-' + '5'.repeat(64) } }, label: 'Saved strategy NAV comparator', valuation_currency: 'USD', calendar_id: 'UTC', provenance_kind: 'saved_verified_nav', availability_policy: 'saved_verified_observation_time_and_valid_until' },
-  }
-  const source = fs.readFileSync(new URL('../src/pages/CompositionResultView.tsx', import.meta.url), 'utf8')
-  const dependencies = {
-    react: React, 'react/jsx-runtime': jsx,
-    '@tanstack/react-query': { useQuery: options => options.queryKey[0] === 'composition-result' ? { data } : { data: undefined, isPending: false, error: null } },
-    '../api': { api: { compositionDownload: (run, role) => `/api/app/compositions/${run}/tables/${role}/download` }, AppApiError: class extends Error {} },
-    '../chartTheme': { makeChartLayout: value => value, plotConfig: {} },
-    '../components/LazyPlot': { Plot: () => React.createElement('span', {}, 'plot placeholder') },
-    '../components/AveragePnlChart': { AveragePnlChart: () => null },
-    '../components/BacktestAnalysisVisuals': { DrawdownChart: () => null },
-    '../components/BacktestReportLayout': {
-      BacktestPerformance: ({ summary, curve, benchmark }) => React.createElement('div', {}, summary, curve, benchmark),
-      BacktestReportLayout: ({ performance, price, riskReturns, trades, allocationExtras, records }) => React.createElement('div', {}, performance, price, riskReturns, trades, allocationExtras, records),
-    },
-    '../frontendTruth.js': { safeIsoString: value => String(value ?? ''), safeUtcString: value => String(value ?? '') },
-    '../components/InfoHint': { InfoHint: () => null },
-    '../components/SharedTradeOutcome': { SharedTradeOutcome: () => null },
-    '../components/PerpetualPercentageAnalysis': { SharedReturnHistogram: () => null },
-    '../components/PerpetualTradeAnalysisCharts': { SharedProfitCurve: () => null },
-    '../store': { useAppStore: select => select({ language: 'en' }) },
-    '../components/StrategyPerformanceMetrics': { StrategyPerformanceMetrics: ({ metrics }) => React.createElement('div', {}, metrics.map(item => React.createElement('span', { key: item.key }, item.label, item.value))) },
-    './CompositionSummaryCharts': { CompositionSummaryCharts: () => null, CompositionContributionChart: () => null },
-    './CompositionCorrelationMatrix': loadMatrix(),
-    '../components/SectionCard': { SectionCard: ({ title, subtitle, actions, children }) => React.createElement('section', {}, title, subtitle, actions, children) },
-    '../routing': { Link: ({ children }) => React.createElement('a', {}, children) },
-    './CompositionControls': { useCompositionCopy: () => (_zh, en) => en, CompositionPagination: () => null },
-    './CompositionMetricExportControls': { CompositionMetricExportControls: () => null },
-    './compositionModel': { groupCompositionMetrics: values => ({ other: values }), metricText: metric => metric?.value === null ? '—' : String(metric?.value), sourceSearch: identity => identity },
-  }
-  const exports = {}
-  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText,
-    { exports, require: key => { assert.ok(key in dependencies, key); return dependencies[key] } })
-  const html = renderToStaticMarkup(React.createElement(exports.CompositionResultView, { runId: data.run_id }))
+  const { html } = renderResult(benchmarkResult)
   assert.ok(html.includes('Saved strategy NAV comparator'))
   assert.ok(html.includes('USD'))
   assert.ok(html.includes('saved_verified_nav'))
   assert.ok(html.includes('Effective UTC'))
   assert.ok(html.includes('benchmark-run'))
   assert.ok(!html.includes('Buy &amp; Hold'))
+})
+
+const calendar = [
+  { kind: 'monthly', period: '2025-01', net_return: 0 },
+  { kind: 'monthly', period: '2025-03', net_return: -0.02 },
+  { kind: 'yearly', period: '2025', net_return: -0.02 },
+]
+const charts = {
+  equity: [{ time_ms: 1000, equity: 100 }, { time_ms: 2000, equity: 98 }],
+  benchmark: [{ time_ms: 1000, benchmark_normalized_nav: 100 }, { time_ms: 2000, benchmark_normalized_nav: 102 }],
+  sleeves: [{ time_ms: 1000, source_index: 0, normalized_source_nav: 100 }],
+  source_observations: 2, display_observations: 2,
+}
+const projection = { drawdown: [{ time_ms: 1000, drawdown: 0 }, { time_ms: 2000, drawdown: -0.02 }] }
+
+for (const analysis of [false, true]) test(`${analysis ? 'saved analysis' : 'composition'} shows core performance charts before the closed audit drawer`, () => {
+  const result = analysis ? {
+    ...benchmarkResult, schema_version: 'strategy_composition_analysis_bundle.v2',
+    parent: { run_id: 'parent' }, monthly_returns: calendar.slice(0, 2), yearly_returns: calendar.slice(2),
+  } : { ...benchmarkResult, tables: { composition_calendar: { row_count: 3 } } }
+  const { html, plots } = renderResult(result, { charts, projection, calendar: analysis ? undefined : calendar })
+  const order = ['Strategy performance', 'Equity curve', 'Drawdown and risk', 'Monthly and annual returns',
+    'Monthly returns', 'Annual returns', 'Strategy Correlation Matrix', '<details class="composition-audit">']
+  let last = -1
+  for (const title of order) {
+    const index = html.indexOf(title)
+    assert.ok(index > last, title)
+    last = index
+  }
+  assert.match(html, /data-testid="composition-result"/)
+  assert.match(html, /backtest-performance-board/)
+  assert.match(html, /two-column-chart-grid/)
+  assert.doesNotMatch(html, /Trading performance|Complete analysis data/)
+  assert.equal(html.includes('Initial allocation'), !analysis)
+  assert.equal(html.includes('Profit contribution by strategy'), !analysis)
+  assert.equal(html.includes('Source key'), !analysis)
+  assert.equal(plots.length, analysis ? 4 : 5)
+  const [equity, drawdown, heatmap, annual] = plots
+  for (const plot of [equity, drawdown, heatmap, annual]) assert.equal(plot.className, 'plot-card')
+  assert.equal(equity.style.height, '320px')
+  assert.equal(equity.layout.legend.orientation, 'h')
+  assert.equal(equity.layout.yaxis.gridcolor, drawdown.layout.yaxis.gridcolor)
+  const { clipmin, clipmax } = equity.layout.yaxis.autorangeoptions
+  assert.ok(clipmin > 97 && clipmin < 98, 'keep the filled curve scaled around the index')
+  assert.ok(clipmax > 102 && clipmax < 103, 'keep the benchmark in range')
+  const [primary, benchmark, source] = equity.data
+  assert.equal(primary.name, analysis ? 'Research index' : 'Composition')
+  assert.equal(primary.mode, 'lines')
+  assert.equal(primary.line.color, '#e8b97d')
+  assert.equal(primary.fill, 'tozeroy')
+  assert.equal(primary.fillcolor, 'rgba(232, 185, 125, 0.1)')
+  assert.equal(benchmark.name, benchmarkResult.benchmark.label)
+  assert.equal(benchmark.fill, undefined)
+  assert.equal(source?.visible, analysis ? undefined : 'legendonly')
+  assert.deepEqual(Array.from(drawdown.data[0].y), [0, -0.02])
+  assert.equal(heatmap.data[0].type, 'heatmap')
+  assert.deepEqual(Array.from(heatmap.data[0].z.slice(0, 3), row => row[0]), [0, null, -0.02])
+  assert.deepEqual(Array.from(heatmap.data[0].text.slice(0, 3), row => row[0]), ['0.00%', '', '-2.00%'])
+  assert.equal(annual.data[0].type, 'bar')
+  assert.deepEqual(Array.from(annual.data[0].y), [-0.02])
+  assert.equal(annual.style.height, heatmap.style.height)
+})
+
+test('Traditional Chinese composition keeps unavailable drawdown distinct from zero and expands a lone annual chart', () => {
+  const result = { ...benchmarkResult, tables: { composition_calendar: { row_count: 1 } } }
+  const { html, plots } = renderResult(result, { language: 'zh-Hant', calendar: calendar.slice(2), projection: { drawdown: [] } })
+  assert.match(html, /回撤與風險.*回撤資料暫不可用。.*每月及每年報酬.*年度報酬.*composition-audit/)
+  assert.doesNotMatch(html, /two-column-chart-grid|月度報酬/)
+  assert.equal(plots[0].layout.yaxis.title.text, '報酬')
 })
 
 for (const [analysis, expected] of [[false, '1.25'], [true, '2.50']]) test(`Sortino uses ${analysis ? 'configured' : 'zero'} target`, () => {
