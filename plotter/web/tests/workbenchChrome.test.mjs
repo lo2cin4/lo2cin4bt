@@ -4,12 +4,6 @@ import { test } from 'node:test'
 
 const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
 
-test('native select popups use dark text on light backgrounds', () => {
-  const css = read('styles.css')
-  assert.match(css, /select option,\s*select optgroup\s*\{\s*color:\s*#111111;\s*background-color:\s*#ffffff;/)
-  assert.match(css, /select option:is\(:checked, :hover\)\s*\{\s*color:\s*#111111;/)
-})
-
 test('the titlebar owns both panel toggles, navigation and app actions', () => {
   const shell = read('components/AppShell.tsx')
   const chrome = read('components/WorkbenchChrome.tsx')

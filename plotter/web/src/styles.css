@@ -4,6 +4,9 @@
 
 
 :root {
+  color-scheme: dark;
+  accent-color: var(--gold);
+
   --gold-24: rgba(var(--gold-rgb),.24);
   --gold-18: rgba(var(--gold-rgb),.18);
   --gold-16: rgba(var(--gold-rgb),.16);
@@ -44,7 +47,6 @@
   --hover-card: rgba(255, 255, 255, 0.068);
 
   --accent-gold: var(--gold);
-  --brand-champagne-rgb: var(--gold-rgb);
   --edge: 1px solid var(--rim);
   --rim: var(--paper-08);
 
@@ -88,6 +90,20 @@
 
 }
 
+/* Non-auto standard scrollbar properties override WebView2's thumb hover style. */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: #e8b97d80 #0c0e12; }
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #0c0e12; }
+::-webkit-scrollbar-thumb { background: #e8b97d80; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: var(--gold); }
+
+:focus-visible, .matrix-axis-cell[aria-pressed="true"] {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.workbench-chrome button:focus-visible, option:focus-visible { outline-offset: -2px; }
 
 
 html,
@@ -160,9 +176,43 @@ input {
 
 
 
-select option, select optgroup { color: #111111; background-color: #ffffff; }
-select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; }
-.copilot-field select.copilot-model-select {color:#111111;background:#fff;color-scheme:light}
+select, select option, select optgroup, .copilot-field select.copilot-model-select,
+input[type=date], input[type=datetime-local], .composition-page input:not([type=checkbox]),
+.text-input, .custom-select-trigger, .custom-select-menu {
+  color: #f5f3ee;
+  background-color: #14171d;
+}
+select option:is(:checked, :hover, :active), .custom-select-option:hover, .custom-select-option.active {
+  color: var(--gold-soft);
+  background-color: #262118;
+}
+input::-webkit-calendar-picker-indicator { opacity: 1; cursor: pointer; }
+
+/* Let WebView2 style the open picker too. Keep multi-row lists in native listbox mode. */
+select:not([size], [multiple]) {
+  appearance: base-select;
+  position: relative;
+  white-space: nowrap;
+  overflow: clip;
+}
+select::picker-icon { position: absolute; right: 0; background: #14171d; padding: 0 .6em; }
+::picker(select) {
+  appearance: base-select;
+  background: #14171d;
+  border: 1px solid var(--gold-rim);
+  border-radius: 8px;
+  max-width: 95vw;
+}
+select option { padding: 4px 8px; }
+select:not([size]) option { white-space: normal; overflow-wrap: anywhere; }
+
+/* Chromium forces system colors on a focused listbox selection. Respect high contrast. */
+@media (forced-colors: none) {
+  select[size] option:checked {
+    box-shadow: inset 0 0 0 100vmax #262118;
+    -webkit-text-fill-color: var(--gold-soft);
+  }
+}
 
 .app-shell[data-chrome=true] { --chrome-height: 38px; padding-top: var(--chrome-height); }
 .workbench-chrome { position: fixed; inset: 0 0 auto; z-index: 100; height: var(--chrome-height);
@@ -172,7 +222,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
   background: none; border: 0; cursor: pointer; font: inherit; }
 .workbench-chrome button:hover, .workbench-chrome button[aria-pressed=true] { background: #ffffff13; color: #fff; }
 .workbench-chrome .chrome-copilot[aria-pressed=true] { color: #f3dba2; }
-.workbench-chrome button:focus-visible { outline: 1px solid var(--gold); outline-offset: -2px; }
 .workbench-chrome svg { width: 16px; height: 16px; vertical-align: middle; }
 .chrome-app { position: relative; }
 .chrome-app > button { display: flex; align-items: center; gap: 4px; }
@@ -2179,8 +2228,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
   border-color: var(--gold);
 
-  outline: none;
-
 }
 
 
@@ -2189,7 +2236,7 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
   color: var(--muted);
 
-  font-family: var(--font-body);
+  display: inline-block;
 
   font-size: 0.9em;
 
@@ -2301,21 +2348,13 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 .metrics-header-label { flex: none; color: var(--dim); font-size: 13px; }
 .metrics-header-select { flex: 1; min-width: 0; }
 
-.wfa-run-select {
-
-  width: min(720px, 100%); flex:1; min-width:0;
-
-}
-
-
-
 .wfa-selector-controls {
 
   display: flex;
 
   align-items:center; flex-wrap: wrap;
 
-  gap: 12px;
+  gap: 8px;
 
   min-width: 0;
 
@@ -2509,10 +2548,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
 .text-input, .custom-select-trigger, .composition-page :is(input:not([type=checkbox]), select) {
 
-  background: rgba(9, 9, 9, 0.74);
-
-  color: var(--white);
-
   border: 1px solid var(--gold-rim);
 
   border-radius: 8px;
@@ -2552,6 +2587,7 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 .text-input-compact {
 
   min-width: 120px;
+  max-width: 140px;
 
 }
 
@@ -2586,10 +2622,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 }
 
 .benchmark-toggle-button.active { color: var(--bright); }
-
-.benchmark-toggle-button:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
-
-
 
 .custom-select {
 
@@ -2691,8 +2723,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
   border: 1px solid rgba(255, 255, 255, 0.16);
 
-  background: rgba(9, 9, 9, 0.98);
-
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(var(--gold-rgb), 0.08);
 
 }
@@ -2711,7 +2741,7 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
   background: transparent;
 
-  color: var(--white);
+  color: inherit;
 
   padding: 8px 10px;
 
@@ -2722,16 +2752,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
   white-space: nowrap;
 
   cursor: pointer;
-
-}
-
-
-
-.custom-select-option:hover,
-
-.custom-select-option.active {
-
-  background: rgba(var(--gold-rgb), 0.14);
 
 }
 
@@ -3115,16 +3135,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 .confirm-modal-primary:active {
 
   transform: translateY(0);
-
-}
-
-
-
-.confirm-modal-primary:focus-visible {
-
-  outline: 2px solid var(--white);
-
-  outline-offset: 3px;
 
 }
 
@@ -3617,14 +3627,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 .pagination-page-size {
 
   color: var(--dim);
-
-}
-
-
-
-.text-input-compact {
-
-  max-width: 140px;
 
 }
 
@@ -4748,11 +4750,9 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 
 .composition-page a { color: #e8b97d; text-underline-offset: 4px; }
 
-.composition-page :focus-visible { outline: 2px solid #e8b97d; outline-offset: 3px; }
-
 .composition-page label { display: grid; gap: 5px; margin: 8px 0; color: var(--dim); }
 
-.composition-page input:not([type=checkbox]), .composition-page select { width: 100%; min-width: 0; }
+.composition-page :is(input:not([type=checkbox]), select) { width: 100%; min-width: 0; }
 
 .composition-page small { display: block; overflow-wrap: anywhere; color: var(--dim); margin-top: 6px; }
 
@@ -5079,7 +5079,7 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 :is(.strategy-results,.craft-table) td:first-child { border-left:2px solid transparent; transition:border-color 120ms; }
 :is(.strategy-results,.craft-table) tr:is(:hover,.row-selected,.matrix-comparison-selected) td:first-child { border-left-color:var(--gold); }
 .strategy-results input { vertical-align:middle; }
-.strategy-results [type=radio] { color-scheme:dark; accent-color:var(--gold); margin:0; }
+.strategy-results [type=radio] { margin:0; }
 .metrics-thresholds { transition:160ms var(--ease-ui) allow-discrete; transition-property:opacity,transform,display; }
 
 .metrics-thresholds[hidden] { display:none; opacity:0; transform:translateY(-4px); }
@@ -5107,7 +5107,6 @@ select option:is(:checked, :hover) { color: #111111; background-color: #e9edf3; 
 .matrix-param { display:inline-flex; align-items:baseline; gap:4px; margin-inline-end:8px; white-space:nowrap; }
 .metrics-cosmos .info-hint-trigger { opacity:.42; transition:opacity 120ms,border-color 120ms; }
 .metrics-cosmos .info-hint-trigger:is(:hover,:focus-visible) { opacity:1; color:var(--gold); border-color:currentColor; }
-.table-sort-indicator { display:inline-block; }
 th:is([aria-sort=ascending],[aria-sort=descending]) .table-sort-indicator { animation:sort-flip 150ms var(--ease-ui); }
 @keyframes sort-flip { from { transform:rotate(180deg); } }
 :is(.matrix-results-page,.metrics-compact-backtests) { --bg-night:#100f0e; --bg-panel:#141312; --solid:#141312; --dim:#a8a29e; }
@@ -5224,7 +5223,6 @@ th:is([aria-sort=ascending],[aria-sort=descending]) .table-sort-indicator { anim
 
 .strategy-performance-secondary .strategy-performance-value { font-size: 23px; }
 
-.strategy-performance :focus-visible, .time-context-compact :focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
 
 .time-context-compact { display: block; border-color: var(--gold-16); border-radius: 4px; }
 
@@ -5425,7 +5423,6 @@ th:is([aria-sort=ascending],[aria-sort=descending]) .table-sort-indicator { anim
 .matrix-axis-cell[data-band="3"] { background:#3e5943; }
 .matrix-axis-cell[data-band="4"] { background:#725632; }
 .matrix-axis-cell[data-best="true"] { border-color:#e8b97d; }
-.matrix-axis-cell[aria-pressed="true"], .matrix-axis-cell:focus-visible { outline:2px solid #f9d8a8; outline-offset:2px; }
 .matrix-axis-cell[data-band="missing"] strong { color:#aeb5c2; }
 .matrix-results-page .research-side-panel { padding: 14px; }
 .matrix-selected-params { font-size:13px; overflow-wrap:anywhere; }
@@ -5485,13 +5482,11 @@ th:is([aria-sort=ascending],[aria-sort=descending]) .table-sort-indicator { anim
 .account-record-pager label { display: inline-flex; align-items: center; gap: 8px; }
 .account-record-pager button { min-height: 30px; padding: 5px 11px; font-size: 12px; line-height: 1.3; white-space: nowrap; }
 .account-record-pager button:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; transform: none; }
-.account-record-pager button:focus-visible, .account-record-pager select:focus-visible, .account-records-ui > select:focus-visible { outline: 2px solid rgb(var(--gold-rgb)); outline-offset: 2px; }
 .account-records-ui .table-scroll { max-height: 380px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; border: var(--edge); border-radius: 10px; }
 .account-records-ui .table-scroll th { position: sticky; top: 0; z-index: 2; background: var(--bg-night); }
 
-.account-records-ui .data-table :is(th,td), .account-record-table .data-table :is(th,td) { white-space: nowrap; }
+:is(.account-records-ui,.account-record-table) .data-table :is(th,td) { white-space: nowrap; }
 :is(.account-records-ui,.account-record-table) .tracking-id { flex-wrap: nowrap; align-items: center; }
-:is(.account-records-ui .table-scroll,.account-record-table) { scrollbar-width: thin; scrollbar-color: rgba(var(--gold-rgb), .35) var(--bg-night); }
 
 
 
@@ -5504,8 +5499,7 @@ a.ghost-button { text-decoration: none; }
 .wfa-start-guide { margin-top: 16px; padding: 16px; border: var(--edge); border-radius: 8px; }
 .wfa-start-guide p { max-width: 60ch; margin: 0 0 12px; color: var(--ink); }
 .wfa-results-page .selector-shell { margin-bottom: 8px; padding: 8px; }
-.wfa-selector-controls { gap: 8px; }
-.wfa-selector-controls .wfa-run-select { min-width: 0; flex: 1 1 160px; }
+.wfa-selector-controls .wfa-run-select { width: min(720px, 100%); min-width: 0; flex: 1 1 160px; }
 .wfa-selector-controls select { max-width: 100%; }
 .wfa-results-page .data-table .wfa-number { text-align: right; white-space: nowrap; }
 
@@ -5614,7 +5608,7 @@ a.ghost-button { text-decoration: none; }
 .cc-status div+div { border-inline-start:var(--edge); padding-inline-start:8px; }
 .cc-status dt,.cc-detail,.cc-since { font-size:11px; }
 .cc-status dd { color:var(--white); font-size:19px; line-height:1.15; }
-.cc-panel progress { width:80px; accent-color:var(--gold); }
+.cc-panel progress { width:80px; }
 .cc-panel :is(button,select,.cc-open,.primary-button) { min-height:28px; padding:2px 7px; border-radius:5px; }
 .cc-card .primary-button { min-height:34px; text-decoration:none; }
 .cc-panel :is([aria-current],[aria-pressed=true]) { background:#e8b97d24; border-color:var(--gold-rim); color:var(--gold); }

@@ -34,6 +34,45 @@ function declarations(selector) {
   return result
 }
 
+test('native selects, Copilot models and date inputs share the dark theme', () => {
+  assert.equal(declarations(':root')['color-scheme'], 'dark')
+  for (const selector of ['select', 'select option', 'select optgroup', '.copilot-field select.copilot-model-select', 'input[type=date]', 'input[type=datetime-local]']) {
+    const rule = declarations(selector)
+    assert.deepEqual([rule.color, rule['background-color']], ['#f5f3ee', '#14171d'], selector)
+  }
+  const active = declarations('select option:is(:checked, :hover, :active)')
+  assert.deepEqual([active.color, active['background-color']], ['var(--gold-soft)', '#262118'])
+  assert.equal(declarations('select:not([size], [multiple])').appearance, 'base-select')
+  assert.equal(declarations('::picker(select)').background, '#14171d')
+  const selectedRow = declarations('select[size] option:checked')
+  assert.match(selectedRow['box-shadow'], /inset .*#262118/)
+  assert.equal(selectedRow['-webkit-text-fill-color'], active.color)
+  css.walkDecls(/^(background(-color)?|color-scheme)$/, ({ parent, value }) => {
+    if (/(^|[\s,(>])(select|option|optgroup)\b/.test(parent.selector)) {
+      assert.doesNotMatch(value, /#(?:fff){1,2}\b|\blight\b/i, parent.selector)
+    }
+  })
+})
+
+test('global scrollbars pair a dark track with a gold thumb', () => {
+  const all = declarations('*')
+  assert.equal(all['scrollbar-width'], 'thin')
+  assert.equal(all['scrollbar-color'], '#e8b97d80 #0c0e12')
+  assert.ok(declarations('::-webkit-scrollbar').width)
+  for (const part of ['track', 'corner']) assert.equal(declarations('::-webkit-scrollbar-' + part).background, '#0c0e12')
+  assert.equal(declarations('::-webkit-scrollbar-thumb').background, '#e8b97d80')
+  assert.equal(declarations('::-webkit-scrollbar-thumb:hover').background, 'var(--gold)')
+})
+
+test('form accents and keyboard focus use the global gold token', () => {
+  assert.equal(declarations(':root')['accent-color'], 'var(--gold)')
+  assert.equal(declarations(':focus-visible').outline, '2px solid var(--gold)')
+  css.walkDecls('outline', ({ parent, value }) => {
+    if (parent.selector.includes(':focus-visible')) assert.match(value, /var\(--gold\)/, parent.selector)
+  })
+  assert.doesNotMatch(source('components/CopilotDrawer.tsx'), /outline:\s*none/)
+})
+
 test('composition rows keep the label flush left when the disclosure is a button', () => {
   const picker = source('pages/CompositionSourcePicker.tsx')
   assert.match(picker, /<div className="composition-library-name"[^\n]*<strong>\{row.label\}/)

@@ -22,7 +22,8 @@ const COPILOT_STYLES = `
 .copilot-settings{padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1}
 .copilot-field{display:flex;flex-direction:column;gap:5px}
 .copilot-field label{font-size:11.5px;font-weight:600;color:#c8c4b8;display:flex;justify-content:space-between;align-items:center}
-.copilot-field input,.copilot-field select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#f5f3ee;font-size:13px;outline:none}
+.copilot-field input,.copilot-field select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.12);font-size:13px}
+.copilot-field input,.copilot-textarea{background:rgba(255,255,255,.04);color:#f5f3ee}
 .copilot-field input:focus,.copilot-field select:focus{border-color:rgba(214,178,103,.6)}
 .copilot-model-heading{display:flex;align-items:center;gap:8px}
 .copilot-model-heading label{margin-right:auto}
@@ -46,7 +47,7 @@ const COPILOT_STYLES = `
 .copilot-tool-pill.fail{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.3);color:#fca5a5}
 .copilot-composer{padding:12px 16px 14px;border-top:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
 .copilot-input-row{display:flex;gap:8px;align-items:flex-end}
-.copilot-textarea{flex:1;min-height:42px;max-height:120px;resize:vertical;padding:9px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#f5f3ee;font-family:inherit;font-size:13px;line-height:1.45;outline:none}
+.copilot-textarea{flex:1;min-height:42px;max-height:120px;resize:vertical;padding:9px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.12);font-family:inherit;font-size:13px;line-height:1.45}
 .copilot-textarea:focus{border-color:rgba(214,178,103,.55)}
 .copilot-footer-bar{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#848999}
 `
