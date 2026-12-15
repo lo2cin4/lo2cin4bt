@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 pub const SINGLE: &str = "workspace/runs/single.json";
 pub const MATRIX: &str = "workspace/runs/matrix.json";
 pub const MARGIN: &str = "workspace/runs/margin.json";
+pub const CASH: &str = "workspace/runs/cash.json";
 pub const WFA: &str = "workspace/wfa/grid.json";
 
 // The loopback model must receive complete, parseable JSON for both tool
@@ -40,8 +41,8 @@ fn catalog_chat(payload: Value) -> String {
     json!({"choices":[{"message":message}]}).to_string()
 }
 
-pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
-    let result = Command::new(root.join("engine_service_cli.exe"))
+pub fn providers(engine: &Path, cwd: &Path) -> (String, Value) {
+    let result = Command::new(engine)
         .current_dir(cwd)
         .args(["static-calendar", "XNYS", "2025-01-02", "2025-05-31"])
         .output()
@@ -123,7 +124,7 @@ pub fn providers(root: &Path, cwd: &Path) -> (String, Value) {
     (origin, sessions[85]["date"].clone())
 }
 
-pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 4] {
+pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 5] {
     let mut margin = super::read(&root.join("backtester/contracts/strategy/examples/strategy-run-spy-qqq-yfinance-monthly-pair-spread-example.json"));
     // Keep the first bar as the prior close for the margin account.
     margin["data"]["start_date"] = json!("2025-01-03");
@@ -141,6 +142,7 @@ pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 4] {
         "notes":["Synthetic OHLCV for offline release testing."]});
     strategy["platform"]["display_label"] = json!("QQQ | Synthetic SMA grid | yfinance");
     strategy["platform"]["run_type"] = json!("test");
+    let cash_account = strategy["simulation"].clone();
     strategy["simulation"] =
         json!({"account":{"starting_balance":10000.0,"balance_mode":"normalized_equity"}});
     strategy["combo_limits"] = json!({});
@@ -152,6 +154,12 @@ pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 4] {
     strategy["metadata"]["strategy_id"] = json!("portable_single");
     strategy["computed_fields"][0]["period"] = json!(3);
     strategy["parameter_domains"] = json!({});
+    let mut cash = strategy.clone();
+    cash["simulation"] = cash_account;
+    // Cross before the final synthetic session so the exit has a next-bar open.
+    cash["computed_fields"][0]["period"] = json!(2);
+    cash["computed_fields"][1]["period"] = json!(5);
+    cash["metadata"]["strategy_id"] = json!("portable_cash");
     let wfa = json!({"schema_version":"wfa_run","strategy_run_path":MATRIX,
         "platform":{"workflow_id":"walk_forward_analysis","display_label":"QQQ | Rolling SMA grid | yfinance"},
         "optimizer":{"type":"grid","objectives":["total_return"]},
@@ -161,5 +169,51 @@ pub fn configs(root: &Path, end: Value) -> [(&'static str, String); 4] {
         (SINGLE, strategy.to_string()),
         (WFA, wfa.to_string()),
         (MARGIN, margin.to_string()),
+        (CASH, cash.to_string()),
     ]
+}
+
+pub const SECTIONS: [&str; 5] = [
+    "cash_valuation", "cash_financial_events", "cash_orders", "cash_fills", "cash_trade_cycles",
+];
+
+pub fn check_section(body: &Value, run: &str, id: &str, section: &str) {
+    assert_eq!(body["run_id"], run);
+    assert_eq!(body["candidate_id"], id);
+    assert_eq!(body["section"], section);
+    let rows = &body["rows"];
+    let page = &body["pagination"];
+    match section {
+        "cash_valuation" => {
+            assert_eq!(body["schema_version"], "cash_valuation_detail.v1");
+            assert_eq!(body["contract_id"], "lo2cin4bt.cash_valuation_detail.v1");
+            assert_eq!(body["artifact"]["schema_version"], "cash_valuation_series.v1");
+            assert_eq!(page["stable_order"], "committed_series_order");
+            assert!(rows[0]["nav_atoms"].is_string());
+            assert!(rows[0]["stable_mark_event_id"].is_string());
+        }
+        "cash_financial_events" => {
+            assert_eq!(body["schema_version"], "cash_financial_detail.v1");
+            assert_eq!(body["contract_id"], "lo2cin4bt.cash_financial_detail.v1");
+            assert_eq!(body["detail_availability"], "full");
+            assert_eq!(page["stable_order"], "committed_event_order");
+            for key in ["orders", "fills", "marks"] {
+                assert!(rows[key].is_array());
+            }
+            assert!(["orders","fills","marks"].iter().any(|&k| rows[k][0]["stable_event_id"].is_string()));
+        }
+        _ => {
+            assert_eq!(body["available"], true);
+            assert!(page["row_count"].as_u64().unwrap() > 0);
+            assert!(page["has_next"].is_boolean());
+            assert!(page["offset"].is_u64());
+            let key = match section {
+                "cash_orders" => "order_id",
+                "cash_fills" => "fill_id",
+                "cash_trade_cycles" => "cycle_id",
+                _ => panic!("Unexpected account section"),
+            };
+            assert!(rows[0][key].is_string());
+        }
+    }
 }

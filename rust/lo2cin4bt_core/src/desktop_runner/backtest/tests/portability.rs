@@ -6,6 +6,7 @@ use crate::yahoo_market_data_ingress::{
 use std::{fs, path::Path};
 
 struct Stock;
+mod account_sections;
 mod reuse;
 impl YahooChartTransport for Stock {
     fn fetch_chart(

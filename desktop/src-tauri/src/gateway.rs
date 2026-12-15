@@ -803,6 +803,7 @@ mod tests {
     }
 
     mod composition_selection;
+    mod cash_sections;
 
     #[tokio::test]
     async fn native_mixed_batch_serves_fresh_indexed_results_when_engine_is_installed() {

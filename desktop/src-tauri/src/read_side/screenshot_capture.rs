@@ -343,11 +343,6 @@ pub(crate) async fn screenshot_read(
                 if let Some(result) = perpetual(&mut source, &candidate)? {
                     match view {
                         [] => perpetual_detail(&mut source, &candidate, &result)?,
-                        ["sections", "perpetual_fills"]
-                            if params.len() == 1 && params.get("page_size")?.as_str() == "50" =>
-                        {
-                            perpetual_fills(&repo, &source, &candidate, &result)?
-                        }
                         [report] => perpetual_unavailable(&run, &candidate, &result, report)?,
                         _ => return None,
                     }
@@ -443,53 +438,6 @@ fn cash_detail(source: &mut Source<'_>, candidate: &str, row: &Value) -> Option<
         "cash_performance_link": link,
     }).as_object()?.clone());
     Some(detail)
-}
-
-fn perpetual_fills(
-    repo: &Path,
-    source: &Source<'_>,
-    candidate: &str,
-    result: &Value,
-) -> Option<Value> {
-    let path = source.candidate_path(candidate, &["perpetual_fills.v1"])?;
-    let record = source.artifact_record(&path)?;
-    let reference = &result["artifacts"]["perpetual_fills"];
-    if reference["row_count"] != record["row_count"]
-        || reference["sha256"] != record["content_hash"]
-    {
-        return None;
-    }
-    let total = record["row_count"].as_u64()?;
-    let mut page = crate::strategy_compiler::Compiler::default().operation(
-        repo,
-        "strategy_composition_table_view",
-        json!({
-            "root": source.root,
-            "table": {
-                "relative_path": record["relative_path"], "content_hash": record["content_hash"],
-                "size_bytes": record["size_bytes"], "row_count": total, "selected_rows": total,
-            },
-            "selection": {"page": {"offset": 0, "limit": 50}},
-        }),
-    )?;
-    let rows = page["rows"].take();
-    if rows.as_array()?.len() as u64 != total.min(50)
-        || rows
-            .as_array()?
-            .iter()
-            .any(|row| row["Backtest_id"] != candidate)
-    {
-        return None;
-    }
-    Some(json!({
-        "schema_version": "perpetual_detail_page.v1", "result_type": "usdt_perpetual",
-        "run_id": source.run, "candidate_id": candidate, "section": "perpetual_fills", "rows": rows,
-        "scales": result["execution_spec"]["account"]["scales"],
-        "currency": result["execution_spec"]["account"]["identity"]["base_currency"],
-        "pagination": {"next_cursor": null, "has_next": false, "page_size": 50, "offset": 0, "row_count": total,
-            "global_row_count": total, "stable_order": "native_table_order"},
-        "source": {"artifact_hash": record["content_hash"]},
-    }))
 }
 
 fn perpetual_unavailable(

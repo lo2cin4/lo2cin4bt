@@ -86,7 +86,7 @@ pub(super) fn committed_matrix(source: &mut Source<'_>, repo: &Path, view: &View
     {
         saved_cash_matrix(source)?
     } else {
-        return fixed_matrix(source, repo, view);
+        return fixed_matrix(source, view);
     };
     let template = match view {
         View::Preview(body) => Some(super::decode(body)?),
@@ -302,15 +302,18 @@ fn verified_matrix_payload(source: &Source<'_>, payload: Value) -> Option<Value>
 }
 
 // A fixed run has no candidates to rank.
-fn fixed_matrix(source: &mut Source<'_>, repo: &Path, view: &View) -> Option<Value> {
+fn fixed_matrix(source: &mut Source<'_>, view: &View) -> Option<Value> {
     if source.has_matrix_summary() {
-        let registry = repo
-            .join("outputs/app/run_registry")
-            .join(format!("{}.json", source.run));
-        if source.package().workflow != "single_backtest"
-            || source.sole_candidate().is_none()
-            || source.optional_json(&registry)??["execution_backend"] != "rust_cash_ledger"
-        {
+        // Native single runs also commit a summary, even without a parameter domain.
+        let id = source.sole_candidate()?;
+        if source.package().workflow != "single_backtest" || !id.contains(":single_backtest:") {
+            return None;
+        }
+        let canonical = source.canonical()?;
+        if canonical["validation"]["status"] != "valid"
+            || canonical["run_id"] != source.run
+            || canonical["candidates"].as_array()?.len() != 1
+            || canonical["candidates"][0]["strategy_id"] != id {
             return None;
         }
     }

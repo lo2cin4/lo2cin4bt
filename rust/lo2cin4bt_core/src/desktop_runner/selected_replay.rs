@@ -91,7 +91,10 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
 }
 
 pub(super) fn measure(path: &Path, canceled: &dyn Fn() -> bool) -> Result<(u64, String), String> {
-    let mut file = File::open(path).map_err(err)?;
+    measure_file(&mut File::open(path).map_err(err)?, canceled)
+}
+
+fn measure_file(file: &mut File, canceled: &dyn Fn() -> bool) -> Result<(u64, String), String> {
     let mut hash = Sha256::new();
     let mut size = 0;
     let mut buffer = vec![0; 128 * 1024];
@@ -128,16 +131,27 @@ pub(super) fn record_path(
     record: &Value,
     canceled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
+    verified_record(root, record, canceled).map(|(path, _)| path)
+}
+
+/// Keep the verified handle for readers that parse the file after hashing it.
+pub(super) fn verified_record(
+    root: &Path,
+    record: &Value,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(PathBuf, File), String> {
     let relative = string(&record["relative_path"])?;
     if !crate::saved_result_path::relative_path(relative) {
         return Err("Invalid committed artifact path".into());
     }
     let path = fenced(root, Path::new(relative))?;
-    let (size, hash) = measure(&path, canceled)?;
+    let mut file = File::open(&path).map_err(err)?;
+    let (size, hash) = measure_file(&mut file, canceled)?;
     if record["size_bytes"] != size || record["content_hash"] != hash {
         return Err(format!("artifact_hash: {relative}"));
     }
-    Ok(path)
+    file.rewind().map_err(err)?;
+    Ok((path, file))
 }
 
 fn lock_package(root: &Path, run: &str, canceled: &dyn Fn() -> bool) -> Result<File, String> {

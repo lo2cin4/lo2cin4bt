@@ -22,6 +22,19 @@ test('metric grouping retains unknown and unavailable values', () => {
   assert.equal(grouped.other.unexpected_metric, missing)
 })
 
+test('metric formatting removes only signs that round to zero in the displayed unit', () => {
+  const display = (value: number, percent = false) => metricText({ value, unavailable_reason: null }, percent)
+  for (const value of [-0, -Number.EPSILON, -0.000049]) {
+    assert.equal(display(value), '0.00')
+    assert.equal(display(value, true), '0.00%')
+  }
+  assert.equal(display(-0.0049), '0.00')
+  assert.equal(display(-0.005), '-0.01')
+  assert.equal(display(-0.00005, true), '-0.01%')
+  assert.equal(display(0.125, true), '12.50%')
+  assert.equal(display(Number.NaN), '—')
+})
+
 test('calendar displays saved monthly values without inventing missing months', () => {
   const mapped = calendarMatrix([{kind:'monthly',period:'2021-01',net_return:0.125}, {kind:'monthly',period:'2021-03',net_return:null}, {kind:'yearly',period:'2021',net_return:0.3}])
   assert.deepEqual(mapped.years, ['2021'])

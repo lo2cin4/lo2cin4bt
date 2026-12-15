@@ -5,6 +5,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
+import {formatTwoDecimals} from '../src/frontendTruth.js'
 const transpile=(source,context)=>vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,context)
 const visualSource=readFileSync(new URL('../src/components/BacktestAnalysisVisuals.tsx',import.meta.url),'utf8').replace(/^import .*$/gm,'')
 const common={React,exports:{},Plot:()=>null,makeChartLayout:x=>x,plotConfig:{}}
@@ -12,7 +13,7 @@ transpile(visualSource,common)
 const {DrawdownChart,MonthlyReturnHeatmap,DrawdownSummary,TradeSummary}=common.exports
 const histSource=readFileSync(new URL('../src/components/PerpetualPercentageAnalysis.tsx',import.meta.url),'utf8')
 const hist=histSource.slice(histSource.indexOf('function returnSampleBins'),histSource.indexOf('/** Display native aggregates'))
-const hctx={React,exports:{},Plot:()=>null,makeChartLayout:x=>x,plotConfig:{},Intl}
+const hctx={React,exports:{},Plot:()=>null,makeChartLayout:x=>x,plotConfig:{},Intl,formatTwoDecimals}
 transpile(hist,hctx)
 test('drawdown/month maps fractions, zero and missing values without changing them; callbacks retained',()=>{
  let ready=0,errors=0; const cb={onRendered:()=>ready++,onError:()=>errors++}
@@ -28,6 +29,8 @@ test('binned and sampled percentage distributions share units while preserving r
  let ready=0,errors=0; const cb={language:'en',onRendered:()=>ready++,onError:()=>errors++}
  const bin=hctx.exports.SharedReturnHistogram({...cb,histogram:[{lower_fraction:-.1,upper_fraction:0,count:2},{lower_fraction:0,upper_fraction:.25,count:1}]})
  const sample=hctx.exports.SharedReturnHistogram({...cb,samples:[-.1,0,.25]})
+ const nearZero=hctx.exports.SharedReturnHistogram({...cb,histogram:[{lower_fraction:-0.00001,upper_fraction:0.0001,count:1}]})
+ assert.equal(nearZero.props.data[0].customdata[0],'0.00% → 0.01%')
  assert.equal(bin.props.data[0].type,'bar');assert.match(bin.props.data[0].customdata[0],/10\.00%/);assert.equal(sample.props.data[0].type,'histogram');assert.deepEqual(Array.from(sample.props.data[0].x),[-.1,0,.25]);assert.equal(sample.props.data[0].xbins.size,.1);assert.equal(sample.props.data[0].xbins.start,-.1);assert.ok(sample.props.data[0].xbins.end>.25);assert.equal(bin.props.data[0].marker.color,sample.props.data[0].marker.color)
  bin.props.onInitialized();sample.props.onUpdate();bin.props.onError();assert.equal(ready,2);assert.equal(errors,1)
 })

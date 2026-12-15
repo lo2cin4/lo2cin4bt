@@ -1867,7 +1867,8 @@ function CashFinancialDetailSection({
   language: 'en' | 'zh-Hant'
 }) {
   const [pageSize, setPageSize] = useState<50 | 100 | 200>(50)
-  const [cursor, setCursor] = useState<string | undefined>(undefined)
+  const [cursors, setCursors] = useState<string[]>([])
+  const cursor = cursors[cursors.length - 1]
   const [selectedRow, setSelectedRow] = useState<CashFinancialRow | null>(null)
   const query = useQuery({
     queryKey: ['cash-financial-detail', runId, backtestId, cursor ?? null, pageSize],
@@ -1892,7 +1893,7 @@ function CashFinancialDetailSection({
           aria-label={language === 'zh-Hant' ? '逐筆明細每頁筆數' : 'Cash detail page size'}
           onChange={(event) => {
             setPageSize(Number(event.target.value) as 50 | 100 | 200)
-            setCursor(undefined)
+            setCursors([])
             setSelectedRow(null)
           }}
         >
@@ -1922,15 +1923,37 @@ function CashFinancialDetailSection({
         </div>
       ) : null}
       {payload && detailAvailability === 'full' ? (
-        <>
-
-        </>
+        <details className="account-records account-records-ui">
+          <summary>{language === 'zh-Hant' ? '逐筆紀錄（原值）' : 'Event records (original values)'}</summary>
+          <p className="muted" data-testid="cash-detail-retention">{language === 'zh-Hant' ? '帳本總筆數' : 'Total ledger events'} · {payload.retention.event_count}</p>
+          {CASH_DETAIL_FAMILIES.map(family => {
+            const availability = payload.family_availability[family]
+            const rows = payload.rows[family]
+            return <section key={family} data-testid={`cash-family-${family}`}>
+              <h4>{cashFamilyLabel(family, language)} · {rows.length} / {availability.count ?? '—'}</h4>
+              {!availability.available && <p className="muted" data-testid={`cash-family-${family}-availability`}>{cashAvailabilityReason(availability.reason, language)}</p>}
+              {rows.length > 0 && <div className="table-scroll"><table className="data-table">
+                <thead><tr><th>#</th><th>{language === 'zh-Hant' ? '類型' : 'Type'}</th><th>{language === 'zh-Hant' ? '紀錄編號' : 'Record ID'}</th><th>{language === 'zh-Hant' ? '來源數值（未換算）' : 'Source values (unconverted)'}</th></tr></thead>
+                <tbody>{rows.map(row => <tr key={row.stable_event_id} data-testid="cash-financial-row" tabIndex={0}
+                  onClick={() => setSelectedRow(row)} onKeyDown={event => { if (event.key === 'Enter') setSelectedRow(row) }}>
+                  <td>{row.event_order}</td><td>{row.event_kind}</td><td><TrackingId value={row.stable_event_id} language={language} /></td>
+                  <td>{cashExactFields(row, language).map(([label, value]) => label + ': ' + value).join(' · ')}</td>
+                </tr>)}</tbody>
+              </table></div>}
+            </section>
+          })}
+          {selectedRow && <div data-testid="cash-financial-selection"><TradeMarkerInfoPanel marker={null} financialRecord={selectedRow} language={language} /></div>}
+          <div className="account-record-pager">
+            <button className="ghost-button" disabled={!cursors.length} onClick={() => { setCursors(cursors.slice(0, -1)); setSelectedRow(null) }}>{language === 'zh-Hant' ? '上一頁' : 'Previous page'}</button>
+            <button className="ghost-button" data-testid="cash-detail-next" disabled={!nextCursor} onClick={() => { if (nextCursor) setCursors([...cursors, nextCursor]); setSelectedRow(null) }}>{language === 'zh-Hant' ? '下一頁' : 'Next page'}</button>
+          </div>
+        </details>
       ) : null}
     </SectionCard>
   )
 }
 
-function cashValuationRowFields(row: CashValuationRow, language: 'en' | 'zh-Hant'): Array<[string, string]> {
+function cashValuationFields(language: 'en' | 'zh-Hant'): Array<[keyof CashValuationRow, string]> {
   const labels: Record<keyof CashValuationRow, string> = language === 'zh-Hant'
     ? {
       stable_mark_event_id: "資產快照編號",
@@ -1974,7 +1997,9 @@ function cashValuationRowFields(row: CashValuationRow, language: 'en' | 'zh-Hant
       price_basis: 'Price basis',
       corporate_action_status: 'Corporate action status',
     }
-  return (Object.keys(labels) as Array<keyof CashValuationRow>).map((key) => [labels[key], row[key]])
+  const first: Array<keyof CashValuationRow> = ['nav_atoms', 'cash_atoms', 'market_value_atoms', 'unrealized_atoms', 'currency']
+  const rest = (Object.keys(labels) as Array<keyof CashValuationRow>).filter(key => !first.includes(key))
+  return [...first, ...rest].map(key => [key, labels[key]])
 }
 
 function cashValuationDate(nanoseconds: string): string {
@@ -2070,6 +2095,7 @@ function CashValuationDetailSection({
     ...TRANSIENT_QUERY,
   })
   const payload: CashValuationDetailPayload | undefined = query.data
+  const fields = cashValuationFields(language)
   const finalNavAvailable = payload?.nav_status === 'available'
     && payload.series_complete
     && typeof payload.final_nav_atoms === 'string'
@@ -2122,6 +2148,17 @@ function CashValuationDetailSection({
           ) : null}
 
 
+          <details className="account-records account-records-ui" data-testid="cash-valuation-original">
+            <summary>{language === 'zh-Hant' ? '資產快照（原值）' : 'Asset snapshots (original values)'}</summary>
+            {finalNavAvailable && <p data-testid="cash-valuation-final-nav">{language === 'zh-Hant' ? '期末淨值（未換算）' : 'Final NAV (unconverted)'} · {payload.final_nav_atoms}</p>}
+            <div className="table-scroll"><table className="data-table">
+              <thead><tr><th>{language === 'zh-Hant' ? '日期（UTC）' : 'Date (UTC)'}</th>
+                {fields.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
+              <tbody>{payload.rows.map(row => <tr key={row.stable_mark_event_id} data-testid="cash-valuation-row">
+                <td>{cashValuationDate(row.event_time_ns)}</td>
+                {fields.map(([key]) => <td key={key}>{row[key]}</td>)}
+              </tr>)}</tbody>
+            </table></div>
           <div className="pagination-row account-record-pager">
             <label className="muted">
               {language === 'zh-Hant' ? "每頁紀錄 " : 'Rows per page '}
@@ -2161,6 +2198,7 @@ function CashValuationDetailSection({
               {language === 'zh-Hant' ? '下一頁' : 'Next page'}
             </button>
           </div>
+          </details>
         </>
       ) : null}
     </SectionCard>

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import {AnalysisFlow} from './AnalysisDiagram'
 import {metricTone} from './metricPresentation'
+import { formatTwoDecimals } from '../frontendTruth.js'
 
 import { InfoHint } from './InfoHint'
 import type {AccountTradeReport} from '../api'
@@ -27,7 +28,7 @@ function returnSampleBins(samples: number[]) {
 
 export function SharedReturnHistogram({histogram,samples,language,onRendered,onError,basisLabel,countLabel}:{histogram?:Array<{lower_fraction:number;upper_fraction:number;count:number}>;samples?:number[];language:'en'|'zh-Hant';onRendered:()=>void;onError:()=>void;basisLabel?:string;countLabel?:string}) {
   const text=(zh:string,en:string)=>language==='zh-Hant'?zh:en
-  const percent=(n:number)=>new Intl.NumberFormat(language,{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2}).format(n)
+  const percent=(n:number)=>formatTwoDecimals(n, true, 2, language)
   if (samples) {
     const bins = returnSampleBins(samples)
     return <Plot onInitialized={onRendered} onUpdate={onRendered} onError={onError}

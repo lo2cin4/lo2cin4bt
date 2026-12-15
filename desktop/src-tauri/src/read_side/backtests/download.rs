@@ -19,8 +19,11 @@ pub(in crate::read_side) fn download(
     raw: bool,
 ) -> Option<GatewayResponse> {
     let mut source = Source::open(root, run)?;
-    let index = detail_index(&mut source, candidate)?;
-    let (data, media, suffix) = if raw {
+    let native = source.candidate_path(candidate, &["cash_performance.v1", "perpetual_backtest_result.v1"]);
+    let (data, media, suffix) = if !raw && native.is_some() {
+        (native_csv(&mut source, candidate)?, "text/csv; charset=utf-8", "csv")
+    } else if raw {
+        let index = detail_index(&mut source, candidate)?;
         let path = source.candidate_path(
             candidate,
             &["backtest_detail_bundle_json", "backtest_detail_index"],
@@ -38,6 +41,7 @@ pub(in crate::read_side) fn download(
         }
         (archive.finish()?, "application/zip", "detail.bundle.zip")
     } else {
+        let index = detail_index(&mut source, candidate)?;
         let curve = &index["section_refs"]["equity_series"];
         (
             equity_csv(&mut source, candidate, curve)?,
@@ -64,6 +68,35 @@ pub(in crate::read_side) fn download(
     Some(response)
 }
 
+const CSV_HEADER: &[u8] = b"\xef\xbb\xbfTime,Equity_value,Backtest_id\r\n";
+
+// Native accounts publish the full curve in a candidate-owned metrics series.
+// Resolve the committed reference before any display sampling.
+fn native_csv(source: &mut Source<'_>, candidate: &str) -> Option<Vec<u8>> {
+    let index = source.metrics_index()?;
+    let mut series = index["series"].as_array()?.iter().filter(|s| s["backtest_id"] == candidate);
+    let curve = shared(source, &series.next()?["data_ref"], "chart_xy")?;
+    let times = curve["x"].as_array()?;
+    let values = curve["y"].as_array()?;
+    if series.next().is_some() || times.is_empty() || times.len() != values.len() {
+        return None;
+    }
+    let mut bytes = CSV_HEADER.to_vec();
+    for (time, value) in times.iter().zip(values) {
+        observation(&mut bytes, candidate, time, value)?;
+    }
+    Some(bytes)
+}
+
+fn observation(bytes: &mut Vec<u8>, candidate: &str, time: &Value, value: &Value) -> Option<()> {
+    let time = time.as_str()?;
+    if !time.starts_with(|c: char| c.is_ascii_digit()) || time.contains([',', '"', '\r', '\n']) {
+        return None;
+    }
+    write!(bytes, "{time},{},{candidate}\r\n", value.as_number()?).ok()?;
+    (bytes.len() <= LIMIT).then_some(())
+}
+
 // Export every committed equity observation. The initial chart sample may omit points.
 fn equity_csv(source: &mut Source<'_>, candidate: &str, curve: &Value) -> Option<Vec<u8>> {
     let total = count(curve, "row_count")?;
@@ -74,28 +107,14 @@ fn equity_csv(source: &mut Source<'_>, candidate: &str, curve: &Value) -> Option
     {
         return None;
     }
-    let mut bytes = b"\xef\xbb\xbfTime,Equity_value,Backtest_id\r\n".to_vec();
+    let mut bytes = CSV_HEADER.to_vec();
     for page in 0..total.div_ceil(size) {
         let rows = storage_page(source, "equity_series", curve, page + 1)?;
         if rows.len() != (total - page * size).min(size) {
             return None;
         }
         for row in rows {
-            let time = row["time"].as_str()?;
-            if !time.starts_with(|c: char| c.is_ascii_digit())
-                || time.contains([',', '"', '\r', '\n'])
-            {
-                return None;
-            }
-            write!(
-                &mut bytes,
-                "{time},{},{candidate}\r\n",
-                row["value"].as_number()?
-            )
-            .ok()?;
-            if bytes.len() > LIMIT {
-                return None;
-            }
+            observation(&mut bytes, candidate, &row["time"], &row["value"])?;
         }
     }
     Some(bytes)

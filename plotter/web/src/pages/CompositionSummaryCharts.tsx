@@ -5,6 +5,7 @@ import { api } from '../api'
 import { makeChartLayout, plotConfig } from '../chartTheme'
 import { Plot } from '../components/LazyPlot'
 import { SectionCard } from '../components/SectionCard'
+import { formatTwoDecimals } from '../frontendTruth.js'
 import { useCompositionCopy } from './CompositionControls'
 import { calendarMatrix } from './compositionModel'
 import type { CalendarRow, CompositionPublicResult, CompositionResult } from './compositionModel'
@@ -38,7 +39,7 @@ export function CompositionSummaryCharts({ result }: { result: CompositionPublic
       {hasMonths && <section>
         <h3>{text('月度報酬', 'Monthly returns')}</h3>
         <MonthlyReturnHeatmap language={language} years={matrix.years} values={monthly}
-          labels={monthly.map(row => row.map(value => value == null ? '' : `${(value * 100).toFixed(2)}%`))} />
+          labels={monthly.map(row => row.map(value => value == null ? '' : formatTwoDecimals(value, true)))} />
       </section>}
       {hasYears && <section>
         <h3>{text('年度報酬', 'Annual returns')}</h3>
@@ -69,10 +70,10 @@ export function CompositionContributionChart({ result }: { result: CompositionRe
   return <SectionCard title={text('各策略的盈虧貢獻', 'Profit contribution by strategy')} subtitle={text('組合起點 100；單位：點。策略間再平衡成本另列。', 'Composition starts at 100; units: points. Rebalancing cost is separate.')}>
     <Plot data={[{
       type: 'bar', orientation: 'h', y: [...categories, labels[labels.length - 1]], x: values,
-      text: values.map(value => (value > 0 ? '+' : '') + value.toFixed(2)),
+      text: values.map(value => (value > 0 ? '+' : '') + formatTwoDecimals(value)),
       textposition: 'outside', cliponaxis: false, customdata: labels,
       marker: { color: values.map(value => value < 0 ? '#b66a72' : '#63a58f') },
-      hovertemplate: '%{customdata}: %{x:.2f} ' + text('點', 'points') + '<extra></extra>',
+      hovertemplate: '%{customdata}: %{text} ' + text('點', 'points') + '<extra></extra>',
     }]}
       layout={makeChartLayout({ height, xTitle: text('指數點', 'Index points'), xaxis: { zeroline: true, range: [min - padding, max + padding] }, yaxis: { type: 'category', automargin: true } })}
       config={plotConfig} useResizeHandler style={{ width: '100%', height }} />

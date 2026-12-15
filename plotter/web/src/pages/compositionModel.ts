@@ -1,3 +1,5 @@
+import { formatTwoDecimals } from '../frontendTruth.js'
+
 export type SourceIdentity = {
   run_id: string; candidate_id: string; result_hash: string; parameter_hash: string; data_version: string
 }
@@ -183,8 +185,7 @@ export function equalAllocationPercents(count: number): string[] {
   return Array.from({ length: count }, (_, i) => ((base + (i < 10000 % count ? 1 : 0)) / 100).toFixed(2))
 }
 export function metricText(metric: Metric | undefined, percent = false): string {
-  if (!metric || metric.value === null || !Number.isFinite(metric.value)) return '—'
-  return `${(metric.value * (percent ? 100 : 1)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${percent ? '%' : ''}`
+  return formatTwoDecimals(metric?.value, percent)
 }
 
 

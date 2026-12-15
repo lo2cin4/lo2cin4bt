@@ -17,6 +17,7 @@ const panelCode = ts.transpileModule(fs.readFileSync(new URL('../src/pages/Compo
 function loadMatrix(react = React, language = 'en') {
   const dependencies = {
     react, 'react/jsx-runtime': jsx,
+    '../frontendTruth.js': frontendTruth,
     './CompositionControls': { useCompositionCopy: () => (zh, en) => language === 'en' ? en : zh },
     '../components/SectionCard': { SectionCard: ({ title, subtitle, children }) => React.createElement('section', {}, title, subtitle, children) },
   }
@@ -110,7 +111,7 @@ test('Traditional Chinese matrix preserves unavailable summaries', () => {
   assert.doesNotMatch(html, />0\.00</)
 })
 
-function renderResult(result, { language = 'en', charts, projection, calendar } = {}) {
+function renderResult(result, { language = 'en', charts, projection, calendar, expanded = false } = {}) {
   const plots = []
   const queries = {
     'composition-result': result, 'composition-charts': charts,
@@ -128,8 +129,7 @@ function renderResult(result, { language = 'en', charts, projection, calendar } 
     './CompositionControls': { useCompositionCopy: () => (zh, en) => language === 'en' ? en : zh, CompositionPagination: () => null },
     './CompositionMetricExportControls': { CompositionMetricExportControls: () => React.createElement('button', {}, 'Export') },
     './CompositionCorrelationMatrix': loadMatrix(React, language),
-    '../components/AveragePnlChart': { AveragePnlChart: () => null },
-    '../components/InfoHint': { InfoHint: () => null },
+    '../components/InfoHint': { InfoHint: ({ label, body }) => React.createElement('span', { title: body, 'aria-label': label }) },
     '../components/SharedTradeOutcome': { SharedTradeOutcome: () => null },
     '../components/PerpetualPercentageAnalysis': { SharedReturnHistogram: () => null },
     '../components/PerpetualTradeAnalysisCharts': { SharedProfitCurve: () => null },
@@ -149,10 +149,12 @@ function renderResult(result, { language = 'en', charts, projection, calendar } 
   }
   dependencies['../chartTheme'] = load('chartTheme.ts')
   dependencies['./SectionCard'] = dependencies['../components/SectionCard'] = load('components/SectionCard.tsx')
-  for (const name of ['BacktestAnalysisVisuals', 'BacktestReportLayout', 'StrategyPerformanceMetrics']) {
+  for (const name of ['BacktestAnalysisVisuals', 'BacktestReportLayout', 'StrategyPerformanceMetrics', 'AveragePnlChart']) {
     dependencies['../components/' + name] = load('components/' + name + '.tsx')
   }
   dependencies['./CompositionSummaryCharts'] = load('pages/CompositionSummaryCharts.tsx')
+  // Simulate the audit drawer's first expansion without mounting a browser.
+  if (expanded) dependencies.react = { ...React, useState: initial => React.useState(initial === false ? true : initial) }
   const { CompositionResultView } = load('pages/CompositionResultView.tsx')
   const html = renderToStaticMarkup(React.createElement(CompositionResultView, { runId: result.run_id }))
   return { html, plots }
@@ -164,7 +166,7 @@ for (let index = 0; index < 5; index++) test(`frozen result ${index} renders exa
   const sample = freeze.samples[index], bytes = fs.readFileSync(sample.path)
   assert.equal(createHash('sha256').update(bytes).digest('hex'), sample.sha256)
   const data = JSON.parse(bytes)
-  const { html } = renderResult(data)
+  const { html } = renderResult(data, { expanded: true })
   for (const [id, definition] of Object.entries(data.metric_definitions)) {
     assert.ok(html.includes(`data-metric-id="${id}"`),id)
     assert.ok(html.includes(definition.formula_id), definition.formula_id)
@@ -199,6 +201,50 @@ test('benchmark result metadata uses server label, currency, provenance and wind
   assert.ok(html.includes('benchmark-run'))
   assert.ok(!html.includes('Buy &amp; Hold'))
 })
+
+for (const schema of ['strategy_composition_bundle.v1', 'strategy_composition_bundle.v2', 'strategy_composition_analysis_bundle.v2']) {
+  test(`${schema} groups performance, cash and source metrics in the shared cards with exact definitions`, () => {
+    const prefix = schema.endsWith('.v2') ? 'analysis_' : ''
+    const cash = prefix + 'cash_attribution', trades = prefix + 'trade_statistics'
+    const metric = (value, unavailable_reason = null) => ({ value, unavailable_reason })
+    const result = {
+      ...benchmarkResult, schema_version: schema, parent: { run_id: 'parent' }, monthly_returns: [], yearly_returns: [],
+      metrics: { total_return: metric(-0), best_month: metric(0.012), var_95: metric(-0.00001), unknown_saved_metric: metric(null, 'zero_variance') },
+      [cash]: { closed_net_pnl: metric(-0.004), winning_closed_count: metric(3), average_loss: metric(-0), source_trade_cost_total: metric(1.25), account_dividend_tax_policy: 'not_modeled' },
+      [trades]: { included_count: 5, excluded_boundary_count: 2, average_trade_return: metric(-0.00001), average_losing_trade_return: metric(-0.0001) },
+      cumulative_sleeve_pnl: [-0.004], total_rebalance_fees: 0.004, variance_contributions: [metric(-0), metric(-0.00001)],
+    }
+    const ids = ['metrics', cash, trades].flatMap(namespace => Object.keys(result[namespace])
+      .filter(key => typeof result[namespace][key] === 'object').map(key => namespace + '.' + key))
+    result.metric_definitions = Object.fromEntries(ids.map(id => [id, {
+      definition: 'Definition of ' + id, formula_id: id + '.formula', cost_scope: 'saved costs', sample_basis: 'saved cycles', sample_count: 5, unit: 'index_units',
+    }]))
+    const { html, plots } = renderResult(result, { expanded: true })
+    for (const heading of ['Returns and sample', 'Risk and volatility', 'Other metrics', 'Other cash attribution', 'Source trade returns']) {
+      const section = html.split('<h3>' + heading + '</h3>')[1]?.split('</section>')[0]
+      assert.ok(section, heading)
+      assert.match(section, /class="strategy-performance-primary"><div class="strategy-performance-metric"/)
+      assert.match(section, /class="strategy-performance-label"/)
+      assert.match(section, /class="strategy-performance-value/)
+    }
+    assert.doesNotMatch(html, /kpi-compact-row|metric-ledger/)
+    assert.equal(html.match(/data-metric-id=/g).length, ids.length)
+    for (const id of ids) {
+      assert.ok(html.includes(`data-metric-id="${id}"`), id)
+      assert.ok(html.includes(`Definition of ${id}\n${id}.formula\nsaved costs\nsaved cycles: 5`), id)
+    }
+    assert.match(html, /title="zero_variance">Returns have zero variance/)
+    assert.match(html, /title="-0\.004">0\.00<\/strong>/)
+    assert.match(html, /title="-0\.00001">0\.00%<\/strong>/)
+    assert.match(html, /title="3">3<\/strong>/)
+    assert.match(html, /Included trades：5 · Boundary exclusions：2/)
+    assert.match(html, /does not include dividend withholding tax/)
+    assert.doesNotMatch(html.replace(/<[^>]+>/g, ''), /-0\.00(?!\d)/)
+    assert.match(html, />-0\.01%<\/strong>/)
+    assert.ok(plots.some(plot => plot.data[0].text?.includes('0.00')))
+    assert.ok(plots.every(plot => !plot.data[0].text?.some(value => /^-0\.00%?$/.test(value))))
+  })
+}
 
 const calendar = [
   { kind: 'monthly', period: '2025-01', net_return: 0 },
@@ -272,6 +318,9 @@ test('Traditional Chinese composition keeps unavailable drawdown distinct from z
 for (const [analysis, expected] of [[false, '1.25'], [true, '2.50']]) test(`Sortino uses ${analysis ? 'configured' : 'zero'} target`, () => {
   const source = fs.readFileSync(new URL('../src/pages/CompositionResultView.tsx', import.meta.url), 'utf8')
   const deps = { react: React, 'react/jsx-runtime': jsx,
+    './compositionModel': compositionModel,
+    '../frontendTruth.js': frontendTruth,
+    '../components/InfoHint': { InfoHint: () => null },
     '../components/StrategyPerformanceMetrics': { StrategyPerformanceMetrics: ({ metrics }) => React.createElement('div', {}, metrics.map(item => React.createElement('span', { key: item.key }, item.label, item.value))) },
     './CompositionControls': { useCompositionCopy: () => (_zh, en) => en },
   }

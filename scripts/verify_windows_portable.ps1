@@ -60,6 +60,11 @@ try {
     & cargo +1.96.0 run --manifest-path "$repo/desktop/src-tauri/Cargo.toml" --example verify_portable --offline --locked -- $root |
         Tee-Object -FilePath $log
     if ($LASTEXITCODE -ne 0) { throw "Portable verification failed ($LASTEXITCODE). Evidence in $scratch" }
+    foreach ($section in 'cash_valuation', 'cash_financial_events', 'cash_orders', 'cash_fills', 'cash_trade_cycles') {
+        if (!(Select-String -LiteralPath $log -SimpleMatch -Quiet -Pattern "HTTP 200 $section verified for portable_cash:single_backtest:fixed")) {
+            throw "Missing portable cash account verification for $section. Evidence in $scratch"
+        }
+    }
     Write-Host "Portable verification log: $log"
 } finally {
     $env:CARGO_INCREMENTAL = $previousIncremental

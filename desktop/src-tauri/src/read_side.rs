@@ -54,6 +54,7 @@ pub(crate) struct ReadSide {
     registry: Arc<Mutex<Registry>>,
     result_reads: Arc<Mutex<result_reads::ResultReads>>,
     result_responses: Arc<Mutex<result_responses::Responses>>,
+    account_reader: Arc<crate::strategy_compiler::Compiler>,
 }
 
 impl ReadSide {
@@ -95,6 +96,7 @@ impl ReadSide {
         let source_selections = Arc::clone(&self.source_selections);
         let registry = Arc::clone(&self.registry);
         let result_reads = Arc::clone(&self.result_reads);
+        let account_reader = Arc::clone(&self.account_reader);
         let root = root.to_owned();
         tokio::task::spawn_blocking(move || {
             let repo = root.canonicalize().ok()?;
@@ -105,6 +107,19 @@ impl ReadSide {
                 Route::CompositionSource(query) => return query.get(&repo, &root, &source_selections),
                 Route::BacktestDownload(run, candidate, raw) => return backtests::download(&root, &run, &candidate, raw),
                 Route::MatrixDetail(run, candidate, raw) => return screenshot_capture::matrix_detail(&root, &run, &candidate, raw),
+                Route::AccountSection(run, candidate, section, query) => {
+                    let source = result_reads::Source::open(&root, &run)?;
+                    if !source.has_candidate(&candidate) {
+                        return None;
+                    }
+                    let page = account_reader.operation(&repo, "desktop_account_section",
+                        serde_json::json!({"app_root":root, "run_id":run, "candidate_id":candidate,
+                            "section":section, "query":query}))?;
+                    if !source.current() || page["run_id"] != run || page["candidate_id"] != candidate || page["section"] != section {
+                        return None;
+                    }
+                    Some(Bytes::from(serde_json::to_vec(&page).ok()?))
+                }
                 Route::Download(run, role) => return compositions::download(&root, &run, &role),
                 Route::Export(run) => {
                     if !valid_run_id(&run) {
@@ -227,6 +242,7 @@ pub(crate) fn typed_error(status: StatusCode, code: &str, message: &str) -> Opti
 }
 
 enum Route {
+    AccountSection(String, String, String, HashMap<String, String>),
     Catalog(CatalogQuery),
     Composition(String, compositions::View),
     CompositionSource(compositions::SourceQuery),
@@ -260,6 +276,16 @@ impl Route {
         }
         if let Some(tail) = path.strip_prefix("backtests/") {
             let parts = tail.split('/').collect::<Vec<_>>();
+            if let [run, candidate, "sections", section @ ("cash_valuation" | "cash_financial_events"
+                | "cash_orders" | "cash_fills" | "cash_trade_cycles" | "perpetual_orders" | "perpetual_fills"
+                | "perpetual_trade_cycles" | "perpetual_account_history" | "perpetual_valuation_series")] = parts.as_slice() {
+                let raw = uri.query().unwrap_or_default();
+                let params = query_params(raw)?;
+                if !valid_run_id(run) || raw.len() > 4096 || params.len() != raw.split('&').filter(|p| !p.is_empty()).count() {
+                    return None;
+                }
+                return Some(Self::AccountSection((*run).into(), result_reads::candidate_id(candidate)?, (*section).into(), params));
+            }
             if let [run, candidate, suffix @ ("export.csv" | "export.raw")] = parts.as_slice() {
                 if !valid_run_id(run) { return None; }
                 return Some(Self::BacktestDownload((*run).into(), result_reads::candidate_id(candidate)?, *suffix == "export.raw"));

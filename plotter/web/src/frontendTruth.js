@@ -1,5 +1,14 @@
 const isFin = Number.isFinite
 
+// Apply the sign after rounding in the requested unit, including percent.
+export function formatTwoDecimals(value, percent = false, minimumFractionDigits = 2, locale) {
+  if (!isFin(value)) return '—'
+  return value.toLocaleString(locale, {
+    style: percent ? 'percent' : 'decimal', minimumFractionDigits, maximumFractionDigits: 2,
+    signDisplay: value > 0 ? 'auto' : 'exceptZero',
+  })
+}
+
 export function toFiniteNumber(v) {
   if (typeof v === 'number') return isFin(v) ? v : null
   if (typeof v !== 'string') return null

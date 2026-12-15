@@ -21,7 +21,7 @@ import { CompositionPagination, useCompositionCopy } from './CompositionControls
 import { CompositionMetricExportControls } from './CompositionMetricExportControls'
 import { groupCompositionMetrics, metricText, sourceSearch } from './compositionModel'
 import type { Metric, Cell, CompositionBenchmarkSummary, CompositionCharts, CompositionResult, CompositionAnalysisResult, CompositionPublicResult, MetricDefinition, CompositionWindow } from './compositionModel'
-import { safeIsoString, safeUtcString } from '../frontendTruth.js'
+import { formatTwoDecimals, safeIsoString, safeUtcString } from '../frontendTruth.js'
 
 const errorText = (error: unknown) => error instanceof AppApiError ? error.detail : String(error)
 const utc = (time: unknown) => safeUtcString(time)
@@ -132,37 +132,73 @@ const columns: Record<string, [string, string]> = {
   gross_pnl: ['扣費前盈虧', 'Gross P&L'], source_trade_cost: ['來源交易費', 'Source trade cost'], source_borrow_cost: ['來源借貸費', 'Source borrow cost'], source_funding_pnl: ['資金費損益', 'Funding P&L'], position_value_weight: ['持倉估值權重', 'Position value weight'], net_pnl: ['淨盈虧', 'Net P&L'], scaled_new_entry_notional: ['期間新增倉位名義額', 'Scaled new-entry notional'],
 }
 
-function Metrics({ values, namespace = 'metrics', definitions = {}, compact = false }: { values: Record<string, unknown>; namespace?: string; definitions?: Record<string, MetricDefinition>; compact?: boolean; }) {
+type Definitions = Record<string, MetricDefinition>
+type TradeValues = Record<string, Metric | number | string | number[]>
+
+function useMetricCard(definitions: Definitions = {}, namespace = 'metrics') {
   const text = useCompositionCopy()
+  return (key: string, metric?: Metric, label = metricLabels[key] ? text(...metricLabels[key]) : key) => {
+    const id = `${namespace}.${key}`
+    const definition = definitions[id]
+    const title = definition && [definition.definition, definition.formula_id, definition.cost_scope].join('\n')
+    const reason = metric?.unavailable_reason || text('未提供', 'Not provided')
+    const help = definition
+      ? `${title}\n${definition.sample_basis}: ${definition.sample_count} · ${unitLabels[definition.unit] ? text(...unitLabels[definition.unit]) : definition.unit}`
+      : metric?.value == null ? reason : undefined
+    const count = /(?:^|_)(?:count|rebalances|intervals)$/.test(key)
+    return {
+      key,
+      metadata: metric && { 'data-metric': key, 'data-metric-id': id, title },
+      label: <>{label}{help && <span title=""><InfoHint label={label} body={help} /></span>}</>,
+      title: metric?.value == null ? reason : String(metric.value),
+      value: count && metric?.value != null
+        ? (metric.value === 0 ? 0 : metric.value).toLocaleString(undefined, { maximumFractionDigits: 0 })
+        : metricText(metric, percentages.has(key)),
+      note: metric?.value === null && <small className="muted" title={reason}>{reasons[reason] ? text(...reasons[reason]) : `${text('未定義', 'Unavailable')} · ${reason}`}</small>,
+    }
+  }
+}
+
+function Metrics({ values, namespace, definitions }: { values: TradeValues; namespace?: string; definitions?: Definitions }) {
+  const card = useMetricCard(definitions, namespace)
   const priority = ['total_return', 'cagr', 'sharpe_effective_rf', 'sortino_mar_zero', 'max_drawdown', 'annualized_std', 'win_rate', 'profit_factor']
   const rank = (key: string) => priority.includes(key) ? priority.indexOf(key) : priority.length
-  return <div className={compact ? 'benchmark-return-grid metric-ledger' : 'composition-metrics'}>{Object.entries(values).filter(([, v]) => v && typeof v === 'object' && 'value' in v).sort(([a], [b]) => rank(a) - rank(b)).map(([key, v]) => {
-    const metric = v as Metric
-    const reason = metric.unavailable_reason || ''
-    const definition = definitions[`${namespace}.${key}`]
-    return <div key={key} className={compact ? 'kpi-compact-row' : undefined} data-metric={key} data-metric-id={`${namespace}.${key}`}><span>{metricLabels[key] ? text(...metricLabels[key]) : key}</span><strong className={compact ? 'kpi-compact-value' : undefined} title={metric.value == null ? reason : String(metric.value)}>{metric.value != null && /(?:^|_)(?:count|rebalances|intervals)$/.test(key) ? metric.value.toLocaleString(undefined, { maximumFractionDigits: 0 }) : metricText(metric, percentages.has(key))}</strong>
-      {definition && <span title={`${definition.definition}\n${definition.formula_id}\n${definition.cost_scope}\n${definition.sample_basis}: ${definition.sample_count}`}>ⓘ</span>}
-      {metric.value === null && <small style={compact ? { gridColumn: '1 / -1' } : undefined} title={reason}>{reasons[reason] ? text(...reasons[reason]) : `${text('未定義', 'Unavailable')} · ${reason}`}</small>}</div>
-  })}</div>
+  const metrics = Object.entries(values).sort(([a], [b]) => rank(a) - rank(b)).flatMap(([key, value]) => {
+    if (!value || typeof value !== 'object' || !('value' in value)) return []
+    return [card(key, value)]
+  })
+  return <StrategyPerformanceMetrics grouped metrics={metrics} />
 }
 
 const kpiKeys = ['total_return', 'cagr', 'max_drawdown', 'sharpe', 'sortino', 'calmar', 'annualized_std', 'average_drawdown']
 const metricKey = (key: string, explicit: boolean, analysis = false) => explicit ? ({ sharpe: 'sharpe_effective_rf', sortino: analysis ? 'sortino_mar_configured' : 'sortino_mar_zero', average_drawdown: 'average_underwater_drawdown' } as Record<string, string>)[key] || key : key
-export function PerformanceKpis({ values, explicit, analysis = false }: { values: Record<string, Metric>; explicit: boolean; analysis?: boolean }) {
+export function PerformanceKpis({ values, explicit, analysis = false, definitions }: { values: Record<string, Metric>; explicit: boolean; analysis?: boolean; definitions?: Definitions }) {
   const text = useCompositionCopy()
-  return <StrategyPerformanceMetrics metrics={kpiKeys.map(key => { const actual = metricKey(key, explicit, analysis); const metric = values[actual]; return {
-    key, label: <>{key === 'sharpe' ? text('夏普比率', 'Sharpe ratio') : key === 'sortino' ? text('Sortino 比率', 'Sortino ratio') : metricLabels[actual] ? text(...metricLabels[actual]) : actual}{metric?.value == null && <abbr title={metric?.unavailable_reason || text('未提供', 'Not provided')}> ⓘ</abbr>}</>,
-    value: metric?.value == null ? '—' : `${(metric.value * (percentages.has(actual) ? 100 : 1)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${percentages.has(actual) ? '%' : ''}`,
-    title: key === 'sharpe' ? text('以年化無風險利率計算。', 'Uses the annual risk-free rate.') : key === 'sortino' ? (analysis ? text('下行報酬使用設定的最低可接受報酬。', 'Downside returns use the configured minimum acceptable return.') : text('下行報酬以零為目標。', 'Downside returns use a zero target.')) : metric?.value == null ? undefined : String(metric.value),
-    tone: ['total_return', 'cagr', 'max_drawdown', 'average_drawdown'].includes(key) && metric?.value != null && Number.isFinite(metric.value) && metric.value !== 0 ? (metric.value > 0 ? 'tone-positive' : 'tone-negative') : undefined,
-  } })} />
+  const card = useMetricCard(definitions)
+  const metrics = kpiKeys.map(key => {
+    const actual = metricKey(key, explicit, analysis)
+    const metric = values[actual]
+    const label = key === 'sharpe' ? text('夏普比率', 'Sharpe ratio') : key === 'sortino' ? text('Sortino 比率', 'Sortino ratio') : undefined
+    const item = card(actual, metric, label)
+    if (key === 'sharpe') item.title = text('以年化無風險利率計算。', 'Uses the annual risk-free rate.')
+    if (key === 'sortino') item.title = analysis
+      ? text('下行報酬使用設定的最低可接受報酬。', 'Downside returns use the configured minimum acceptable return.')
+      : text('下行報酬以零為目標。', 'Downside returns use a zero target.')
+    const directional = ['total_return', 'cagr', 'max_drawdown', 'average_drawdown'].includes(key)
+    const tone = directional && metric?.value != null && Number.isFinite(metric.value) && item.value !== formatTwoDecimals(0, true)
+      ? (metric.value > 0 ? 'tone-positive' : 'tone-negative') : undefined
+    return { ...item, key, tone }
+  })
+  return <StrategyPerformanceMetrics metrics={metrics} />
 }
 
 function MetricGroups({ values, definitions }: { values: Record<string, Metric>; definitions?: Record<string, MetricDefinition> }) {
   const text = useCompositionCopy()
   const labels: Record<string, [string, string]> = { return: ['報酬與樣本', 'Returns and sample'], risk: ['風險與波動', 'Risk and volatility'], exposure: ['曝險與持倉', 'Exposure and holdings'], rebalance: ['再平衡', 'Rebalancing'], relative: ['相對表現', 'Relative performance'], other: ['其他指標', 'Other metrics'] }
   const groups = groupCompositionMetrics(values)
-  return <div className="composition-metric-groups benchmark-return-grid">{Object.entries(groups).filter(([, entries]) => Object.keys(entries).length > 0).map(([name, entries]) => <section className="trade-analysis-panel" key={name}><h3>{text(...labels[name])}</h3><Metrics values={entries} definitions={definitions} compact /></section>)}</div>
+  return <div className="composition-metric-groups">{Object.entries(groups).filter(([, entries]) => Object.keys(entries).length > 0).map(([name, entries]) =>
+    <section key={name}><h3>{text(...labels[name])}</h3><Metrics values={entries} definitions={definitions} /></section>,
+  )}</div>
 }
 
 function BenchmarkMetadata({ benchmark, window }: { benchmark?: CompositionBenchmarkSummary; window?: CompositionWindow }) {
@@ -281,7 +317,7 @@ function ResultTable({ result }: { result: Pick<CompositionPublicResult, 'run_id
     if (typeof value === 'boolean') return value ? text('是', 'Yes') : text('否', 'No')
     if (typeof value === 'number') {
       const percent = ['period_return', 'weight', 'gross_weight', 'long_exposure', 'short_exposure', 'cash_weight', 'receivable_weight', 'position_value_weight', 'net_return', 'joint_loss_frequency', 'joint_drawdown_frequency'].includes(key)
-      return `${(value * (percent ? 100 : 1)).toLocaleString(undefined, { maximumFractionDigits: 2 })}${percent ? '%' : ''}`
+      return formatTwoDecimals(value, percent, 0)
     }
     return String(value)
   }
@@ -303,7 +339,6 @@ function ResultTable({ result }: { result: Pick<CompositionPublicResult, 'run_id
   </SectionCard>
 }
 
-type TradeValues = Record<string, Metric | number | string | number[]>
 function savedNumber(section: TradeValues, key: string) {
   const item = section[key]
   return typeof item === 'number' ? item : item && typeof item === 'object' && 'value' in item ? item.value : null
@@ -332,10 +367,9 @@ function CompositionHealth({ result, cash, charts }: {
     : savedNumber(metrics, 'average_pairwise_correlation') ?? pairValue
   function item(label: string, value: number | null, kind: 'number' | 'percent' | 'pnl' = 'number') {
     if (value == null || !Number.isFinite(value)) return null
-    const amount = kind === 'percent' ? value * 100 : value
     const tone = kind === 'pnl' && value !== 0 ? (value > 0 ? 'tone-positive' : 'tone-negative') : undefined
     return <div key={label}><dt>{label}</dt><dd className={tone} title={String(value)}>
-      {amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}{kind === 'percent' && '%'}
+      {formatTwoDecimals(value, kind === 'percent', 0)}
     </dd></div>
   }
 
@@ -385,8 +419,15 @@ function PnlBridge({ cash }: { cash: TradeValues }) {
 function TradeBoard({cash,trades,definitions,v2,projection,projectionError}:{cash:TradeValues;trades:TradeValues;definitions?:Record<string,MetricDefinition>;v2:boolean;projection?:CompositionSavedProjection;projectionError?:unknown}) {
   const text = useCompositionCopy()
   const language = useAppStore(state => state.language)
+  const namespace = v2 ? 'analysis_cash_attribution' : 'cash_attribution'
+  const card = useMetricCard(definitions, namespace)
+  const headline = ['win_rate', 'profit_factor', 'closed_net_pnl', 'average_net_pnl']
+  const remainingCash = Object.fromEntries(Object.entries(cash).filter(([key]) => !headline.includes(key)))
   return <SectionCard title={text('交易表現', 'Trading performance')} subtitle={<span title={text('來源費用已計入；再平衡費另列。', 'Includes source costs. Rebalancing fees are separate.')}>{text('按各期實際配置資金歸屬。 ⓘ', 'Attributed to allocated capital. ⓘ')}</span>}>
-      <div className="trade-analysis-grid"><div className="trade-analysis-panel trade-board-main trade-quality-primary">{['win_rate', 'profit_factor', 'closed_net_pnl', 'average_net_pnl'].map(key => { const metric = cash[key] as Metric | undefined; return <div className="trade-primary-stat" key={key}><div className="metric-label">{metricLabels[key] ? text(...metricLabels[key]) : key}{['closed_net_pnl', 'average_net_pnl'].includes(key) && text('（點）', ' (points)')}</div><strong className="metric-value">{metricText(metric, percentages.has(key))}</strong></div> })}</div>
+      <div className="trade-analysis-grid"><div className="trade-board-main">
+        <StrategyPerformanceMetrics grouped metrics={headline.map(key => card(key, cash[key] as Metric | undefined,
+          text(...metricLabels[key]) + (key.endsWith('_pnl') ? text('（點）', ' (points)') : '')))} />
+      </div>
       {typeof cash.closed_count === 'number' && ['winning_closed_count', 'losing_closed_count', 'flat_closed_count'].every(key => typeof (cash[key] as Metric | undefined)?.value === 'number') && <SharedTradeOutcome completed={cash.closed_count} winning={(cash.winning_closed_count as Metric).value!} losing={(cash.losing_closed_count as Metric).value!} flat={(cash.flat_closed_count as Metric).value!} total={cash.closed_count} language={language} onRendered={() => {}} onError={() => {}} />}</div>
       <div className="benchmark-return-grid">
         <AveragePnlChart win={savedNumber(cash,'average_profit')} loss={savedNumber(cash,'average_loss')} language={language} title={text('配置後單筆盈虧（點）','Allocated trade P&L (points)')} />
@@ -394,15 +435,18 @@ function TradeBoard({cash,trades,definitions,v2,projection,projectionError}:{cas
       </div>
       {projection?.source_return_distribution && projection.index_point_distribution && projection.positive_concentration && <div className="composition-trade-charts benchmark-return-grid">
         <section className="trade-analysis-panel"><h3>{text('來源交易報酬分布', 'Source trade return distribution')}</h3><SharedReturnHistogram histogram={projection.source_return_distribution.histogram} language={language} onRendered={() => {}} onError={() => {}} /></section>
-        <section className="trade-analysis-panel"><h3>{text('配置後盈虧分布（指數點）', 'Allocated P&L distribution (index points)')}</h3><Plot data={[{type:'bar', x:projection.index_point_distribution.map((_,i) => i), y:projection.index_point_distribution.map(row => row.count), customdata:projection.index_point_distribution.map(row => `${row.lower.toFixed(2)} – ${row.upper.toFixed(2)}`), hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]} layout={makeChartLayout({height:340, xTitle:text('盈虧（點）', 'P&L (points)'), yTitle:text('已平倉筆數', 'Closed trades'), xaxis:{showticklabels:false}, yaxis:{dtick:Math.max(...projection.index_point_distribution.map(row => row.count),0) <= 5 ? 1 : undefined}})} config={plotConfig} useResizeHandler style={{width:'100%',height:340}} /></section>
+        <section className="trade-analysis-panel"><h3>{text('配置後盈虧分布（指數點）', 'Allocated P&L distribution (index points)')}</h3><Plot data={[{type:'bar', x:projection.index_point_distribution.map((_,i) => i), y:projection.index_point_distribution.map(row => row.count), customdata:projection.index_point_distribution.map(row => `${formatTwoDecimals(row.lower)} – ${formatTwoDecimals(row.upper)}`), hovertemplate:'%{customdata}<br>%{y}<extra></extra>'}]} layout={makeChartLayout({height:340, xTitle:text('盈虧（點）', 'P&L (points)'), yTitle:text('已平倉筆數', 'Closed trades'), xaxis:{showticklabels:false}, yaxis:{dtick:Math.max(...projection.index_point_distribution.map(row => row.count),0) <= 5 ? 1 : undefined}})} config={plotConfig} useResizeHandler style={{width:'100%',height:340}} /></section>
         <section className="trade-analysis-panel"><h3>{text('盈利集中度', 'Profit concentration')} <InfoHint label={text('盈利集中度', 'Profit concentration')} body={text('曲線越偏離平均分佈參考線，盈利越集中於少數交易。', 'The farther the curve from equality, the more profit is concentrated in fewer trades.')} /></h3>{projection.positive_concentration.length ? <SharedProfitCurve points={projection.positive_concentration.map(row => ({cycle_fraction:row.trade_share,profit_fraction:row.profit_share}))} language={language} onRendered={() => {}} onError={() => {}} /> : <p>{text('沒有盈利交易。', 'No winning trades.')}</p>}</section>
       </div>}
       <PnlBridge cash={cash} />
-      <div><h3>{text('資金盈虧明細', 'Other cash attribution')}</h3><Metrics values={Object.fromEntries(Object.entries(cash).filter(([key]) => !['win_rate', 'profit_factor', 'closed_net_pnl', 'average_net_pnl'].includes(key)))} namespace={v2 ? "analysis_cash_attribution" : "cash_attribution"} definitions={definitions} compact /></div>
+      <section><h3>{text('資金盈虧明細', 'Other cash attribution')}</h3>
+        <Metrics values={remainingCash} namespace={namespace} definitions={definitions} />
+      </section>
       {cash.account_dividend_tax_policy === 'not_modeled' && <p>{text('此結果未計入股息預扣稅。','This result does not include dividend withholding tax.')}</p>}
-      <h3>{text('來源交易報酬', 'Source trade returns')}</h3>
-      <p>{text('已納入交易', 'Included trades')}：{String(trades.included_count)} · {text('跨邊界排除交易', 'Boundary exclusions')}：{String(trades.excluded_boundary_count)}</p>
-      <Metrics values={trades} namespace={v2 ? "analysis_trade_statistics" : "trade_statistics"} definitions={definitions} compact />
+      <section><h3>{text('來源交易報酬', 'Source trade returns')}</h3>
+        <p>{text('已納入交易', 'Included trades')}：{savedNumber(trades, 'included_count') ?? '—'} · {text('跨邊界排除交易', 'Boundary exclusions')}：{savedNumber(trades, 'excluded_boundary_count') ?? '—'}</p>
+        <Metrics values={trades} namespace={v2 ? 'analysis_trade_statistics' : 'trade_statistics'} definitions={definitions} />
+      </section>
       {Boolean(projectionError) && <p>{text('交易分布暫不可用。', 'Trade distributions are unavailable.')}</p>}
       <p>{text('跨來源交易的先後次序未經證實，連續交易及關聯分析暫不可用。', 'Cross-source order is unverified; streak and serial association are unavailable.')}</p>
     </SectionCard>
@@ -442,7 +486,7 @@ export function CompositionResultView({ runId, onAnalyze, onAdjust }: Compositio
     {analysis ? <SavedAnalysisHeader result={result} /> : <CompositionHeader result={result} onAnalyze={onAnalyze} onAdjust={onAdjust} />}
     <BacktestReportLayout
       performance={<BacktestPerformance language={language}
-        summary={<PerformanceKpis values={result.metrics} explicit={explicitMetrics} analysis={analysis} />}
+        summary={<PerformanceKpis values={result.metrics} explicit={explicitMetrics} analysis={analysis} definitions={result.metric_definitions} />}
         curve={charts.error ? <p role="alert">{errorText(charts.error)}</p> : charts.data && <EquityChart charts={charts.data} result={result} />}
         benchmark={result.benchmark && <BenchmarkMetadata benchmark={result.benchmark} window={result.effective_window} />}
       />}
@@ -478,13 +522,13 @@ function CompositionHeader({ result, onAnalyze, onAdjust }: CompositionActions &
         {onAdjust && result.sources.length > 0 && <button type="button" className="inline-action-button" onClick={() => onAdjust.run(result)}>{onAdjust.label}</button>}
       </div>
       <div className="composition-allocation-segments" style={{ display: 'flex', height: 12 }} aria-label={text('初始策略配置比例', 'Initial strategy allocations')}>{result.sources.map((source, i) => <div key={`${source.identity.run_id}/${source.identity.candidate_id}`} style={{ flexGrow: result.weights_bps[i] ?? 0, flexBasis: 0, background: i % 2 ? '#b3a699' : 'var(--accent-gold)' }} title={`${source.label}: ${result.weights_bps[i] == null ? '—' : `${result.weights_bps[i] / 100}%`}`} />)}</div>
-      <div className="composition-allocation-key" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px' }}>{result.sources.map((source, i) => <span key={`${source.identity.run_id}/${source.identity.candidate_id}`} style={{ overflowWrap: 'anywhere' }}><i aria-hidden="true" style={{ display: 'inline-block', width: 10, height: 10, marginRight: 5, background: i % 2 ? '#b3a699' : 'var(--accent-gold)' }} />{i + 1}. <Link to="/metrics/backtests" search={sourceSearch(source.identity)}>{source.label}</Link> · {result.weights_bps[i] == null ? '—' : `${(result.weights_bps[i] / 100).toFixed(2)}%`}</span>)}</div>
+      <div className="composition-allocation-key" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px' }}>{result.sources.map((source, i) => <span key={`${source.identity.run_id}/${source.identity.candidate_id}`} style={{ overflowWrap: 'anywhere' }}><i aria-hidden="true" style={{ display: 'inline-block', width: 10, height: 10, marginRight: 5, background: i % 2 ? '#b3a699' : 'var(--accent-gold)' }} />{i + 1}. <Link to="/metrics/backtests" search={sourceSearch(source.identity)}>{source.label}</Link> · {result.weights_bps[i] == null ? '—' : formatTwoDecimals(result.weights_bps[i] / 10000, true)}</span>)}</div>
       <div className="composition-setting-grid" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px' }}>
         <span>{text('配置方式', 'Mode')} <strong>{result.config?.mode === 'initial_only' ? text('僅初始配置', 'Initial only') : result.config?.mode === 'periodic' ? text('定期再平衡', 'Periodic rebalance') : result.config?.mode || '—'}</strong></span>
         <span>{text('頻率', 'Schedule')} <strong>{result.config?.mode === 'initial_only' ? '—' : result.config?.rebalance_schedule === 'monthly' ? text('每月', 'Monthly') : result.config?.rebalance_schedule || '—'}</strong></span>
-        <span title={text('使用者輸入的手續費及估計滑點合計，按策略間買賣轉移金額計算。', 'User-entered combined commission and estimated slippage, applied to inter-strategy transfers.')}>{text('總成本費率', 'Total cost rate')} ⓘ <strong>{result.config?.rebalance_fee_bps == null ? '—' : `${(result.config.rebalance_fee_bps / 100).toFixed(2)}%`}</strong></span>
+        <span title={text('使用者輸入的手續費及估計滑點合計，按策略間買賣轉移金額計算。', 'User-entered combined commission and estimated slippage, applied to inter-strategy transfers.')}>{text('總成本費率', 'Total cost rate')} ⓘ <strong>{result.config?.rebalance_fee_bps == null ? '—' : formatTwoDecimals(result.config.rebalance_fee_bps / 10000, true)}</strong></span>
         <span>{text('實際再平衡次數', 'Rebalance events')} <strong>{result.metrics.rebalance_count?.value == null ? '—' : result.metrics.rebalance_count.value}</strong></span>
-        <span title={String(result.total_rebalance_fees ?? '')}>{text('實際成本（指數單位）', 'Actual cost (index units)')} <strong>{result.total_rebalance_fees == null ? '—' : result.total_rebalance_fees.toFixed(2)}</strong></span>
+        <span title={String(result.total_rebalance_fees ?? '')}>{text('實際成本（指數單位）', 'Actual cost (index units)')} <strong>{formatTwoDecimals(result.total_rebalance_fees)}</strong></span>
       </div>
     </div>
 
@@ -519,9 +563,9 @@ function CompositionBreakdown({ result, explicitMetrics }: { result: Composition
   return <SectionCard title={text('績效明細', 'Performance breakdown')}>
     <MetricGroups values={Object.fromEntries(Object.entries(shownMetrics).filter(([key]) => !kpiKeys.some(primary => metricKey(primary, explicitMetrics) === key)))} definitions={result.metric_definitions} />
     <details><summary>{text('年化口徑及樣本', 'Calculation and data details')}</summary><p>{text('共同頻率', 'Aligned period')}：{result.aligned_period.kind === 'fixed' ? `${result.aligned_period.seconds} ${text('秒', 'seconds')}` : `${result.aligned_period.months} ${text('個月', 'months')}`} · {text('完整資料點數', 'Complete observations')}：{result.observation_count}</p><p>{text('年化按 UTC 日曆年（365 日）計算。', 'Annualized on a 365-day UTC calendar.')}</p></details>
-    {Object.keys(benchmarkMissing).length > 0 && <details><summary>{text('尚未選擇組合基準', 'No composition benchmark selected')}</summary><Metrics values={benchmarkMissing} definitions={result.metric_definitions} compact /></details>}
+    {Object.keys(benchmarkMissing).length > 0 && <details><summary>{text('尚未選擇組合基準', 'No composition benchmark selected')}</summary><Metrics values={benchmarkMissing} definitions={result.metric_definitions} /></details>}
     {explicitMetrics && <details className="composition-advanced"><summary>{text('比較舊版計算方式', 'Compare legacy calculation bases')}</summary>
-      <Metrics values={legacyMetrics} definitions={result.metric_definitions} compact />
+      <Metrics values={legacyMetrics} definitions={result.metric_definitions} />
     </details>}
     <p className="section-subtitle">{explicitMetrics
       ? text('下行風險以全部樣本及 0% 目標計算；曝險按估值時點計。', 'Downside risk uses all returns and a 0% target. Exposure uses valuation points.')
@@ -534,8 +578,8 @@ function SourceContributionTable({ result }: { result: CompositionResult }) {
   return <SectionCard title={text('來源策略與資金貢獻', 'Sources and cash contribution')}>
     <div className="composition-table-scroll"><table><thead><tr>{[text('策略／參數', 'Source / parameters'), text('初始配置', 'Initial weight'), text('淨盈虧貢獻（點）', 'Net P&L contribution (points)'), text('變異數貢獻', 'Variance contribution')].map(label => <th key={label}>{label}</th>)}</tr></thead>
       <tbody>{result.sources.map((source, i) => <tr key={i}><td><Link to="/metrics/backtests" search={sourceSearch(source.identity)}>{i + 1}. {source.label}</Link>
-        <details><summary>{text('來源識別資料', 'Source identity')}</summary><small>{source.identity.candidate_id} · {result.source_currencies[i]}</small></details></td><td>{result.weights_bps[i] / 100}%</td><td>{result.cumulative_sleeve_pnl[i]?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td><td>{metricText(result.variance_contributions[i], true)}</td></tr>)}
-        <tr><td>{text('策略間再平衡成本（另計）', 'Inter-strategy rebalance cost (separate)')}</td><td>—</td><td>{(result.total_rebalance_fees ? -result.total_rebalance_fees : 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td><td>{metricText(result.variance_contributions[result.variance_contributions.length - 1], true)}</td></tr></tbody></table></div>
+        <details><summary>{text('來源識別資料', 'Source identity')}</summary><small>{source.identity.candidate_id} · {result.source_currencies[i]}</small></details></td><td>{result.weights_bps[i] / 100}%</td><td>{formatTwoDecimals(result.cumulative_sleeve_pnl[i])}</td><td>{metricText(result.variance_contributions[i], true)}</td></tr>)}
+        <tr><td>{text('策略間再平衡成本（另計）', 'Inter-strategy rebalance cost (separate)')}</td><td>—</td><td>{formatTwoDecimals(-result.total_rebalance_fees)}</td><td>{metricText(result.variance_contributions[result.variance_contributions.length - 1], true)}</td></tr></tbody></table></div>
   </SectionCard>
 }
 

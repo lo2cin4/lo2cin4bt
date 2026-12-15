@@ -1,3 +1,4 @@
+pub(crate) mod account_sections;
 pub(crate) mod backtest;
 pub(crate) mod market_data_ingress;
 pub(crate) mod perpetual_reports;

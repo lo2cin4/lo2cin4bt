@@ -32,3 +32,27 @@ test('report branches use shared layout and keep portfolio capture targets',()=>
  assert.ok(portfolio.indexOf('<RiskDiagnosticsPanel')>portfolio.indexOf('riskReturns={'))
  assert.ok(portfolio.indexOf('<RiskDiagnosticsPanel')<portfolio.indexOf('trades={'))
 })
+
+test('expanded cash records render exact event and valuation pages with working next controls', () => {
+  const page = readFileSync(new URL('../src/pages/BacktestsPage.tsx', import.meta.url), 'utf8')
+  const sections = page.slice(page.indexOf('const CASH_DETAIL_FAMILIES'), page.indexOf('export function validCashPerformanceSeries'))
+    + page.slice(page.indexOf('function CashValuationDetailSection'), page.indexOf('export function BacktestsPage'))
+  const event = { event_order: 1, stable_event_id: 'evt', event_kind: 'fill', quantity_decimal: '1000000000000000001' }
+  const mark = { stable_mark_event_id: 'mark', event_time_ns: '1704067200000000000', nav_atoms: '987654321012345678' }
+  const responses = {
+    'cash-valuation-detail': { series_complete: true, nav_status: 'available', rows: [mark], final_nav_atoms: mark.nav_atoms,
+      pagination: { total_count: 51, has_more: true, next_cursor: 'next-mark' } },
+    'cash-financial-detail': { detail_availability: 'full', retention: { event_count: '51' },
+      rows: { orders: [], fills: [event], marks: [] }, pagination: { next_cursor: 'next-event' },
+      family_availability: { orders: { available: false }, fills: { available: true, count: '1' }, marks: { available: true, count: '50' } } },
+    'cash-native-projection': { available: true, rows: [], pagination: { row_count: 0 } },
+  }
+  const ctx = { React, TRANSIENT_QUERY: {}, useState: initial => React.useState(initial === false ? true : initial),
+    useQuery: ({ queryKey }) => ({ data: responses[queryKey[0]] }),
+    SectionCard: ({ children }) => children, InfoHint: () => null, TrackingId: ({ value }) => value }
+  vm.runInNewContext(ts.transpileModule(sections, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 } }).outputText, ctx)
+  const html = renderToStaticMarkup(React.createElement(ctx.CashAccountRecords, { runId: 'r', candidateId: 'c', language: 'en' }))
+  assert.match(html, /data-testid="cash-valuation-row".*2024-01-01.*987654321012345678/)
+  assert.match(html, /data-testid="cash-financial-row".*Quantity: 1000000000000000001/)
+  for (const id of ['cash-detail-next', 'cash-valuation-next']) assert.match(html, new RegExp('data-testid="' + id + '">Next page'))
+})

@@ -5,6 +5,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
+import * as frontendTruth from '../src/frontendTruth.js'
 
 const load=(file,dependencies={})=>{
   const context={exports:{},React,Intl,require:name=>dependencies[name]}
@@ -16,6 +17,7 @@ const load=(file,dependencies={})=>{
 const percentage=load('../src/components/perpetualPercentage.ts')
 let plots=[]
 const dependencies={
+  '../frontendTruth.js':frontendTruth,
   './InfoHint':{InfoHint:({label,body})=>React.createElement('span',{title:label},body)},
   './LazyPlot':{Plot:props=>{plots.push(props);return null}},
   '../chartTheme':{makeChartLayout:value=>value,plotConfig:{}},

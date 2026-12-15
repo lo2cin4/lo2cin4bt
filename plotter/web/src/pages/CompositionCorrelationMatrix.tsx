@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { SectionCard } from '../components/SectionCard'
+import { formatTwoDecimals } from '../frontendTruth.js'
 import { useCompositionCopy } from './CompositionControls'
 import type { CompositionCharts, CompositionPublicResult, CorrelationMatrix } from './compositionModel'
 
@@ -10,14 +11,13 @@ type Sources = CompositionPublicResult['sources']
 
 const colors = ['#10594c', '#184e44', '#21463d', '#293c35', '#34302d', '#584327', '#754723', '#80392b', '#922f36']
 const clipped = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
-const decimal = (value: number | null) => value == null ? '—' : value.toFixed(2)
 
 function Diversification({ matrix, sources }: { matrix: CorrelationMatrix; sources: Sources }) {
   const text = useCompositionCopy()
   function card(label: string, value: number | null, note: string, count = false) {
     return <div style={{ minWidth: 0, padding: 10, display: 'flex', flexDirection: 'column' }}>
       <span className="section-subtitle" style={{ flex: 1, fontSize: 13 }}>{label}</span>
-      <strong style={clipped} title={value == null ? undefined : String(value)}>{count ? value : decimal(value)}</strong>
+      <strong style={clipped} title={value == null ? undefined : String(value)}>{count ? value : formatTwoDecimals(value)}</strong>
       <small style={clipped} title={note}>{note}</small>
     </div>
   }
@@ -110,7 +110,7 @@ export function CompositionCorrelationMatrix({ result, pairs = [] }: {
             const color = value == null ? 'var(--soft-card)' : colors[Math.round((frequency ? value : (value + 1) / 2) * (colors.length - 1))]
             const tooltip = [names[i], names[j], labels[mode] + ' · ' + basis, value ?? undefinedText].join('\n')
             return <td key={j} title={tooltip} style={{ ...column, color: 'var(--white)', background: color, borderRadius: 4 }}>
-              {frequency && value != null ? (100 * value).toFixed(2) + '%' : decimal(value)}
+              {formatTwoDecimals(value, frequency)}
             </td>
           })}
         </tr>)}</tbody>

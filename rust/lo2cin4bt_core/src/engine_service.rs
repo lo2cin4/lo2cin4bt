@@ -132,6 +132,7 @@ engine_operations! {
     DesktopSelectedReplay,
     DesktopMarketDataIngress,
     DesktopBacktestExecute,
+    DesktopAccountSection,
     DesktopPerpetualReport,
     DesktopWfaExecute,
     ParquetMarketDataIngress,
@@ -1663,6 +1664,9 @@ fn execute_operation_with_cancellation_and_progress(
         }
         EngineOperation::DesktopBacktestExecute => {
             crate::desktop_runner::backtest::run(payload, canceled, progress)
+        }
+        EngineOperation::DesktopAccountSection => {
+            crate::desktop_runner::account_sections::run(payload, canceled)
         }
         EngineOperation::DesktopPerpetualReport => {
             crate::desktop_runner::perpetual_reports::run(payload, canceled)

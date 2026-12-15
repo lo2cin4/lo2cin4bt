@@ -119,6 +119,34 @@ impl Api {
             .get(&format!("backtests/{run}/{encoded}?projection=summary"))
             .await;
         assert_eq!(detail["backtest_id"], id);
+        let matrix = self
+            .get(&format!("metrics/{run}/parameter-matrix?include_benchmark=false&projection=full"))
+            .await;
+        if count == 1 {
+            assert_eq!(matrix["availability"], "no_parameter_domain");
+        }
+        if matches!(config, fixture::CASH | fixture::MARGIN) {
+            self.get(&format!("metrics/{run}/overview")).await;
+            self.get(&format!("metrics/{run}/series?candidate_ids={encoded}&include_benchmark=true")).await;
+            for report in ["cash-analysis?view=summary", "cash-price-chart", "market-price-reference", "account-benchmark-report"] {
+                self.get(&format!("backtests/{run}/{encoded}/{report}")).await;
+            }
+            for section in fixture::SECTIONS {
+                let page = if section == "cash_valuation" { "" } else { "page=1&" };
+                let path = format!("backtests/{run}/{encoded}/sections/{section}?{page}page_size=50");
+                let body = self.get(&path).await;
+                fixture::check_section(&body, &run, id, section);
+                if let Some(cursor) = body["pagination"]["next_cursor"].as_str() {
+                    let next = self.get(&format!("{path}&cursor={cursor}")).await;
+                    fixture::check_section(&next, &run, id, section);
+                    assert_ne!(next["rows"], body["rows"]);
+                }
+                println!("HTTP 200 {section} verified for {id}");
+            }
+            if config == fixture::CASH {
+                return detail;
+            }
+        }
         if config == fixture::MARGIN {
             assert_eq!(detail["cash_performance_link"]["status"], "verified");
             let report = self
@@ -247,6 +275,7 @@ impl Api {
     }
 
     async fn workflows(&self) {
+        self.backtest(fixture::CASH, 1).await;
         self.backtest(fixture::MARGIN, 1).await;
         let single = self.backtest(fixture::SINGLE, 1).await;
         let matrix = self.backtest(fixture::MATRIX, 2).await;
@@ -276,6 +305,9 @@ impl Api {
             )
             .await;
         let result = self.get(&format!("compositions/{run}")).await;
+        for suffix in ["charts", "saved-projection", "ai-readable", "tables/composition_equity?page=1&page_size=10"] {
+            self.get(&format!("compositions/{run}/{suffix}")).await;
+        }
         assert_eq!(result["weights_bps"], json!([5000, 5000]));
         let diagnostics = &result["correlation_matrix"];
         assert_eq!(diagnostics["schema_version"], "composition_correlation_matrix.v1");
@@ -501,7 +533,7 @@ fn main() {
         .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let run = || {
-        let (origin, end) = fixture::providers(&root, &cwd);
+        let (origin, end) = fixture::providers(&root.join("engine_service_cli.exe"), &cwd);
         runtime.block_on(verify(&root, &edge, &cwd, &origin, end));
         research::verify(&root, &cwd, &origin);
         let bytes = verified_output_bytes(&root.join("outputs"));

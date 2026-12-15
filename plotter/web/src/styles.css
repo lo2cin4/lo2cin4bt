@@ -4083,6 +4083,8 @@ select:not([size]) option { white-space: normal; overflow-wrap: anywhere; }
 
 
 
+.info-hint-body { white-space: pre-line; overflow-wrap: anywhere; }
+
 .info-hint-body,
 
 .research-metric-footnote {
@@ -5873,17 +5875,15 @@ a.ghost-button { text-decoration: none; }
 .composition-health dl>div{display:flex;justify-content:space-between;gap:6px;min-height:23px;align-items:baseline}
 .composition-health dt{font-size:12px;color:var(--dim)}
 .composition-health dd{font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
-.composition-result .composition-metric-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
+.composition-audit section>h3{font-size:15px;margin:16px 0 8px}
+.composition-metric-groups{margin-bottom:16px}
 .composition-matrix td:hover{outline:2px solid var(--gold)}
 .composition-result .backtest-performance-board{align-items:stretch}
 .composition-audit{border:var(--edge);border-radius:8px;background:var(--bg-panel)}
 .composition-audit>summary{cursor:pointer;padding:12px 16px;color:var(--gold)}
 .composition-audit>summary small{display:inline;margin-inline-start:10px}
 .composition-audit>div{margin:0 12px 12px}
-.composition-audit .composition-metric-groups .metric-ledger{grid-template-columns:minmax(0,1fr)}
-.composition-audit .kpi-compact-row{display:grid;grid-template-columns:minmax(0,1fr) auto 20px;align-items:center;gap:10px}
-.composition-audit .kpi-compact-value{grid-column:2;font-variant-numeric:tabular-nums;text-align:right;justify-self:end}
-.composition-audit .kpi-compact-value+span{grid-column:3;justify-self:center}
+.composition-audit .trade-board-main .strategy-performance-primary{grid-template-columns:repeat(2,minmax(0,1fr))}
 .composition-result .strategy-performance-primary .strategy-performance-metric{border-radius:6px}
 .composition-result .composition-allocation-key a{color:var(--ink);text-decoration:none}
 .composition-result .composition-allocation-key a:is(:hover,:focus-visible){color:var(--gold);text-decoration:underline}

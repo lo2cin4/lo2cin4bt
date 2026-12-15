@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { webcrypto } from 'node:crypto'
+import * as frontendTruth from '../src/frontendTruth.js'
 
 function load(file, dependencies = {}, globals = {}) {
   const source = fs.readFileSync(new URL(file, import.meta.url), 'utf8')
@@ -12,7 +13,7 @@ function load(file, dependencies = {}, globals = {}) {
   vm.runInNewContext(code, { exports, require: name => { assert.ok(name in dependencies, name); return dependencies[name] }, crypto: webcrypto, TextEncoder, URLSearchParams, ...globals })
   return exports
 }
-const model = load('../src/pages/compositionModel.ts')
+const model = load('../src/pages/compositionModel.ts', { '../frontendTruth.js': frontendTruth })
 const submission = load('../src/pages/compositionSubmission.ts', { './compositionModel': model })
 const source = { run_id: 'actual-selection', candidate_id: 'candidate:single_backtest:fixed', result_hash: 'sha256:'+'1'.repeat(64), parameter_hash: 'sha256:'+'2'.repeat(64), data_version: 'selected-data' }
 const selection = { schema_version: 'strategy_composition_analysis_selection.v2', saved_composition_identity: { run_id: 'saved', composition_output_hash: 'sha256:'+'3'.repeat(64), manifest_content_hash: 'sha256:'+'4'.repeat(64), result_package_hash: 'sha256:'+'5'.repeat(64), metric_contract_version: 'composition_metrics.v2' }, available_window: { start_time_ms: 1000, end_time_ms: 2000 }, interval_boundary: 'left_open_right_closed', initial_allocation_fee_policy: 'no_initial_allocation_fee' }
