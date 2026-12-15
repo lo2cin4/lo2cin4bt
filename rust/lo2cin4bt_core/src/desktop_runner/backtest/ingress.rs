@@ -98,6 +98,11 @@ pub(super) fn resolve_file_provider(config: &mut Value) -> Result<(), String> {
 // Legacy absolute paths are accepted only below the active workspace. Bare
 // sibling names are supported, but an ambiguous pair must never change meaning.
 pub(in crate::desktop_runner) fn normalize_inputs(repo:&Path, config:&Path, raw:&mut Value) -> Result<(),String> {
+    // A pinned run reads only committed market inputs. Do not probe old
+    // CSV/Parquet paths (which may no longer exist after relocation).
+    if raw["data"].get("sealed_bundle_reuse").is_some() {
+        return Ok(());
+    }
     if !matches!(raw["data"]["provider"].as_str().or_else(||raw["data"]["source"].as_str()),Some("csv"|"parquet"|"file")) {
         return Ok(());
     }
@@ -137,35 +142,72 @@ fn input_path(submission: &Submission, value: &Value) -> Result<PathBuf, String>
     super::super::selected_replay::fenced(&submission.repo_root,Path::new(key))
 }
 
-pub(in crate::desktop_runner) struct Plan {
-    payload: Value,
-    session_table: Option<RecordBatch>,
-    reference_calendars: Vec<(Value, RecordBatch)>,
+pub(in crate::desktop_runner) enum Plan {
+    Reuse(crate::preflight::SealedBundleReuse),
+    Provider {
+        payload: Value,
+        session_table: Option<RecordBatch>,
+        reference_calendars: Vec<(Value, RecordBatch)>,
+    },
 }
 
 impl Plan {
+    pub(in crate::desktop_runner) fn acquire(
+        self,
+        snapshot: &Path,
+        module: &str,
+        candidates: &mut [Value],
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(Value),
+        provider: &super::IngressRunner<'_>,
+    ) -> Result<Value, String> {
+        if let Self::Reuse(pin) = self {
+            progress(json!({"step":"market_data_seal","message":"Verifying sealed market data offline"}));
+            return super::super::market_data_ingress::reuse(&pin, snapshot, module, candidates, canceled)
+                .map_err(|e| format!("data.sealed_bundle_reuse (source_run_id={}): {e}", pin.source_run_id));
+        }
+        let mut ingress = self.materialize(snapshot)?;
+        ingress["module"] = json!(module);
+        let calendars: Vec<_> = ingress["reference_calendar_authorities"]
+            .as_array().into_iter().flatten()
+            .map(|authority| authority["table_path"].as_str().map(PathBuf::from).ok_or("Missing calendar path"))
+            .collect::<Result<_, _>>()?;
+        let sealed = provider(ingress, canceled, progress)?;
+        for path in calendars {
+            std::fs::remove_file(path).map_err(super::publication::error)?;
+        }
+        let temporary_calendar = snapshot.join("ingress_session_windows.parquet");
+        if temporary_calendar.is_file() {
+            std::fs::remove_file(temporary_calendar).map_err(super::publication::error)?;
+        }
+        Ok(sealed)
+    }
+
     pub(in crate::desktop_runner) fn materialize(
-        mut self,
+        self,
         snapshot: &Path,
     ) -> Result<Value, String> {
-        if let Some(spec) = self.payload.as_object_mut().unwrap().remove("adjusted_daily") {
-            adjusted_daily::materialize(&mut self.payload, &spec, snapshot)?;
+        let Self::Provider { mut payload, session_table, reference_calendars } = self else {
+            return Err("data.sealed_bundle_reuse forbids separate provider ingress".into());
+        };
+        if let Some(spec) = payload.as_object_mut().unwrap().remove("adjusted_daily") {
+            adjusted_daily::materialize(&mut payload, &spec, snapshot)?;
         }
-        if let Some(batch) = self.session_table {
+        if let Some(batch) = session_table {
             let path = snapshot.join("ingress_session_windows.parquet");
             write_session_table(&path, &batch)?;
-            self.payload["session_window_authority"]["table_path"] = json!(path);
+            payload["session_window_authority"]["table_path"] = json!(path);
         }
         let mut authorities = Vec::new();
-        for (index, (mut authority, batch)) in self.reference_calendars.into_iter().enumerate() {
+        for (index, (mut authority, batch)) in reference_calendars.into_iter().enumerate() {
             let path = snapshot.join(format!("ingress_reference_calendar_{index}.parquet"));
             write_session_table(&path, &batch)?;
             authority["table_path"] = json!(path);
             authorities.push(authority);
         }
-        self.payload["reference_calendar_authorities"] = json!(authorities);
-        self.payload["output_dir"] = json!(snapshot.join("market_data_bundle"));
-        Ok(self.payload)
+        payload["reference_calendar_authorities"] = json!(authorities);
+        payload["output_dir"] = json!(snapshot.join("market_data_bundle"));
+        Ok(payload)
     }
 }
 
@@ -209,6 +251,11 @@ pub(in crate::desktop_runner) fn plan(
 ) -> Result<Plan, String> {
     let requirements = &request["data_requirements"];
     let options = &requirements["provider_config"];
+    if let Some(pin) = crate::preflight::SealedBundleReuse::parse(options)
+        .map_err(|e| format!("{}: {}", e.field_path, e.message))?
+    {
+        return Ok(Plan::Reuse(pin));
+    }
     let clock = &requirements["bar_time"];
     let session = &clock["session_model"];
     let stream_id = &request["strategy"]["stream_binding"]["execution_stream_id"];
@@ -446,7 +493,7 @@ pub(in crate::desktop_runner) fn plan(
           "start":requirements["start_date"],"end":requirements["end_date"],"calendar":calendar,
           "daily_inputs":daily.is_some()});
     }
-    Ok(Plan {
+    Ok(Plan::Provider {
         payload,
         session_table,
         reference_calendars,

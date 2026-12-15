@@ -55,8 +55,12 @@ $previousTarget = $env:CARGO_TARGET_DIR
 try {
     $env:CARGO_INCREMENTAL = '0'
     $env:CARGO_TARGET_DIR = Join-Path $cache 'tauri-target'
-    & cargo +1.96.0 run --manifest-path "$repo/desktop/src-tauri/Cargo.toml" --example verify_portable --offline --locked -- $root
+    # Keep the offline research run IDs, Yahoo connection check and process audit with this extraction.
+    $log = Join-Path $scratch 'verification.log'
+    & cargo +1.96.0 run --manifest-path "$repo/desktop/src-tauri/Cargo.toml" --example verify_portable --offline --locked -- $root |
+        Tee-Object -FilePath $log
     if ($LASTEXITCODE -ne 0) { throw "Portable verification failed ($LASTEXITCODE). Evidence in $scratch" }
+    Write-Host "Portable verification log: $log"
 } finally {
     $env:CARGO_INCREMENTAL = $previousIncremental
     $env:CARGO_TARGET_DIR = $previousTarget

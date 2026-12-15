@@ -31,6 +31,28 @@ scripts. Old module-specific output roots are legacy implementation details, not
 the public app contract. `records/` is no longer part of the active input/output
 path.
 
+## Reuse sealed market data offline
+
+In the active workspace, find a completed run's
+`outputs/app/run_snapshots/<run_id>/market_data_bundle_ref.json`. Set
+`data.sealed_bundle_reuse` in your `strategy_run` to an object with exactly
+three fields. Use the run's ID for `source_run_id` and copy `bundle_id` and
+`content_hash` from that file. The hash must match the 64 lowercase hex
+digits after `mdbv3-sha256-`. Keep the original provider, ordered symbols,
+calendar, execution bars and reference streams.
+
+Run Center and `--research` use the same check for single backtests,
+parameter matrices and WFA. For WFA, put the object in the referenced
+strategy. Yahoo daily `end_date` stays exclusive and `--through` remains
+optional. Requested dates and required history must fit the source window.
+Use the original bounds for intraday data.
+
+The engine checks the local commit, lineage, file hashes and MDBv3 seal.
+It copies verified inputs into the new snapshot and records the three fields
+in `data_lineage_manifest.json` under `transformations[0].details.sealed_bundle_reuse`.
+Missing or incompatible data, including a benchmark needing a separate
+download, stops the run. There is no network fallback.
+
 ## Single-asset cash signals at the next open
 
 Use the `position_state` allocation with one long-only cash instrument,

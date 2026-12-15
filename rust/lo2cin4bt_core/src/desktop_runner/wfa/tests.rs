@@ -212,6 +212,32 @@ fn local_strategy(root: &Path) -> (Value, Value) {
 }
 
 #[test]
+fn sealed_bundle_reuse_wfa_runs_from_a_committed_parent_without_raw_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (wrapper, mut strategy) = local_strategy(root);
+    let execute = |strategy: &Value, id: &str| {
+        let mut payload = submission(root, &wrapper, strategy);
+        payload["run_id"] = json!(id);
+        let result = run_with_intent(
+            |_, _| AdmissionIntent::CompatibilityVerification, payload, &|| false, &|_| {},
+        ).unwrap();
+        assert_eq!(result["status"], "completed", "{result}");
+    };
+    execute(&strategy, "first");
+    let snapshots = root.join("outputs/app/run_snapshots");
+    let read = crate::desktop_runner::selected_replay::read_json;
+    let reference = read(&snapshots.join("first/market_data_bundle_ref.json")).unwrap();
+    strategy["data"]["sealed_bundle_reuse"] = json!({"source_run_id":"first",
+        "bundle_id":reference["bundle_id"],"content_hash":reference["content_hash"]});
+    fs::remove_file(root.join("sessions.parquet")).unwrap();
+    fs::remove_file(root.join("open.csv")).unwrap();
+    execute(&strategy, "second");
+    let lineage = read(&snapshots.join("second/data_lineage_manifest.json")).unwrap();
+    assert_eq!(lineage["transformations"][0]["details"]["sealed_bundle_reuse"], strategy["data"]["sealed_bundle_reuse"]);
+}
+
+#[test]
 fn g13_wfa_frozen_dependencies() {
     for late in [false, true] {
         for formula in [false, true] {

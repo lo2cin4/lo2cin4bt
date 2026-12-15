@@ -54,7 +54,7 @@ use replay::*;
 pub(crate) use replay::{cash_v3_price_matches_parent, exact_fractional_sixtyfourth_atoms};
 mod seal;
 pub use seal::seal_market_data_bundle_v3;
-pub(crate) use seal::seal_market_data_bundle_v3_with_cancellation;
+pub(crate) use seal::{read_sealed_manifest, seal_market_data_bundle_v3_with_cancellation};
 use seal::*;
 mod table_validation;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -464,6 +464,24 @@ impl MarketDataBundleV3ReplayBatchConsumer for NoopReplayBatchConsumer {
 }
 
 const ENGINE_MANIFEST_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+impl MarketDataBundleV3 {
+    /// Files owned by this seal, relative to the bundle directory.
+    /// Stock provider receipts have a separate, run-scoped owner.
+    pub(crate) fn sealed_inputs(&self) -> BTreeSet<&str> {
+        let mut files = BTreeSet::new();
+        for spec in flattened_tables(self) {
+            files.insert(spec.path.as_str());
+            if let Some(derivation) = &spec.source_derivation_input {
+                files.insert(derivation.path.as_str());
+            }
+        }
+        if let Some(account) = &self.execution_stream.account_inputs {
+            files.insert(account.path.as_str());
+        }
+        files
+    }
+}
 
 #[cfg(test)]
 mod tests;

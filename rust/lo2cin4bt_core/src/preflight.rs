@@ -6,6 +6,8 @@ use crate::market_data_kernel::{MarketDataBundleV3, MarketDataBundleV3ReplayInpu
 use crate::runtime_market_data_view::{validate_v3_reference_identity_binding, RuntimeMarketDataBundle};
 use crate::runtime_route::{classify_runtime_route, RuntimeRoute, RuntimeRouteError};
 mod capabilities;
+mod sealed_bundle_reuse;
+pub(crate) use sealed_bundle_reuse::SealedBundleReuse;
 pub(crate) use capabilities::strategy_capabilities;
 mod terms;
 #[cfg(test)]
@@ -182,6 +184,7 @@ fn prepare(
     summary: Value,
     admission_intent: AdmissionIntent,
 ) -> Result<ValidatedPlan, Diagnostic> {
+    SealedBundleReuse::parse(&request.data_requirements.provider_config)?;
     if version != RULES_VERSION {
         return Err(Diagnostic::new(
             "stale_rules_version",
@@ -393,6 +396,12 @@ pub(crate) fn bind_manifest(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
 ) -> Result<(), Diagnostic> {
+    if let Some(pin) = SealedBundleReuse::parse(&request.data_requirements.provider_config)? {
+        if pin.bundle_id != manifest.bundle_id || pin.content_hash != manifest.seal.content_hash {
+            return Err(Diagnostic::new("sealed_bundle_mismatch", "data.sealed_bundle_reuse",
+                "The sealed manifest does not match the requested bundle_id and content_hash"));
+        }
+    }
     if binance_contract_spec_digest(request)? != manifest.execution_stream.archived_contract_spec_sha256.as_deref() {
         return Err(Diagnostic::new("binance_archived_contract_spec_mismatch",
             "sealed_manifest.execution_stream.archived_contract_spec_sha256",

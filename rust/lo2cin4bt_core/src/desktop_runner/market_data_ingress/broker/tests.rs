@@ -211,6 +211,19 @@ pub(in crate::desktop_runner) fn backtest(provider: &str, port: u16, matrix: boo
             BARS.len()
         );
     }
+    let mut payload = submission(root.path(), provider, port, matrix);
+    let mut strategy: Value = serde_json::from_str(payload["content"].as_str().unwrap()).unwrap();
+    strategy["data"]["sealed_bundle_reuse"] = json!({"source_run_id":"broker-test",
+        "bundle_id":manifest["bundle_id"],"content_hash":manifest["seal"]["content_hash"]});
+    fs::write(root.path().join("workspace/runs/test.json"), strategy.to_string()).unwrap();
+    payload["content"] = json!(strategy.to_string());
+    payload["admission"] = json!(crate::desktop_runner::test_admission(root.path(), &strategy, None));
+    payload["run_id"] = json!("broker-offline");
+    let result = super::super::super::backtest::run_with_ingress(
+        crate::strategy_compiler::AdmissionIntent::CompatibilityVerification,
+        payload, &|| false, &|_| {}, &|_, _, _| panic!("Unexpected broker connection"),
+    ).unwrap();
+    assert_eq!(result["status"], "completed");
 }
 
 pub(in crate::desktop_runner) fn wfa(provider: &str, port: u16) {

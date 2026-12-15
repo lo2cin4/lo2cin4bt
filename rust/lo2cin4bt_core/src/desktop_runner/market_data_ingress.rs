@@ -40,6 +40,8 @@ mod cash;
 mod broker;
 mod futu;
 mod ibkr;
+mod reuse;
+pub(super) use reuse::reuse;
 
 /// The compiler supplies the draft manifest and the independent calendar authority.
 /// Provider-specific options retain the native connector's existing wire contract.
@@ -899,9 +901,22 @@ fn execute(
         },
         canceled,
     )?;
-    write_app_evidence(&publication, &plan, provider, &manifest, &evidence)?;
+    let window = match &plan.source {
+        Source::Yahoo { start, end_exclusive, .. }
+        | Source::Futu { start, end_exclusive, .. }
+        | Source::Ibkr { start, end_exclusive, .. } => (json!(start), json!(end_exclusive)),
+        Source::Binance { request } | Source::Coinbase { request } => {
+            (request["start"].clone(), request["end"].clone())
+        }
+        _ => (Value::Null, Value::Null),
+    };
+    write_app_evidence(&publication, &plan.run_id, &plan.module, window, &manifest, &evidence, None)?;
+    publish(&publication, &output, &manifest, canceled)
+}
+
+fn publish(publication: &Path, output: &Path, manifest: &MarketDataBundleV3, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
     check_cancel(canceled)?;
-    fs::rename(&publication, &output).map_err(err)?;
+    fs::rename(publication, output).map_err(err)?;
     Ok(
         json!({"status":"completed","bundle_id":manifest.bundle_id,"content_hash":manifest.seal.content_hash,
         "bundle_root":output.join(&manifest.bundle_id),"dataloader_health":output.join("dataloader_health.json"),
@@ -909,14 +924,26 @@ fn execute(
     )
 }
 
+fn linked_tables(manifest: &MarketDataBundleV3) -> impl Iterator<Item = &crate::market_data_kernel::TableSpec> {
+    manifest.tables.reference_rows.values()
+        .chain(manifest.tables.session_windows.values())
+        .chain(manifest.tables.eligibility_mapping.iter())
+        .chain(manifest.tables.cash_execution_evidence.iter())
+        .chain(manifest.tables.stock_basis_action_evidence.iter())
+        .chain(manifest.tables.cash_open_quote_evidence.iter())
+}
+
 fn write_app_evidence(
     publication: &Path,
-    plan: &IngressPlan,
-    provider: &str,
+    run_id: &str,
+    module: &str,
+    window: (Value, Value),
     manifest: &MarketDataBundleV3,
     evidence: &Value,
+    reuse: Option<&crate::preflight::SealedBundleReuse>,
 ) -> Result<(), String> {
     let stream = &manifest.execution_stream;
+    let provider = stream.provider_id.as_str();
     let execution = &manifest.tables.execution_rows;
     let columns: Vec<_> = execution
         .ordered_fields
@@ -937,7 +964,7 @@ fn write_app_evidence(
     }
     let health = json!({
         "schema_version":"1.0","contract_id":"lo2cin4bt-app-dataloader-health-v1",
-        "run_id":plan.run_id,"source_list":sources,
+        "run_id":run_id,"source_list":sources,
         "primary_source":"market_data","missing_ratio":0.0,"audit_available":false,"fill_ratio":null,
         "stale_ratio":null,"max_age_bars":null,"join_mode":"primary","calendar_id":stream.calendar_id,
         "source_audit_id":null,"warnings":[],"errors":[]
@@ -952,19 +979,6 @@ fn write_app_evidence(
         Sha256::digest(serde_json::to_vec(&health).map_err(err)?)
     );
     let local = matches!(provider, "csv" | "parquet");
-    let window = match &plan.source {
-        Source::Yahoo {
-            start,
-            end_exclusive,
-            ..
-        }
-        | Source::Futu { start, end_exclusive, .. }
-        | Source::Ibkr { start, end_exclusive, .. } => (json!(start), json!(end_exclusive)),
-        Source::Binance { request } | Source::Coinbase { request } => {
-            (request["start"].clone(), request["end"].clone())
-        }
-        _ => (Value::Null, Value::Null),
-    };
     let bar_spec = json!({"aggregation":stream.bar_spec.aggregation,"step":stream.bar_spec.step,
         "unit":stream.bar_spec.unit,"price_type":stream.bar_spec.price_type,
         "alignment":if stream.timezone == "UTC" { "utc_boundary" } else { "session_open" }});
@@ -982,23 +996,15 @@ fn write_app_evidence(
         json!({"artifact_type":"dataloader_health","path":"dataloader_health.json","content_hash":health_hash,"status":"recorded"}),
         json!({"artifact_type":"market_data_bundle_manifest","path":bundle_file,"content_hash":manifest_hash,"status":"recorded"}),
     ];
-    let sidecars = manifest
-        .tables
-        .reference_rows
-        .values()
-        .chain(manifest.tables.session_windows.values())
-        .chain(manifest.tables.eligibility_mapping.iter())
-        .chain(manifest.tables.cash_execution_evidence.iter())
-        .chain(manifest.tables.stock_basis_action_evidence.iter());
-    for table in sidecars {
+    for table in linked_tables(manifest) {
         let relative = Path::new(&table.path);
         linked.push(json!({"artifact_type":table.role,
             "path":format!("{}/{}",manifest.bundle_id,table.path),
             "content_hash":file_hash(&physical.join(relative))?,"status":"recorded"}));
     }
-    let lineage = json!({
+    let mut lineage = json!({
         "schema_version":"1.0","contract_id":"lo2cin4bt-app-data-lineage-manifest-v1",
-        "run_id":plan.run_id,"module":plan.module,"generated_at":Utc::now().to_rfc3339(),
+        "run_id":run_id,"module":module,"generated_at":Utc::now().to_rfc3339(),
         "lineage_status":"partial","coverage_level":"run","config":{},
         "input_sources":[{
             "source_id":"market_data","source_type": if local {"file"} else {"provider"},
@@ -1033,6 +1039,9 @@ fn write_app_evidence(
         "linked_artifacts":linked,
         "windows":[],"derived_from_artifacts":[]
     });
+    if let Some(pin) = reuse {
+        lineage["transformations"][0]["details"]["sealed_bundle_reuse"] = json!(pin);
+    }
     for (name, value) in [
         ("dataloader_health.json", health),
         ("data_lineage_manifest.json", lineage),

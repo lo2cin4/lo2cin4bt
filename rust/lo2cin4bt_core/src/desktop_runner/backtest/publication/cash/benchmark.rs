@@ -88,6 +88,9 @@ pub(in crate::desktop_runner::backtest::publication) fn prepare(
                 .iter()
                 .any(|known| known.as_str() == Some(symbol))
     });
+    if external.is_some() && primary["data_requirements"]["provider_config"].get("sealed_bundle_reuse").is_some() {
+        return Err("data.sealed_bundle_reuse: independent benchmark symbol is outside the execution bundle".into());
+    }
     let mut hold = if explicit {
         let mut hold = super::super::benchmark::hold_config(config, primary, declaration)?;
         hold["platform"]["strategy_profile_id"] = json!("allocation_portfolio");

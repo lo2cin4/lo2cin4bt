@@ -492,8 +492,18 @@ impl WindowRunner<'_> {
         request["workflow"]["run_scope"] = json!(scope);
         let prior_bar = candidate["simulation"]["cash_quantity_capability"]["capacity_policy"]["kind"]
             == "prior_completed_bar";
+        let mut history = self.sessions.history_start(
+            start, self.lookback.max(usize::from(prior_bar)), self.calendar_points,
+        )?;
+        // A reused bundle can contain sessions earlier than the requested
+        // history. Those sessions must not seed a narrower WFA run.
+        if candidate["data_requirements"]["provider_config"].get("sealed_bundle_reuse").is_some() {
+            if let Some(lower) = candidate["workflow"]["window"]["history_start"].as_str() {
+                history = history.max(lower);
+            }
+        }
         request["workflow"]["window"] = json!({
-            "history_start":self.sessions.history_start(start, self.lookback.max(usize::from(prior_bar)), self.calendar_points)?,
+            "history_start":history,
             "start":start,"end":end,
         });
         request.as_object_mut().unwrap().remove("request_hash");

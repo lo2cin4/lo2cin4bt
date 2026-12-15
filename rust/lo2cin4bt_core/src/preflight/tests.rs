@@ -20,6 +20,44 @@ fn prepare_sample(raw: Value) -> Result<Value, Diagnostic> {
 }
 
 #[test]
+fn sealed_bundle_reuse_is_strict_even_without_file_access() {
+    let hash = "a".repeat(64);
+    let valid = json!({"source_run_id":"-".repeat(80),"bundle_id":format!("mdbv3-sha256-{hash}"),"content_hash":hash});
+    let check = |value| {
+        let mut raw = sample();
+        raw["data_requirements"]["provider_config"]["sealed_bundle_reuse"] = value;
+        let typed: EngineRequestV2 = serde_json::from_value(raw.clone()).unwrap();
+        raw["request_hash"] = json!(typed.computed_hash().unwrap());
+        prepare_sample(raw)
+    };
+    check(valid.clone()).unwrap();
+    let mut invalid = vec![Value::Null, json!([]), json!({}), json!("local")];
+    for name in ["", "../run", "a/b", "CON", "Prn", "nul", "COM1", "lPt9", "a ", &"x".repeat(81)] {
+        let mut value = valid.clone();
+        value["source_run_id"] = json!(name);
+        invalid.push(value);
+    }
+    for (field, value) in [
+        ("extra", json!("unknown")),
+        ("bundle_id", json!(format!("mdbv3-sha256-{}", "A".repeat(64)))),
+        ("bundle_id", json!(hash)),
+        ("content_hash", json!("a".repeat(63))),
+        ("content_hash", json!("A".repeat(64))),
+        ("content_hash", json!("b".repeat(64))),
+        ("source_run_id", json!(123)),
+    ] {
+        let mut pin = valid.clone();
+        pin[field] = value;
+        invalid.push(pin);
+    }
+    for pin in invalid {
+        let error = check(pin.clone()).unwrap_err();
+        assert_eq!(error.code, "invalid_sealed_bundle_reuse", "{pin}: {error:?}");
+        assert_eq!(error.field_path, "data.sealed_bundle_reuse");
+    }
+}
+
+#[test]
 fn s2_property_preflight_plan_hash() {
     let request = sample();
     let plan = prepare_sample(request.clone()).unwrap();

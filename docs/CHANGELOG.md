@@ -12,6 +12,7 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ### 繁體中文
 
+- **離線重用市場資料**　桌面版與 `--research` 可透過 `data.sealed_bundle_reuse` 驗證並重用已提交的 MDBv3 資料包。驗證失敗即停止，全程不會連線至資料供應商。
 - **策略積木**　執行中心與 AI Copilot 共用 79 項已登記運算及相關功能的目錄。可搜尋、複製 JSON 片段，並檢查完整策略。固定到期突破策略可在支援的日線資料上採用公式訊號及 ACT/360 收益率代理。
 - **進出場與配置**　新增按持倉狀態判斷的進出場、最低持有期、部分資金配置、週線決策配合日線成交及延長持有期而不加倉。橫截面選股支援雙向百分比、參考組分界和雙排名。可按市值、分數、設有上限的波動率倒數或 Ledoit–Wolf 最大夏普比率配置資金，亦可在季初恢復等權重。
 - **市場資料與成交**　新增 `panel_pit.v1` 基本面資料與歷史成分股、巴西 B3 股票交易日曆（`XBSP`）、持有期可重疊的事件分批持倉、流動性價格衝擊及每月部分再平衡。
@@ -20,6 +21,7 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 
 ### English
 
+- **Offline market data** — Desktop and `--research` can verify and reuse a committed MDBv3 bundle with `data.sealed_bundle_reuse`. Verification failures stop the run without contacting a provider.
 - **Composable building blocks** — Run Center and AI Copilot share a catalog of 79 registered operations and related capabilities. Search, copy JSON fragments and validate a complete strategy. Fixed-expiry breakouts can use formula signals and an ACT/360 yield proxy on supported daily inputs.
 - **Entry, exit and allocation** — Added stateful signals, minimum holding periods, fractional exposure, weekly decisions with daily fills and hold extensions without pyramiding. Cross-sectional selection supports two-sided percentages, reference breakpoints and overlapping rankings. Choose market cap, score, capped inverse volatility or Ledoit–Wolf maximum-Sharpe sizing, or restore equal weights at quarter start.
 - **Data and execution** — Added `panel_pit.v1` for point-in-time fundamentals and Historical Universe Constituents, Brazil's B3 equities calendar (`XBSP`), overlapping event tranches, liquidity price impact and partial monthly rebalancing.

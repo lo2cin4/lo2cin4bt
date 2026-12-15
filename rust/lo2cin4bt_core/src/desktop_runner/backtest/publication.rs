@@ -27,6 +27,18 @@ pub(in crate::desktop_runner) use benchmark::{comparison_terms, ACCOUNT_FILE};
 pub(in crate::desktop_runner) use cash::bind_stock_source;
 pub(in crate::desktop_runner) use cash::reports::{nanos, table};
 
+pub(in crate::desktop_runner) fn register_sealed_inputs(
+    app: &Path, bundle: &Path, manifest: &Value, records: &mut Vec<Value>, canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let manifest: crate::market_data_kernel::MarketDataBundleV3 =
+        serde_json::from_value(manifest.clone()).map_err(error)?;
+    for key in manifest.sealed_inputs() {
+        let path = selected_replay::fenced(bundle, Path::new(key))?;
+        records.push(selected_replay::artifact(app, &path, "managed_artifact", None, canceled)?);
+    }
+    Ok(())
+}
+
 pub(in crate::desktop_runner) fn register_receipts(
     app:&Path, bundle:&Path, manifest:&Value, records:&mut Vec<Value>, canceled:&dyn Fn()->bool
 ) -> Result<(),String> {
@@ -226,21 +238,9 @@ pub(super) fn execute(
         .persist_noclobber(&raw)
         .map_err(error)?;
     selected_replay::write_json(&snapshot.join("strategy_run.json"), config)?;
-    let ingress = ingress.materialize(&snapshot)?;
-    let staged_calendars: Vec<_> = ingress["reference_calendar_authorities"]
-        .as_array().into_iter().flatten()
-        .map(|authority| charts::string(&authority["table_path"]).map(PathBuf::from))
-        .collect::<Result<_, _>>()?;
     submission.verify_sources(None)?;
     checkpoint(canceled)?;
-    let sealed = acquire(ingress, canceled, progress)?;
-    for path in staged_calendars {
-        fs::remove_file(path).map_err(error)?;
-    }
-    let temporary_calendar = snapshot.join("ingress_session_windows.parquet");
-    if temporary_calendar.is_file() {
-        fs::remove_file(temporary_calendar).map_err(error)?;
-    }
+    let sealed = ingress.acquire(&snapshot, "autorunner", &mut candidates, canceled, progress, acquire)?;
     let bundle = PathBuf::from(
         sealed["bundle_root"]
             .as_str()
@@ -862,49 +862,7 @@ fn publish(
         records.push(selected_replay::artifact(app, &path, kind, None, canceled)?);
     }
     if input.parent.is_none() { register_receipts(app,bundle_dir,&manifest,&mut records,canceled)?; }
-    let mut inputs = vec![&manifest["tables"]["execution_rows"]];
-    inputs.extend(
-        manifest["tables"]["session_windows"]
-            .as_object()
-            .ok_or("No sealed sessions")?
-            .values(),
-    );
-    if native_perpetual || native_cash {
-        inputs.extend(
-            manifest["tables"]["reference_rows"]
-                .as_object()
-                .ok_or("Invalid reference tables")?
-                .values(),
-        );
-        inputs.extend(
-            manifest["tables"]
-                .get("eligibility_mapping")
-                .filter(|table| table.is_object()),
-        );
-        if native_perpetual {
-            inputs.push(&manifest["execution_stream"]["account_inputs"]);
-        }
-        if native_cash {
-            for role in ["cash_execution_evidence", "stock_basis_action_evidence"] {
-                inputs.extend(manifest["tables"].get(role).filter(|table| table.is_object()));
-            }
-            inputs.extend(
-                manifest["tables"]["cash_execution_evidence"]
-                    .get("source_derivation_input")
-                    .filter(|source| source.is_object()),
-            );
-        }
-    }
-    for table in inputs {
-        let path = selected_replay::fenced(bundle_dir, Path::new(charts::string(&table["path"])?))?;
-        records.push(selected_replay::artifact(
-            app,
-            &path,
-            "managed_artifact",
-            None,
-            canceled,
-        )?);
-    }
+    register_sealed_inputs(app, bundle_dir, &manifest, &mut records, canceled)?;
     if native_cash {
         cash::publish_views(&input, &managed, &manifest, &mut records, canceled)?;
     }

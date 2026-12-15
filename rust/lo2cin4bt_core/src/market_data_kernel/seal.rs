@@ -639,7 +639,7 @@ pub(super) fn open_preflighted_parquet_with_id(
     Ok(file)
 }
 
-pub(super) fn read_sealed_manifest(root: &Path) -> Result<MarketDataBundleV3, String> {
+pub(crate) fn read_sealed_manifest(root: &Path) -> Result<MarketDataBundleV3, String> {
     let path = root.join("manifest.json");
     let mut text = String::new();
     File::open(&path)

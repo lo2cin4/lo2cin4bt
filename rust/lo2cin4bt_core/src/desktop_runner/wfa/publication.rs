@@ -73,22 +73,11 @@ pub(super) fn execute(
             "contract_refs":{},"execution_plan":{},"app_runtime":{"module":MODULE,"entrypoint":"app-run-center"}
         }),
     )?;
-    let mut ingress = input.ingress.materialize(&snapshot)?;
-    ingress["module"] = json!(MODULE);
-    let calendars: Vec<_> = ingress["reference_calendar_authorities"]
-        .as_array().into_iter().flatten()
-        .filter_map(|authority| authority["table_path"].as_str().map(PathBuf::from))
-        .collect();
     input.submission.verify_sources(Some(input.wrapper_source))?;
     checkpoint(canceled)?;
-    let sealed = market_data_ingress::run(ingress, canceled, progress)?;
-    for path in calendars {
-        fs::remove_file(path).map_err(error)?;
-    }
-    let temporary_calendar = snapshot.join("ingress_session_windows.parquet");
-    if temporary_calendar.is_file() {
-        fs::remove_file(temporary_calendar).map_err(error)?;
-    }
+    let sealed = input.ingress.acquire(
+        &snapshot, MODULE, &mut input.candidates, canceled, progress, &market_data_ingress::run,
+    )?;
     let bundle_root = PathBuf::from(
         sealed["bundle_root"]
             .as_str()
@@ -134,26 +123,9 @@ pub(super) fn execute(
         None,
         canceled,
     )?);
-    let tables = &manifest["tables"];
-    let mut source_tables = vec![&tables["execution_rows"]];
-    for role in ["session_windows", "reference_rows"] {
-        source_tables.extend(tables[role].as_object().into_iter().flat_map(|map| map.values()));
-    }
-    for table in [&tables["eligibility_mapping"], &tables["cash_execution_evidence"],
-        &tables["stock_basis_action_evidence"], &manifest["execution_stream"]["account_inputs"],
-        &tables["cash_execution_evidence"]["source_derivation_input"]] {
-        source_tables.extend(table.as_object().map(|_| table));
-    }
-    for table in source_tables {
-        let relative = table["path"].as_str().ok_or("Missing sealed table path")?;
-        records.push(artifact(
-            &app,
-            &fenced(&bundle_root, Path::new(relative))?,
-            "managed_artifact",
-            None,
-            canceled,
-        )?);
-    }
+    crate::desktop_runner::backtest::publication::register_sealed_inputs(
+        &app, &bundle_root, &manifest, &mut records, canceled,
+    )?;
     let mut window_submission = input.submission.clone();
     window_submission.content = String::from_utf8(input.strategy_bytes.to_vec()).map_err(error)?;
     let windows = input.options.retain_windows.then_some(WfaWindow {
