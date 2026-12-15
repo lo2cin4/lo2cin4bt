@@ -18,7 +18,7 @@ lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy
 
 ## Composable strategy building blocks
 
-Open **Run Center → Strategy building blocks** to search 79 registered operations and related capabilities. Copy JSON fragments into a custom strategy or ask AI Copilot to consult the same catalog. Check that the data, account and fill timing work together before running a backtest.
+**Run Center → Strategy building blocks** and AI Copilot share a searchable catalog of 94 entries, including 79 operations. Copy JSON fragments into a custom strategy and check that the data, account and fill timing work together before running a backtest.
 
 - **Stateful entry and exit** — Set a target fraction of equity and count minimum holding time from the entry fill. Test entry rules when flat and exit rules when invested. Use completed weekly signals with daily fills or extend a holding period without adding to the position.
 - **Cross-sectional selection and sizing** — Select both tails of a ranking or combine two rankings. Size positions by market cap, score, capped inverse volatility or a maximum-Sharpe portfolio using Ledoit–Wolf covariance estimation.
@@ -71,7 +71,20 @@ Select parameters on one period of historical data and test them on the next, un
 
 Combine saved strategies, assign portfolio weights and choose when to rebalance. Compare the portfolio's risk and return with each strategy on its own.
 
-After combining at least two compatible strategies, open the **Strategy Correlation Matrix** in the result. Switch the heatmap between Pearson and Spearman correlations of daily returns and the correlation of daily drawdowns. Check the overlapping sample count, diversification ratio and effective number of strategies by weight.
+#### Strategy Correlation Matrix
+
+Combine at least two compatible strategies, then switch between **three interactive heatmaps** in the result. Hover over a cell to see both strategy names and their correlation.
+
+| Heatmap | What it measures |
+| --- | --- |
+| **Daily Return Pearson** | The strength and direction of the linear relationship between daily returns |
+| **Daily Return Spearman** | How similarly the strategies rank the same days from lowest to highest return |
+| **Daily Drawdown co-movement** | Whether drawdowns deepen and recover together, measured by Pearson correlation of daily drawdown levels |
+
+The **pairwise summary** shows the overlapping sample count (daily returns shared by all strategies) and the minimum, maximum and average correlation across valid pairs. It always uses daily return Pearson correlations, whichever heatmap you select.
+
+- **Diversification Ratio** `(Σ w_i σ_i) / σ_p` is the weighted average of the strategies’ daily volatilities divided by the portfolio’s daily volatility at fixed target weights.
+- **Effective Number of Strategies** `1 / Σ w_i^2` measures how concentrated the target weights are. Four strategies at 25% each give a count of 4. More concentrated weights give a lower count.
 
 ![Strategy weights and portfolio performance](assets/readme/en/06-compositions.png)
 
@@ -87,6 +100,8 @@ After combining at least two compatible strategies, open the **Strategy Correlat
 | <img src="assets/readme/logos/files.svg" height="20" alt="Local files"> Local files | CSV and Parquet |
 
 Futu and Interactive Brokers connections are read-only and require the appropriate market data permissions.
+
+With [`data.sealed_bundle_reuse`](docs/backtest-config-and-contracts.md#reuse-sealed-market-data-offline), Desktop and the `--research` CLI can reuse previously sealed MDBv3 market data bundles 100% offline after checking them for tampering.
 
 ## Quick start
 

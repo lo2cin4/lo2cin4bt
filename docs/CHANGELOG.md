@@ -8,25 +8,49 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
 
-## [2.5.0]
+## [2.5.0] - 2026-12-16
 
 ### 繁體中文
 
-- **離線重用市場資料**　桌面版與 `--research` 可透過 `data.sealed_bundle_reuse` 驗證並重用已提交的 MDBv3 資料包。驗證失敗即停止，全程不會連線至資料供應商。
-- **策略積木**　執行中心與 AI Copilot 共用 79 項已登記運算及相關功能的目錄。可搜尋、複製 JSON 片段，並檢查完整策略。固定到期突破策略可在支援的日線資料上採用公式訊號及 ACT/360 收益率代理。
-- **進出場與配置**　新增按持倉狀態判斷的進出場、最低持有期、部分資金配置、週線決策配合日線成交及延長持有期而不加倉。橫截面選股支援雙向百分比、參考組分界和雙排名。可按市值、分數、設有上限的波動率倒數或 Ledoit–Wolf 最大夏普比率配置資金，亦可在季初恢復等權重。
-- **市場資料與成交**　新增 `panel_pit.v1` 基本面資料與歷史成分股、巴西 B3 股票交易日曆（`XBSP`）、持有期可重疊的事件分批持倉、流動性價格衝擊及每月部分再平衡。
-- **策略相關性矩陣**　策略資金組合以熱力圖顯示每日回報及回撤的相關性，並列出重疊樣本數、分散比率與按權重計算的有效策略數。
-- **Windows x64 免安裝版**　完整解壓縮 `lo2cin4bt-v2.5.0-windows-x64.zip` 後執行 `lo2cin4bt.exe`。回測引擎與桌面閘道採用 100% 純 Rust，毋須安裝 Python 或 Node.js。
+- **策略相關性矩陣與分散風險分析**　「策略資金組合」新增三種互動熱力圖，可切換每日回報的 Pearson 與 Spearman 相關性，以及每日回撤的 Pearson 相關性。摘要列出重疊樣本數，並以每日回報的 Pearson 相關係數計算有效配對的最低值、最高值與平均值。分散比率 `(Σ w_i σ_i) / σ_p` 和有效策略數 `1 / Σ w_i^2` 均按目標權重計算。
+- **通用策略積木目錄**　執行中心與 AI Copilot 共用 94 個項目，包括 79 項已登記運算、14 項設定及 1 項結果診斷。可搜尋積木、複製 JSON 片段並驗證完整策略。
+- **可組合的策略積木（A–D 組）**
+  - **進出場與持有期**　按持倉狀態判斷進出場，從實際成交日起計算最低持有期，並可指定投入的資金比例。支援以完整週線決策、按日線成交，以及延長持有期而不加倉。
+  - **選股與配置**　可按排名兩端的百分比選股、以參考組釐定分界點，或合併兩組排名。支援市值加權、分數加權、設有上限的波動率倒數加權及 Ledoit–Wolf 純多頭最大夏普比率組合。即使成分股不變，也可在季初恢復等權配置。
+  - **基本面資料與交易日曆**　`panel_pit.v1` 按資料當時的可用時間選取使用者提供的基本面修訂版本及歷史成分股。新增巴西 B3 股票正常交易時段日曆（`XBSP`，2016–2026 年）。
+  - **成交與再平衡**　股票保證金帳戶可按事件分批建立多倉或空倉，各批持有期可重疊。新增流動性對成交價的衝擊模型，並可每月只調整實際持倉與目標權重之間的部分差距。
+- **日線組合權重**　單次回測與參數矩陣支援定期配置、月末恢復原有權重、波動率倒數加權及固定到期突破策略。可用公式觸發首次突破，並在相容的日線資料上使用 ACT/360 合成收益率代理。
+- **訊號與資金分配**　可選用 `strategy_blocks` 組合收市價、簡單移動平均線、波動率及向上或向下交叉訊號。若各標的上市時間不同，引擎可讓預留資金維持閒置，直至相應標的首次開市。
+- **100% 離線重用市場數據**　桌面版與 `--research` 可透過 `data.sealed_bundle_reuse` 在回測、參數矩陣及前向分析（WFA）中重用已封存的 MDBv3 數據包。系統核對來源、檔案雜湊及封存紀錄，資料缺失、不相容或遭竄改即停止執行，全程不會連線至供應商。
+- **儲存空間**　現金及保證金帳戶的 `.in_progress.sqlite3` 暫存日誌改存於臨時目錄。實測結果檔案總大小最多減少約 94.6%，保留全部 Parquet 檔案，舊版結果仍可讀取。
+- **Windows 桌面體驗**　啟動時不再閃現白畫面。原生控制項、捲軸及 AI Copilot 下拉式選單統一採用深色配金色。各可執行任務的頁面共用側欄的淡金色旋轉圖示，顯示任務正在執行。
+- **策略資金組合**　版面、圖表與指標卡片均與「策略表現」一致。修正沒有快取時選取已儲存策略、匯出含相關性矩陣的結果指標，以及四捨五入後顯示負零的問題。
+- **帳戶明細**　以純 Rust 讀取現金及永續合約帳戶明細。現金帳戶支援全部五項查詢，包括估值（`cash_valuation`）、財務事件（`cash_financial_events`）、訂單（`cash_orders`）、成交（`cash_fills`）及交易週期（`cash_trade_cycles`）。
+- **參數矩陣與前向分析**　儲存範本前可預覽排名規則及篩選門檻對候選結果的影響。若提交後策略設定或引用的公式檔案有變，WFA 會停止執行。
+- **數據診斷與結果驗證**　Yahoo Finance 的 OHLCV 資料異常訊息列出證券代號、日期、資料列索引及原因。移動已儲存的結果後仍可透過 SHA-256 驗證完整性。
+- **Windows x64 免安裝版**　完整解壓縮後即可執行第一層的 `lo2cin4bt.exe`。隨附四份 AI 研究指引，可直接用 `--research` 執行回測及 WFA，毋須開啟桌面視窗或啟動伺服器。引擎與桌面閘道均採用純 Rust，執行時毋須安裝 Python 或 Node.js。
+- **發行驗證**　核心 1,544 項、桌面 88 項、前端 164 項，共 1,796 項測試通過。Golden 測試 G01–G28 全部通過（28/28 組）。
 
 ### English
 
-- **Offline market data** — Desktop and `--research` can verify and reuse a committed MDBv3 bundle with `data.sealed_bundle_reuse`. Verification failures stop the run without contacting a provider.
-- **Composable building blocks** — Run Center and AI Copilot share a catalog of 79 registered operations and related capabilities. Search, copy JSON fragments and validate a complete strategy. Fixed-expiry breakouts can use formula signals and an ACT/360 yield proxy on supported daily inputs.
-- **Entry, exit and allocation** — Added stateful signals, minimum holding periods, fractional exposure, weekly decisions with daily fills and hold extensions without pyramiding. Cross-sectional selection supports two-sided percentages, reference breakpoints and overlapping rankings. Choose market cap, score, capped inverse volatility or Ledoit–Wolf maximum-Sharpe sizing, or restore equal weights at quarter start.
-- **Data and execution** — Added `panel_pit.v1` for point-in-time fundamentals and Historical Universe Constituents, Brazil's B3 equities calendar (`XBSP`), overlapping event tranches, liquidity price impact and partial monthly rebalancing.
-- **Strategy Correlation Matrix** — Strategy Allocation now shows daily return and drawdown correlation heatmaps, overlapping sample counts, the diversification ratio and the effective number of strategies by weight.
-- **Portable Windows x64 ZIP** — Extract `lo2cin4bt-v2.5.0-windows-x64.zip` and run `lo2cin4bt.exe`. The engine and desktop gateway are 100% pure Rust. The app runs without Python or Node.js.
+- **Strategy Correlation Matrix and Diversification Diagnostics** — Strategy Allocation adds three interactive heatmaps for daily return Pearson, daily return Spearman and daily drawdown co-movement (Pearson). The summary shows the overlapping sample count and the minimum, maximum and average daily return Pearson correlations across valid pairs. The Diversification Ratio `(Σ w_i σ_i) / σ_p` and Effective Number of Strategies (Effective N) `1 / Σ w_i^2` use target weights.
+- **Universal Composable Building-Block Catalog** — Run Center and AI Copilot share 94 entries covering 79 registered operations, 14 configuration options and one result diagnostic. Search the catalog, copy JSON fragments and validate the complete strategy.
+- **Block Groups A–D**
+  - **Entry, exit and holding periods** — Evaluate signals by position state, count the minimum holding period from the entry fill and set fractional exposure. Use completed weekly signals with daily fills or extend a holding period without adding to the position.
+  - **Selection and allocation** — Select percentages from both ends of a ranking, set breakpoints from a reference group or combine overlapping rankings. Choose market-cap, score, capped inverse-volatility or long-only Ledoit–Wolf Max-Sharpe weights. Restore equal weights at quarter start even when membership is unchanged.
+  - **Fundamentals and calendars** — `panel_pit.v1` uses the revisions and Historical Universe Constituents available at decision time from user-supplied data. The new Brazil B3 calendar (`XBSP`) covers regular equity sessions from 2016 through 2026.
+  - **Fills and rebalancing** — Stock margin accounts support overlapping long or short event tranches. Model liquidity impact on fill prices and use partial monthly rebalancing to close a fraction of the gap between actual and target weights.
+- **Daily portfolio weights** — Single backtests and parameter matrices support periodic allocations, month-end weight restoration, inverse volatility and fixed-expiry breakouts. Formulas can trigger the first breakout, and compatible daily inputs support an ACT/360 synthetic yield proxy.
+- **Signals and capital allocation** — The optional `strategy_blocks` graph combines closing prices, simple moving averages, volatility and crossover signals. When instruments list at different times, the engine can keep each pre-listing allocation idle until its first scheduled open.
+- **100% offline market data reuse** — Desktop and `--research` can reuse previously sealed MDBv3 bundles for backtests, parameter matrices and walk-forward analysis (WFA) with `data.sealed_bundle_reuse`. The engine verifies provenance, file hashes and the bundle seal. Missing, incompatible or altered data stops the run without contacting a provider.
+- **Storage** — Cash and margin runs now keep `.in_progress.sqlite3` scratch journals in temporary storage. Saved run outputs were up to about 94.6% smaller in testing. All Parquet files are retained and legacy runs remain readable.
+- **Windows desktop** — Eliminated the white flash at startup. Native controls, scrollbars and AI Copilot dropdowns share a dark theme with gold accents. Pages that run tasks now share a pale-gold sidebar spinner to show work in progress.
+- **Strategy Composition** — The layout, charts and metric cards now match Strategy Performance. Fixed saved-strategy selection when the cache is empty, metric exports for results with a correlation matrix and negative-zero formatting.
+- **Account details** — Pure Rust now serves cash and perpetual account details, including all five cash routes for valuation (`cash_valuation`), financial events (`cash_financial_events`), orders (`cash_orders`), fills (`cash_fills`) and trade cycles (`cash_trade_cycles`).
+- **Parameter Matrix and WFA** — Preview how ranking rules and acceptance thresholds affect candidates before saving a template. WFA stops if the submitted strategy configuration or a referenced formula file changes.
+- **Data diagnostics and result integrity** — Yahoo Finance OHLCV errors now identify the symbol, date, row index and cause. Saved results retain SHA-256 integrity checks after relocation.
+- **Portable Windows x64 ZIP** — Extract the archive and run `lo2cin4bt.exe` at the top level. Four bundled AI research guides cover running backtests and WFA directly with `--research` without a desktop window or server. The engine and desktop gateway use pure Rust, with no Python or Node.js runtime dependencies.
+- **Release verification** — 1,544 core, 88 desktop and 164 frontend tests passed, for a total of 1,796. All 28 Golden groups passed (G01–G28, 28/28).
 
 ## [2.4.0]
 
