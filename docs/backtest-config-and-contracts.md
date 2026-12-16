@@ -31,6 +31,62 @@ scripts. Old module-specific output roots are legacy implementation details, not
 the public app contract. `records/` is no longer part of the active input/output
 path.
 
+## Pin a Yahoo daily stock cutoff
+
+For a historical run, set `simulation.cash_quantity_capability.stock_price_basis_policy`
+to the following object when restoring historical shares.
+
+```json
+{
+  "schema_version": "stock_price_basis_authoring.v2",
+  "provider_quote_basis": "provider_split_adjusted",
+  "decision_basis": "provider_split_dividend_adjusted",
+  "execution_transform": "restore_historical_share_units",
+  "source_unit_policy": "split_adjusted_prices_dividends_volume_to_asof.v1",
+  "derived_price_normalization": "simulation_price_grid_half_up.v1",
+  "basis_asof_policy": "historical_cutoff",
+  "basis_asof_date": "2026-12-11"
+}
+```
+
+Both authoring versions accept the date policy. The v1 identity transform
+still rejects splits. Use the v2 restoration contract for split-bearing data.
+Apply the same basis to every instrument in the execution stream.
+
+| Boundary | Meaning |
+| --- | --- |
+| `data.evaluation_window.score_end` | Last scoring date, inclusive. Without an explicit window use the day before the exclusive `data.end_date`. For a Friday cutoff of `2026-12-11`, the execution end is `2026-12-12` at midnight UTC. |
+| `basis_asof_date` | Inclusive daily label through which the engine validates the source prices and actions used to restore share units. Required for `historical_cutoff`. Use a real `YYYY-MM-DD` date on or after the last scoring date. Future dates and unfinished sessions fail. |
+| `retrieved_at_utc` | UTC time when the runner received the provider response. The seal preserves each acquisition time and the last response time across offline reuse. |
+
+To keep the existing retrieval-time behavior, use
+`"basis_asof_policy": "retrieval_time"` and omit `basis_asof_date`.
+This requests a separate tail through acquisition. Unknown policies, ambiguous
+date settings and a cutoff before scoring ends fail validation.
+
+Historical mode makes one chart request per execution symbol from the required
+history start, including any prior-close seed, through the day after the pinned
+date (exclusive). Every required session must have open, high, low, close,
+volume and adjusted close. A missing value stops the run before sealing with
+the symbol, date, field names and half-open required range. The runner never
+fills prices or shortens this range to a common first observation. Splits and
+dividends must map to unique returned sessions. Bars after scoring through the
+pin are validation-only evidence. A split there can affect earlier restored
+prices, without creating a new trade or valuation date. Any extra dated rows
+after the pin are excluded from the computation and remain in the hashed raw
+response. The pin limits validation of today's provider data. It cannot
+establish what Yahoo originally published on the historical date.
+
+Inspect `tables.stock_basis_action_evidence.stock_price_basis_policy` in
+the sealed `manifest.json`. Restoration produces `stock_price_basis_policy.v3`.
+The policy records `basis_asof` and the raw response SHA-256 values in
+`source_cache_units`. Its `basis_tail` records the mode, history start,
+score end, execution and required exclusive ends, timezone, retrieval time,
+engine version and SHA-256 of the embedded EngineRequest schema. Historical
+`basis_tail.receipts` is empty because the source receipts cover the full
+range. MDBv3 binds these fields and the logical hashes of the execution,
+cash and stock-action tables. The committed run also hashes the physical files.
+
 ## Reuse sealed market data offline
 
 In the active workspace, find a completed run's
@@ -46,6 +102,9 @@ parameter matrices and WFA. For WFA, put the object in the referenced
 strategy. Yahoo daily `end_date` stays exclusive and `--through` remains
 optional. Requested dates and required history must fit the source window.
 Use the original bounds for intraday data.
+For pinned Yahoo data, keep the same basis policy and date. The reader verifies
+the engine version and contract digest, source receipts and the original seal.
+Changing the pin requires a new acquisition.
 
 The engine checks the local commit, lineage, file hashes and MDBv3 seal.
 It copies verified inputs into the new snapshot and records the three fields

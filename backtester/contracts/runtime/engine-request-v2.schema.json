@@ -51,6 +51,21 @@
     }
   },
   "$defs": {
+    "stockBasisCutoff": {
+      "type": "object",
+      "properties": {
+        "basis_asof_policy": { "enum": ["retrieval_time", "historical_cutoff"] },
+        "basis_asof_date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Inclusive Yahoo daily share-restoration cutoff, on or after score_end."
+        }
+      },
+      "if": { "properties": { "basis_asof_policy": { "const": "historical_cutoff" } } },
+      "then": { "required": ["basis_asof_date"] },
+      "else": { "not": { "required": ["basis_asof_date"] } }
+    },
     "strategy": {
       "type": "object",
       "additionalProperties": false,
@@ -1387,6 +1402,7 @@
                 "execution_transform",
                 "basis_asof_policy"
               ],
+              "allOf": [{ "$ref": "#/$defs/stockBasisCutoff" }],
               "properties": {
                 "schema_version": {
                   "const": "stock_price_basis_authoring.v1"
@@ -1409,9 +1425,8 @@
                     "identity_if_no_splits"
                   ]
                 },
-                "basis_asof_policy": {
-                  "const": "retrieval_time"
-                }
+                "basis_asof_policy": {},
+                "basis_asof_date": {}
               },
               "oneOf": [
                 {
@@ -1499,6 +1514,7 @@
                 "source_unit_policy",
                 "derived_price_normalization"
               ],
+              "allOf": [{ "$ref": "#/$defs/stockBasisCutoff" }],
               "properties": {
                 "schema_version": {
                   "const": "stock_price_basis_authoring.v2"
@@ -1515,9 +1531,8 @@
                 "execution_transform": {
                   "const": "restore_historical_share_units"
                 },
-                "basis_asof_policy": {
-                  "const": "retrieval_time"
-                },
+                "basis_asof_policy": {},
+                "basis_asof_date": {},
                 "source_unit_policy": {
                   "const": "split_adjusted_prices_dividends_volume_to_asof.v1"
                 },
@@ -1842,6 +1857,7 @@
                       "execution_transform",
                       "basis_asof_policy"
                     ],
+                    "allOf": [{ "$ref": "#/$defs/stockBasisCutoff" }],
                     "properties": {
                       "schema_version": {
                         "const": "stock_price_basis_authoring.v1"
@@ -1864,9 +1880,8 @@
                           "identity_if_no_splits"
                         ]
                       },
-                      "basis_asof_policy": {
-                        "const": "retrieval_time"
-                      }
+                      "basis_asof_policy": {},
+                      "basis_asof_date": {}
                     },
                     "oneOf": [
                       {
@@ -1954,6 +1969,7 @@
                       "source_unit_policy",
                       "derived_price_normalization"
                     ],
+                    "allOf": [{ "$ref": "#/$defs/stockBasisCutoff" }],
                     "properties": {
                       "schema_version": {
                         "const": "stock_price_basis_authoring.v2"
@@ -1970,9 +1986,8 @@
                       "execution_transform": {
                         "const": "restore_historical_share_units"
                       },
-                      "basis_asof_policy": {
-                        "const": "retrieval_time"
-                      },
+                      "basis_asof_policy": {},
+                      "basis_asof_date": {},
                       "source_unit_policy": {
                         "const": "split_adjusted_prices_dividends_volume_to_asof.v1"
                       },

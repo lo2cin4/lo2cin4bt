@@ -734,7 +734,7 @@ pub(crate) fn prepare_stock_ingress(
     if let Some(stock) = &manifest.tables.stock_basis_action_evidence {
         let projected_path = "execution/stock_decision_rows.parquet";
         let projected = prepare_atomic_ingress_destination(ingress, projected_path)?;
-        super::stock_basis_actions::project_decision_rows(execution_path, &projected, &ingress.join(&stock.path), manifest.execution_stream.price_basis != crate::engine_request::BarPriceBasisV1::Raw)?;
+        super::stock_basis_actions::project_decision_rows(execution_path, &projected, &ingress.join(&stock.path), manifest.execution_stream.price_basis != crate::engine_request::BarPriceBasisV1::Raw, stock.stock_price_basis_policy.as_ref())?;
         manifest.tables.execution_rows.path = projected_path.to_string();
     }
     Ok(())

@@ -92,6 +92,15 @@ pub enum YahooChartError {
         reason: String,
     },
     #[error(
+        "yahoo_required_bar_missing_fields: symbol={symbol} date={date} missing_fields={missing_fields:?} required_range={required_range} (end exclusive)"
+    )]
+    MissingRequiredFields {
+        symbol: String,
+        date: chrono::NaiveDate,
+        missing_fields: Vec<&'static str>,
+        required_range: String,
+    },
+    #[error(
         "yahoo chart timestamps for {symbol} on {date} (index {index}) are not strictly increasing"
     )]
     NonIncreasingTimestamp {
@@ -335,69 +344,72 @@ fn extract_optional_f64(value: &Value, field: &str) -> Result<Option<f64>, Strin
     Ok(Some(num))
 }
 
-fn decode_dividends(events: Option<&Value>) -> Result<Vec<YahooDividendEvent>, YahooChartError> {
-    let Some(dividends_map) = events
-        .and_then(|ev| ev.get("dividends"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(Vec::new());
+type ActionMap<'a> = BTreeMap<DateTime<Utc>, (&'a str, &'a Value)>;
+
+fn action_map<'a>(
+    events: Option<&'a Value>,
+    name: &str,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<ActionMap<'a>, YahooChartError> {
+    let mut actions = ActionMap::new();
+    let Some(events) = events else {
+        return Ok(actions);
     };
-    let mut by_ts: BTreeMap<i64, YahooDividendEvent> = BTreeMap::new();
-    for (key, entry) in dividends_map {
-        let Some(obj) = entry.as_object() else {
+    let events = events
+        .as_object()
+        .ok_or_else(|| YahooChartError::InvalidCorporateAction("events is not an object".into()))?;
+    let Some(entries) = events.get(name) else {
+        return Ok(actions);
+    };
+    let entries = entries.as_object().ok_or_else(|| {
+        YahooChartError::InvalidCorporateAction(format!("events.{name} is not an object"))
+    })?;
+    for (key, entry) in entries {
+        let ts = entry["date"].as_i64().ok_or_else(|| {
+            YahooChartError::InvalidCorporateAction(format!(
+                "{name} entry '{key}' missing integer date"
+            ))
+        })?;
+        let timestamp = parse_utc_seconds(ts, name)?;
+        if cutoff.is_some_and(|end| timestamp >= end) {
+            continue;
+        }
+        if actions.insert(timestamp, (key, entry)).is_some() {
             return Err(YahooChartError::InvalidCorporateAction(format!(
-                "dividend entry '{key}' is not an object"
+                "duplicate {name} timestamp {ts}"
             )));
-        };
-        let ts = obj
-            .get("date")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| {
-                YahooChartError::InvalidCorporateAction(format!(
-                    "dividend entry '{key}' missing integer date"
-                ))
-            })?;
-        let amount = obj
-            .get("amount")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| {
-                YahooChartError::InvalidCorporateAction(format!(
-                    "dividend entry '{key}' missing numeric amount"
-                ))
-            })?;
+        }
+    }
+    Ok(actions)
+}
+
+fn decode_dividends(
+    events: Option<&Value>,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<Vec<YahooDividendEvent>, YahooChartError> {
+    let mut dividends = Vec::new();
+    for (timestamp, (key, obj)) in action_map(events, "dividends", cutoff)? {
+        let amount = obj.get("amount").and_then(Value::as_f64).ok_or_else(|| {
+            YahooChartError::InvalidCorporateAction(format!(
+                "dividend entry '{key}' missing numeric amount"
+            ))
+        })?;
         if !amount.is_finite() || amount <= 0.0 {
             return Err(YahooChartError::InvalidCorporateAction(format!(
                 "dividend entry '{key}' has invalid amount {amount}"
             )));
         }
-        let timestamp = parse_utc_seconds(ts, "events.dividends")?;
-        by_ts.insert(ts, YahooDividendEvent { timestamp, amount });
+        dividends.push(YahooDividendEvent { timestamp, amount });
     }
-    Ok(by_ts.into_values().collect())
+    Ok(dividends)
 }
 
-fn decode_splits(events: Option<&Value>) -> Result<Vec<YahooSplitEvent>, YahooChartError> {
-    let Some(splits_map) = events
-        .and_then(|ev| ev.get("splits"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(Vec::new());
-    };
-    let mut by_ts: BTreeMap<i64, YahooSplitEvent> = BTreeMap::new();
-    for (key, entry) in splits_map {
-        let Some(obj) = entry.as_object() else {
-            return Err(YahooChartError::InvalidCorporateAction(format!(
-                "split entry '{key}' is not an object"
-            )));
-        };
-        let ts = obj
-            .get("date")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| {
-                YahooChartError::InvalidCorporateAction(format!(
-                    "split entry '{key}' missing integer date"
-                ))
-            })?;
+fn decode_splits(
+    events: Option<&Value>,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<Vec<YahooSplitEvent>, YahooChartError> {
+    let mut splits = Vec::new();
+    for (timestamp, (key, obj)) in action_map(events, "splits", cutoff)? {
         let numerator = obj
             .get("numerator")
             .and_then(Value::as_f64)
@@ -434,19 +446,15 @@ fn decode_splits(events: Option<&Value>) -> Result<Vec<YahooSplitEvent>, YahooCh
             .and_then(Value::as_str)
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("{numerator}:{denominator}"));
-        let timestamp = parse_utc_seconds(ts, "events.splits")?;
-        by_ts.insert(
-            ts,
-            YahooSplitEvent {
-                timestamp,
-                numerator,
-                denominator,
-                ratio,
-                split_ratio_label,
-            },
-        );
+        splits.push(YahooSplitEvent {
+            timestamp,
+            numerator,
+            denominator,
+            ratio,
+            split_ratio_label,
+        });
     }
-    Ok(by_ts.into_values().collect())
+    Ok(splits)
 }
 
 /// Decodes and validates a Yahoo Finance v8 Chart JSON payload fail-closed.
@@ -454,6 +462,39 @@ pub fn decode_yahoo_chart_payload(
     raw_json: &str,
     expected_symbol: &str,
     null_policy: YahooNullBarPolicy,
+) -> Result<YahooChartPayload, YahooChartError> {
+    decode_chart(raw_json, expected_symbol, null_policy, None, None)
+}
+
+/// Execution and share restoration share one required range, even when fetched
+/// separately. Only a historical pin permits ignoring later provider rows.
+pub(crate) fn decode_yahoo_stock_payload(
+    raw_json: &str,
+    expected_symbol: &str,
+    required: &YahooChartWindow,
+    historical: bool,
+) -> Result<YahooChartPayload, YahooChartError> {
+    if required.start >= required.end_exclusive {
+        return Err(YahooChartError::InvalidWindow {
+            start: required.start,
+            end: required.end_exclusive,
+        });
+    }
+    decode_chart(
+        raw_json,
+        expected_symbol,
+        YahooNullBarPolicy::RejectAnyNull,
+        Some(required),
+        historical.then_some(required.end_exclusive),
+    )
+}
+
+fn decode_chart(
+    raw_json: &str,
+    expected_symbol: &str,
+    null_policy: YahooNullBarPolicy,
+    required: Option<&YahooChartWindow>,
+    cutoff: Option<DateTime<Utc>>,
 ) -> Result<YahooChartPayload, YahooChartError> {
     let root: Value = serde_json::from_str(raw_json)
         .map_err(|err| YahooChartError::PayloadInvalid(format!("invalid JSON: {err}")))?;
@@ -483,11 +524,22 @@ pub fn decode_yahoo_chart_payload(
         .and_then(Value::as_array)
         .ok_or(YahooChartError::EmptyResult)?;
     let first = results.first().ok_or(YahooChartError::EmptyResult)?;
+    if required.is_some() && results.len() != 1 {
+        return Err(YahooChartError::PayloadInvalid(
+            "expected one stock chart result".into(),
+        ));
+    }
 
     let meta_obj = first
         .get("meta")
         .and_then(Value::as_object)
         .ok_or_else(|| YahooChartError::PayloadInvalid("missing chart.result[0].meta".into()))?;
+    if required.is_some() && meta_obj.get("symbol").and_then(Value::as_str) != Some(expected_symbol)
+    {
+        return Err(YahooChartError::PayloadInvalid(format!(
+            "chart symbol differs from requested {expected_symbol}"
+        )));
+    }
     let meta = YahooChartMeta {
         symbol: meta_obj
             .get("symbol")
@@ -517,49 +569,32 @@ pub fn decode_yahoo_chart_payload(
         return Err(YahooChartError::EmptyBars);
     }
 
-    let indicators = first
-        .get("indicators")
-        .and_then(Value::as_object)
-        .ok_or_else(|| YahooChartError::PayloadInvalid("missing indicators object".into()))?;
-    let quote = indicators
-        .get("quote")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_object)
-        .ok_or_else(|| YahooChartError::PayloadInvalid("missing indicators.quote[0]".into()))?;
-
-    let get_array = |name: &str| -> Result<&Vec<Value>, YahooChartError> {
-        let arr = quote
-            .get(name)
-            .and_then(Value::as_array)
-            .ok_or_else(|| YahooChartError::PayloadInvalid(format!("missing quote.{name} array")))?;
-        if arr.len() != timestamps.len() {
+    let fields = ["open", "high", "low", "close", "volume", "adjclose"];
+    let columns = fields.map(|name| {
+        let group = if name == "adjclose" {
+            "adjclose"
+        } else {
+            "quote"
+        };
+        first["indicators"][group][0][name].as_array()
+    });
+    for (name, column) in fields.into_iter().zip(columns) {
+        // Stock rows report absent or short columns at the affected session.
+        // Extra values without timestamps can never be assigned to a window.
+        let Some(column) = column else {
+            if required.is_none() && name != "adjclose" {
+                return Err(YahooChartError::PayloadInvalid(format!(
+                    "missing quote.{name} array"
+                )));
+            }
+            continue;
+        };
+        if column.len() > timestamps.len()
+            || (required.is_none() && column.len() != timestamps.len())
+        {
             return Err(YahooChartError::PayloadInvalid(format!(
-                "quote.{name} length {} != timestamp length {}",
-                arr.len(),
-                timestamps.len()
-            )));
-        }
-        Ok(arr)
-    };
-
-    let opens = get_array("open")?;
-    let highs = get_array("high")?;
-    let lows = get_array("low")?;
-    let closes = get_array("close")?;
-    let volumes = get_array("volume")?;
-
-    let adjcloses = indicators
-        .get("adjclose")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|entry| entry.get("adjclose"))
-        .and_then(Value::as_array);
-    if let Some(adj) = adjcloses {
-        if adj.len() != timestamps.len() {
-            return Err(YahooChartError::PayloadInvalid(format!(
-                "adjclose length {} != timestamp length {}",
-                adj.len(),
+                "{name} length {} != timestamp length {}",
+                column.len(),
                 timestamps.len()
             )));
         }
@@ -567,6 +602,7 @@ pub fn decode_yahoo_chart_payload(
 
     let mut bars = Vec::with_capacity(timestamps.len());
     let mut prev_ts: Option<DateTime<Utc>> = None;
+    let mut past_cutoff = false;
     let mut skipped_all_null_rows = 0usize;
 
     for (idx, raw) in timestamps.iter().enumerate() {
@@ -591,7 +627,11 @@ pub fn decode_yahoo_chart_payload(
                 "timestamp is not an integer".into()
             })
         })?;
-        if prev_ts.is_some_and(|prev| ts <= prev) {
+        if cutoff.is_some_and(|end| ts >= end) {
+            past_cutoff = true;
+            continue;
+        }
+        if past_cutoff || prev_ts.is_some_and(|prev| ts <= prev) {
             return Err(YahooChartError::NonIncreasingTimestamp {
                 symbol: expected_symbol.to_owned(),
                 date: date(),
@@ -600,13 +640,34 @@ pub fn decode_yahoo_chart_payload(
         }
         prev_ts = Some(ts);
 
+        let values = columns.map(|column| column.and_then(|c| c.get(idx)).unwrap_or(&Value::Null));
+        if let Some(range) = required {
+            let missing_fields: Vec<_> = fields
+                .into_iter()
+                .zip(values)
+                .filter_map(|(name, value)| value.is_null().then_some(name))
+                .collect();
+            if !missing_fields.is_empty() {
+                return Err(YahooChartError::MissingRequiredFields {
+                    symbol: expected_symbol.to_owned(),
+                    date: ts.date_naive(),
+                    missing_fields,
+                    required_range: format!(
+                        "{}..{}",
+                        range.start.date_naive(),
+                        range.end_exclusive.date_naive()
+                    ),
+                });
+            }
+        }
+        let [open, high, low, close, volume, adjclose] = values;
         let number =
             |value: &Value, field: &str| extract_optional_f64(value, field).map_err(invalid_bar);
-        let o = number(&opens[idx], "open")?;
-        let h = number(&highs[idx], "high")?;
-        let l = number(&lows[idx], "low")?;
-        let c = number(&closes[idx], "close")?;
-        let v = number(&volumes[idx], "volume")?;
+        let o = number(open, "open")?;
+        let h = number(high, "high")?;
+        let l = number(low, "low")?;
+        let c = number(close, "close")?;
+        let v = number(volume, "volume")?;
 
         let all_null = o.is_none() && h.is_none() && l.is_none() && c.is_none() && v.is_none();
         if all_null {
@@ -637,20 +698,12 @@ pub fn decode_yahoo_chart_payload(
             return Err(invalid_bar(format!("negative volume {volume}")));
         }
 
-        let adj_close = match adjcloses {
-            Some(arr) => {
-                let val = number(&arr[idx], "adjclose")?;
-                if let Some(a) = val {
-                    if a <= 0.0 {
-                        return Err(invalid_bar(format!(
-                            "adjclose must be strictly positive, got {a}"
-                        )));
-                    }
-                }
-                val
-            }
-            None => None,
-        };
+        let adj_close = number(adjclose, "adjclose")?;
+        if let Some(a) = adj_close.filter(|a| *a <= 0.0) {
+            return Err(invalid_bar(format!(
+                "adjclose must be strictly positive, got {a}"
+            )));
+        }
 
         bars.push(YahooBar {
             timestamp: ts,
@@ -667,8 +720,8 @@ pub fn decode_yahoo_chart_payload(
         return Err(YahooChartError::EmptyBars);
     }
 
-    let dividends = decode_dividends(first.get("events"))?;
-    let splits = decode_splits(first.get("events"))?;
+    let dividends = decode_dividends(first.get("events"), cutoff)?;
+    let splits = decode_splits(first.get("events"), cutoff)?;
 
     Ok(YahooChartPayload {
         meta,
@@ -1004,6 +1057,77 @@ mod tests {
             decode_yahoo_chart_payload(provider_err, "BAD", YahooNullBarPolicy::RejectAnyNull),
             Err(YahooChartError::ProviderError { .. })
         ));
+    }
+
+    fn stock_window(day: u32) -> YahooChartWindow {
+        YahooChartWindow {
+            start: Utc.with_ymd_and_hms(2024, 1, 2, 0, 0, 0).unwrap(),
+            end_exclusive: Utc.with_ymd_and_hms(2024, 1, day, 0, 0, 0).unwrap(),
+        }
+    }
+
+    #[test]
+    fn only_historical_stock_pins_exclude_later_bars_and_events() {
+        let mut raw: Value = serde_json::from_str(sample_payload()).unwrap();
+        let chart = &mut raw["chart"]["result"][0];
+        chart["indicators"]["quote"][0]["close"][2] = Value::Null;
+        chart["indicators"]["adjclose"][0]["adjclose"][2] = Value::Null;
+        chart["events"]["splits"]["1704378600"]["numerator"] = Value::Null;
+        let raw = raw.to_string();
+        let stock = decode_yahoo_stock_payload(&raw, "SPY", &stock_window(4), true).unwrap();
+        assert_eq!(stock.bars.len(), 2);
+        assert_eq!(stock.dividends[0].amount, 1.906);
+        assert!(stock.splits.is_empty());
+        assert_eq!(stock.skipped_all_null_rows, 0);
+        assert!(matches!(
+            decode_yahoo_stock_payload(&raw, "SPY", &stock_window(5), false),
+            Err(YahooChartError::MissingRequiredFields { .. })
+        ));
+    }
+
+    #[test]
+    fn stock_missing_fields_identify_null_short_and_absent_columns() {
+        let mut raw: Value = serde_json::from_str(sample_payload()).unwrap();
+        let indicators = &mut raw["chart"]["result"][0]["indicators"];
+        indicators["quote"][0]["open"][1] = Value::Null;
+        indicators["quote"][0]["volume"] = serde_json::json!([123623700]);
+        indicators["adjclose"][0]["adjclose"][1] = Value::Null;
+        let parse = |raw: &Value| {
+            decode_yahoo_stock_payload(&raw.to_string(), "SPY", &stock_window(5), true).unwrap_err()
+        };
+        let error = parse(&raw);
+        assert_eq!(
+            error.to_string(),
+            r#"yahoo_required_bar_missing_fields: symbol=SPY date=2024-01-03 missing_fields=["open", "volume", "adjclose"] required_range=2024-01-02..2024-01-05 (end exclusive)"#
+        );
+        raw["chart"]["result"][0]["indicators"] = serde_json::json!({});
+        assert!(matches!(
+            parse(&raw),
+            YahooChartError::MissingRequiredFields { missing_fields, .. }
+                if missing_fields == ["open", "high", "low", "close", "volume", "adjclose"]
+        ));
+    }
+
+    #[test]
+    fn stock_actions_cannot_be_malformed_or_overwrite_another_action() {
+        for (name, key, field) in [
+            ("splits", "1704378600", "denominator"),
+            ("dividends", "1704292200", "amount"),
+        ] {
+            let mut raw: Value = serde_json::from_str(sample_payload()).unwrap();
+            let valid = raw["chart"]["result"][0]["events"][name].clone();
+            let mut duplicate = valid.clone();
+            duplicate["second"] = valid[key].clone();
+            let mut invalid = valid;
+            invalid[key][field] = Value::Null;
+            for entries in [duplicate, invalid, Value::Null] {
+                raw["chart"]["result"][0]["events"][name] = entries;
+                assert!(matches!(
+                    decode_yahoo_stock_payload(&raw.to_string(), "SPY", &stock_window(5), true),
+                    Err(YahooChartError::InvalidCorporateAction(_))
+                ));
+            }
+        }
     }
 
     #[test]

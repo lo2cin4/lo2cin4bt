@@ -64,6 +64,18 @@ pub(in crate::desktop_runner) fn bind_stock_source(
         if authoring.is_null() && binding.is_null() {
             continue;
         }
+        if let Some(mode) = authoring.get("basis_asof_policy") {
+            let historical = crate::market_data_kernel::stock_receipts::historical(binding);
+            if (mode == "historical_cutoff") != historical
+                || (historical && authoring["basis_asof_date"] != binding["basis_asof"])
+            {
+                return Err("Requested basis_asof_policy or basis_asof_date differs from the sealed stock source".into());
+            }
+        } else if (crate::market_data_kernel::stock_receipts::historical(binding)
+            || crate::market_data_kernel::stock_receipts::historical(&authoring)) && authoring != *binding
+        {
+            return Err("Bound historical stock policy differs from the sealed source".into());
+        }
         if !binding.is_object()
             || !authoring.is_object()
             || [

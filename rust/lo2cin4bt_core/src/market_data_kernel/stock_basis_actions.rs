@@ -59,7 +59,7 @@ pub(crate) fn append_stock_basis_batch(rows: &mut BTreeMap<String, StockBasisRow
     Ok(())
 }
 // Preserve provider evidence; only the canonical decision table is projected.
-pub(super) fn project_decision_rows(input: &Path, output: &Path, stock: &Path, adjusted: bool) -> Result<(),String> {
+pub(super) fn project_decision_rows(input: &Path, output: &Path, stock: &Path, adjusted: bool, policy: Option<&Value>) -> Result<(),String> {
     let rows=read_stock_basis_rows(stock)?;
     let reader=ParquetRecordBatchReaderBuilder::try_new(File::open(input).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?.with_batch_size(4096).build().map_err(|e|e.to_string())?;
     let schema=reader.schema();
@@ -91,9 +91,20 @@ pub(super) fn project_decision_rows(input: &Path, output: &Path, stock: &Path, a
         writer.write(&RecordBatch::try_new(schema.clone(),columns).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     }
     if rows.values().filter(|r|r.scope=="execution_parent").count()!=seen.len(){return Err("stock parent coverage mismatch".into());}
-    let symbols:BTreeSet<_>=rows.values().filter(|r|r.scope=="execution_parent").map(|r|r.symbol.clone()).collect();
-    for symbol in symbols {
-        if !rows.values().any(|r|r.symbol==symbol&&r.scope=="basis_tail"){return Err("stock split identity requires as-of tail evidence".into());}
+    if let Some(policy) = policy.filter(|p| super::stock_receipts::historical(p)) {
+        super::stock_receipts::receipts(policy)?;
+        let score_end = policy["basis_tail"]["score_end"].as_str().ok_or("Missing score_end")?;
+        if rows.values().any(|r| r.basis_asof != policy["basis_asof"]
+            || r.session_label > r.basis_asof
+            || (r.session_label.as_str() <= score_end) != (r.scope == "execution_parent"))
+        {
+            return Err("Stock action evidence differs from the historical cutoff".into());
+        }
+    } else {
+        let symbols:BTreeSet<_>=rows.values().filter(|r|r.scope=="execution_parent").map(|r|r.symbol.clone()).collect();
+        for symbol in symbols {
+            if !rows.values().any(|r|r.symbol==symbol&&r.scope=="basis_tail"){return Err("stock split identity requires as-of tail evidence".into());}
+        }
     }
     writer.close().map_err(|e|e.to_string())?;Ok(())
 }
@@ -120,7 +131,7 @@ mod tests {
         let schema=Arc::new(Schema::new(vec![Field::new("source_row_id",DataType::Utf8,false),Field::new("open",DataType::Float64,false),Field::new("high",DataType::Float64,false),Field::new("low",DataType::Float64,false),Field::new("close",DataType::Float64,false)]));
         let input_batch=RecordBatch::try_new(schema.clone(),vec![Arc::new(StringArray::from(vec!["row"])),Arc::new(Float64Array::from(vec![10.0])),Arc::new(Float64Array::from(vec![12.0])),Arc::new(Float64Array::from(vec![9.0])),Arc::new(Float64Array::from(vec![10.0]))]).unwrap();
         let mut writer=ArrowWriter::try_new(File::create(&input).unwrap(),schema,None).unwrap();writer.write(&input_batch).unwrap();writer.close().unwrap();
-        project_decision_rows(&input,&output,&stock,true).unwrap();
+        project_decision_rows(&input,&output,&stock,true,None).unwrap();
         let projected=ParquetRecordBatchReaderBuilder::try_new(File::open(output).unwrap()).unwrap().build().unwrap().next().unwrap().unwrap();
         assert_eq!(projected.column_by_name("open").unwrap().as_any().downcast_ref::<Float64Array>().unwrap().value(0),8.0);
         assert_eq!(read_stock_basis_rows(&stock).unwrap()["row"].quote_open,10.0);
@@ -133,7 +144,7 @@ mod tests {
         let unknown=read_stock_basis_rows(&missing_path).unwrap();
         assert!(unknown["row"].dividends.is_none());
         assert!(require_stock_action_coverage(&unknown).unwrap_err().contains("source_required"));
-        project_decision_rows(&input,&dir.path().join("price-only-decision.parquet"),&missing_path,true).unwrap();
+        project_decision_rows(&input,&dir.path().join("price-only-decision.parquet"),&missing_path,true,None).unwrap();
         let mut zero=unknown.clone();for row in zero.values_mut(){row.dividends=Some(0.0);}
         require_stock_action_coverage(&zero).unwrap();
         assert!(!crate::cash_quantity_contract::corporate_actions_enabled(&serde_json::json!({"stock_price_basis_policy":{}})).unwrap());
@@ -147,8 +158,8 @@ mod tests {
         let raw_path=dir.path().join("raw-null-adj.parquet");
         let mut writer=ArrowWriter::try_new(File::create(&raw_path).unwrap(),raw_batch.schema(),None).unwrap();writer.write(&raw_batch).unwrap();writer.close().unwrap();
         assert!(read_stock_basis_rows(&raw_path).unwrap()["row"].adj_close.is_none());
-        project_decision_rows(&input,&dir.path().join("raw-decision.parquet"),&raw_path,false).unwrap();
-        assert!(project_decision_rows(&input,&dir.path().join("bad-adjusted.parquet"),&raw_path,true).is_err());
+        project_decision_rows(&input,&dir.path().join("raw-decision.parquet"),&raw_path,false,None).unwrap();
+        assert!(project_decision_rows(&input,&dir.path().join("bad-adjusted.parquet"),&raw_path,true,None).is_err());
         let mut wrong=batch.columns().to_vec();wrong[batch.schema().index_of("stock_splits").unwrap()]=Arc::new(Float64Array::from(vec![0.0,2.0]));
         let bad=RecordBatch::try_new(batch.schema(),wrong).unwrap();let path=dir.path().join("split.parquet");
         let mut writer=ArrowWriter::try_new(File::create(&path).unwrap(),bad.schema(),None).unwrap();writer.write(&bad).unwrap();writer.close().unwrap();

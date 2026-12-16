@@ -384,6 +384,24 @@ pub(crate) fn run(
 type IngressRunner<'a> =
     dyn Fn(Value, &dyn Fn() -> bool, &dyn Fn(Value)) -> Result<Value, String> + 'a;
 
+/// Run the normal admission, sealing, simulation and publication pipeline with
+/// a caller-provided Yahoo transport. Offline pins never construct a transport.
+pub fn run_with_yahoo_transport<T: crate::yahoo_market_data_ingress::YahooChartTransport>(
+    payload: Value,
+    progress: &dyn Fn(Value),
+    transport: impl Fn() -> T,
+) -> Result<Value, String> {
+    run_with_ingress(
+        AdmissionIntent::NewRun,
+        payload,
+        &|| false,
+        progress,
+        &|plan, cancel, report| {
+            super::market_data_ingress::run_with_yahoo_transport(plan, cancel, report, &mut transport())
+        },
+    )
+}
+
 pub(super) fn run_with_ingress(
     intent: AdmissionIntent,
     payload: Value,

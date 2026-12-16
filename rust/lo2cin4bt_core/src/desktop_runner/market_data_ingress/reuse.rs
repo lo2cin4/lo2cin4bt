@@ -261,12 +261,12 @@ fn compatible_window(
     };
     let (start, end) = (date(&data["start_date"])?, date(&data["end_date"])?);
     let (first, last) = (date(&saved["start_date"])?, date(&saved["end_date"])?);
-    let (history, _) = provider_window(request)?;
+    let (history, execution_end) = provider_window(request)?;
     if start < first
         || end > last
         || start >= end
         || (!local
-            && (history < date(&input["requested_start"])? || end > date(&input["requested_end"])?))
+            && (history < date(&input["requested_start"])? || execution_end > date(&input["requested_end"])?))
     {
         return Err(format!("Requested date window or history is outside the sealed source window [{first}, {last})"));
     }
@@ -295,7 +295,7 @@ fn compatible_window(
     Ok(if local {
         (Value::Null, Value::Null)
     } else {
-        (json!(history.to_rfc3339()), json!(end.to_rfc3339()))
+        (json!(history.to_rfc3339()), json!(execution_end.to_rfc3339()))
     })
 }
 
