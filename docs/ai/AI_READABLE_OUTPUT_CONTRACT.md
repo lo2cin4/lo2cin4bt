@@ -1,6 +1,6 @@
 # AI-Readable Result Output Contract
 
-For a published v2.5.0 backtest, the
+For a published v3.0.0 backtest, the
 [Rust publisher](../../rust/lo2cin4bt_core/src/desktop_runner/backtest/publication.rs)
 writes `outputs/app/ai_review/{run_id}/ai_review_pack.json`.
 Check the workflow's actual manifest before assuming this pack is present.

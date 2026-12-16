@@ -176,6 +176,34 @@ pub(super) async fn execute(
             tokio::task::spawn_blocking(move || validate_config(&root, &product, &args))
                 .await.map_err(|e| e.to_string())?
         }
+        "lo2cin4bt_list_factor_studies" => {
+            let inventory = local_api(gateway, host, Method::GET, "/api/factor-research/overview", None).await?;
+            let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+            let page = |key: &str, names: &[&str]| {
+                let rows = inventory[key].as_array().map_or(&[][..], Vec::as_slice);
+                json!({"total":rows.len(), "items":rows.iter().skip(offset).take(10)
+                    .map(|v|fields(v,names)).collect::<Vec<_>>()})
+            };
+            Ok(json!({
+                "offset":offset, "page_size":10,
+                "studies":page("studies",&["study_id","signal_id","preset","model_kind","created_at"]),
+                "factor_table.v1":page("factors",&["factor_id","clock","row_count","content_hash"]),
+                "alpha_signal.v1":page("signals",&["signal_id","model_kind","row_count","study_id"])
+            }))
+        }
+        "lo2cin4bt_get_factor_study" => {
+            let id = args["study_id"].as_str().filter(|s|crate::read_side::factors::valid_id(s))
+                .ok_or("Expected an exact study_id from lo2cin4bt_list_factor_studies.")?;
+            let study = local_api(gateway, host, Method::GET,
+                &format!("/api/factor-research/studies/{id}"), None).await?;
+            let mut summary = fields(&study, &["factor_ids","factor_eval","importance","oos","anti_overfitting","receipt"]);
+            summary["study_id"] = json!(id);
+            summary["manifest"] = fields(&study["manifest"], &["schema_version","signal_id","model_kind",
+                "model_hash","fold_policy","trial_count","holdout_sealed","row_count","factor_hashes"]);
+            summary["backtest"] = fields(&study["backtest"], &["start_equity","final_equity","total_return",
+                "days","active_rebalances","average_turnover","average_gross_exposure","intraday_max_drawdown"]);
+            Ok(summary)
+        }
         "lo2cin4bt_list_runs" => list_runs(gateway, host, &args).await,
         "lo2cin4bt_get_run_summary" => run_summary(gateway, host, &args).await,
         "lo2cin4bt_run_backtest" => run_backtest(gateway, host, &args).await,

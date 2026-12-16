@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-performance-analysis
 description: Repo-local performance analysis skill for lo2cin4bt. Use when explaining generated metrics, equity curves, drawdowns, trades, rebalances, costs, slippage, benchmarks, Strategy Correlation Matrix, Parameter Matrix, WFA, missing fields, and claims that require independent quantitative risk review.
-version: 2.5.0
+version: 3.0.0
 status: active
 category: reference-backed
 use_when:
@@ -246,7 +246,7 @@ claims_blocked:
 
 ## Validation
 
-Follow [the v2.5.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+Follow [the v3.0.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
 components. Cite the specific checks run and their results.
 
 Pass criteria: values trace to canonical generated evidence, missing fields are not converted to zero, and matrix/WFA claims retain their correct boundaries.

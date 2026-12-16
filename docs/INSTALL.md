@@ -1,14 +1,14 @@
 # Install and first run · 安裝與首次執行
 
-Choose Path A to run lo2cin4bt v2.5.0 on Windows x64 without installing
+Choose Path A to run lo2cin4bt v3.0.0 on Windows x64 without installing
 Python or Node.js. Path B builds the same portable app from source.
 
 一般用戶請選 A，毋須安裝 Python 或 Node.js。開發者可依照 B 從原始碼建置相同的免安裝版。
 
 ## Windows Portable ZIP (Path A)
 
-1. Download `lo2cin4bt-v2.5.0-windows-x64.zip` and its `.zip.sha256` file from
-   [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases/tag/v2.5.0).
+1. Download `lo2cin4bt-v3.0.0-windows-x64.zip` and its `.zip.sha256` file from
+   [GitHub Releases](https://github.com/lo2cin4/lo2cin4bt/releases/tag/v3.0.0).
 2. [Check the checksum](../Troubleshooting.md#portable-zip-and-smartscreen).
    Choose **Extract All** to unpack the ZIP into a new folder. Keep `engine_service_cli.exe`,
    `plotter/`, the contracts and the workspace beside `lo2cin4bt.exe`.
@@ -22,14 +22,14 @@ The ZIP includes the compiled React interface and both Rust executables.
 Windows uses WebView2 for the window.
 One-click screenshots use a separate Microsoft Edge or Chrome executable.
 At the default port, `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`
-should return version `2.5.0`, status `ok` and runtime `rust`.
+should return version `3.0.0`, status `ok` and runtime `rust`.
 See [Troubleshooting](../Troubleshooting.md) for startup or capture failures.
 
 **A　Windows x64 免安裝版**　下載上述發行版 ZIP 及校驗檔，核對 SHA-256，完整解壓縮至新資料夾。保留同目錄的引擎、介面與設定檔，雙擊資料夾第一層的 `lo2cin4bt.exe`。在「執行中心 → 內置」選取 QQQ 日線均線穿越範例，按「執行回測批次」。範例會連線至 Yahoo Finance，完成後請到「績效總覽」檢視結果。視窗使用 WebView2，一鍵截圖另用 Edge 或 Chrome。
 
 ## Building from Source (Path B)
 
-Use a Windows x64 **Git checkout** of v2.5.0. The packager uses `git ls-files`
+Use a Windows x64 **Git checkout** of v3.0.0. The packager uses `git ls-files`
 to select public resources. Install Git, PowerShell, Visual Studio Build Tools
 with the MSVC x64 C++ tools and Windows SDK, rustup, and Node.js 24 with npm.
 The [frontend manifest](../plotter/web/package.json) specifies Node

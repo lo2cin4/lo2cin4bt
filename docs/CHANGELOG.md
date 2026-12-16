@@ -8,6 +8,20 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
 
+## [3.0.0] - 2026-12-16
+
+### 繁體中文
+
+- **因子與 ML 研究**　新增中英文桌面頁面、BTC 與美國 ETF 離線模擬範例、自訂研究 JSON 及 AI Copilot 唯讀查詢。
+- **時點資料與因子評估**　純 Rust 流程由 `pit_data.v1` 建立 ZSTD Parquet 因子庫（`factor_table.v1`），提供 IC、ICIR、分位數、HRP、VIF、平穩性及 Granger 檢驗。
+- **機器學習與驗證**　支援 Ridge、Lasso、GBDT、Logistic 與二次標記。分開檢視向前預測、特徵重要性、過度擬合風險與一次性保留期收據。驗證封存的 `alpha_signal.v1` 後，以連續現金權重回測顯示資金曲線及成本影響。
+
+### English
+
+- **Factor & ML Research** adds a bilingual desktop view, offline synthetic BTC and US ETF demos, custom research JSON and read-only AI Copilot tools.
+- **Point-in-time data and factor evaluation** connect `pit_data.v1` to the ZSTD Parquet Factor Store (`factor_table.v1`) in Rust. Inspect IC, ICIR, quantiles, HRP, VIF, stationarity and Granger tests.
+- **ML and validation** support Ridge, Lasso, GBDT, Logistic and Meta-Labeling. Review forward predictions, MDI/MDA/SFI, PSR/DSR/PBO/FDR and the one-shot holdout receipt. The continuous cash-weight backtest reads verified `alpha_signal.v1` signals and shows equity after costs.
+
 ## [2.5.0] - 2026-12-16
 
 ### 繁體中文

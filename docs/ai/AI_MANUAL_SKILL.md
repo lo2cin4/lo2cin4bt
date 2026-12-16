@@ -6,7 +6,46 @@
 
 For a task, follow the named entrypoints and load relevant references rather
 than scanning generated outputs, caches or unrelated private workspace data.
-The current repository version is 2.5.0.
+The current repository version is 3.0.0.
+
+## Factor & ML Research
+
+Open **Factor & ML Research** (`/factors`) and choose the offline BTC 24/7 or
+US ETF demo. Both generate synthetic `pit_data.v1` observations and seal
+`factor_table.v1` inputs locally. For a new study, paste a complete
+[`ResearchRequest`](../../rust/lo2cin4bt_core/src/ml_alpha/README.md) in the
+custom JSON editor. A demo's `research.json` illustrates the format.
+Use paths relative to the app folder under `workspace/`. Check the PIT release
+and availability times, session grid and factor order across symbols. Keep
+one persistent `vault_dir` per study, including retries and parameter changes.
+Once `holdout_receipt.json` exists, the reserved sample has been opened.
+
+With the gateway running, read `GET /api/factor-research/overview`. To run a
+requested demo, POST `{"preset":"btc"}` or `{"preset":"etfs"}` to
+`/api/factor-research/run`. The same route accepts the custom JSON directly.
+Poll `GET /api/app/batches/{batch_id}` until completion. Use `jobs[0].run_id`
+as the exact study ID for `GET /api/factor-research/studies/{study_id}`.
+Under `workspace/outputs/factor-research/{study_id}/`, inspect `study.json`
+and `signal/signal_manifest.json` with its `alpha_signal.v1` Parquet file.
+Copilot can read the saved evidence using `lo2cin4bt_list_factor_studies`
+and `lo2cin4bt_get_factor_study` without launching a run.
+
+- Start with training-only `factor_eval`. IC measures association with forward
+  returns. ICIR divides mean IC by its dispersion across blocks or sessions.
+  Inspect sample counts, quantiles, HRP clusters, VIF and stationarity.
+  Granger measures predictive association. It cannot establish causality.
+- Compare primary prediction IC, MSE and direction hit rate across development
+  and frozen holdout. MDI reports tree split gain, MDA measures the score drop
+  after shuffling a feature and SFI scores a one-feature refit. Higher negative
+  mean squared error is better. Linear models have no MDI.
+- PSR compares Sharpe with zero. DSR adjusts for trial count using estimated
+  trial Sharpe dispersion. PBO checks how often an in-sample winner ranks
+  poorly out of sample. FDR shows the primary test's adjusted p-value.
+  These comparisons use gross development returns and can share correlated
+  features. Treat them as diagnostics. A null estimate is unavailable.
+- The continuous cash-weight curve includes warm-up, development and holdout
+  after costs. Report the holdout separately. Synthetic data cannot establish
+  investment performance.
 
 ## Windows portable research
 
@@ -269,7 +308,7 @@ measures the largest peak-to-trough decline inside sessions.
 Use the [Windows portable ZIP](../INSTALL.md#windows-portable-zip-path-a).
 Extract it to a writable folder, run `.\lo2cin4bt.exe` and check
 `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`. Expect version
-`2.5.0`, status `ok` and runtime `rust`. Verify that Run Center lists
+`3.0.0`, status `ok` and runtime `rust`. Verify that Run Center lists
 11 bundled strategies and 11 WFA wrappers before diagnosing a missing custom file.
 
 For a source checkout, use [Rust 1.96.0 and Node.js](../INSTALL.md#building-from-source-path-b).

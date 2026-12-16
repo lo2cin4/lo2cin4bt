@@ -1,23 +1,10 @@
 //! Wave 4. Synthetic prices and publication data on the actual session clocks.
 use approx::assert_abs_diff_eq;
-use arrow_array::{
-    ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
-    TimestampNanosecondArray,
-};
 use lo2cin4bt_core::{
-    factor_store::{seal_factor, FactorSpec, FactorTemplate},
     ml_alpha::*,
-    pit_pipeline::{read_pit_parquet, PitManifest, PitVersion, SeriesKey, SeriesPolicy},
     static_exchange_calendars::{static_sessions_in_range, StaticCalendarId, StaticSessionWindow},
 };
-use parquet::{arrow::ArrowWriter, basic::Compression, file::properties::WriterProperties};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    path::Path,
-    process::Command,
-    sync::Arc,
-};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 const TRACKS: [(StaticCalendarId, &[&str]); 2] = [
     (StaticCalendarId::Crypto247, &["BTC"]),
@@ -276,168 +263,19 @@ fn g37_rust_gbdt_meta_labeling_mdi_mda_sfi_and_dsr_pbo() {
     assert_eq!(fdr_bh(&[f64::NAN]), None);
 }
 
-fn features(symbol: &str, t: usize, offset: usize) -> [(&'static str, f64); 4] {
-    let level = ((t + offset) % 4) as f64;
-    let noise = ((t * 7 + offset) % 11) as f64;
-    if symbol == "BTC" {
-        [
-            ("protocol_revenue", level + 1.),
-            ("protocol_fees", 10.),
-            ("liquidity", noise + 10.),
-            ("reserves", 8.),
-        ]
-    } else {
-        [
-            ("vix3m", 18. + level),
-            ("vix", 19.),
-            ("hy_oas", noise + 2.),
-            ("ig_oas", 1.),
-        ]
-    }
-}
-
 fn request(root: &Path, calendar: StaticCalendarId, symbols: &[&str]) -> ResearchRequest {
-    let grid = sessions(calendar);
-    let times: Vec<_> = grid
-        .iter()
-        .map(|s| s.close_utc.timestamp_nanos_opt().unwrap())
-        .collect();
-    let mut panel = Vec::new();
-    let mut bars = BTreeMap::new();
-    for (offset, &symbol) in symbols.iter().enumerate() {
-        let mut prices = Vec::new();
-        for (i, s) in grid.iter().enumerate() {
-            for (name, value) in features(symbol, i, offset) {
-                panel.push((name, symbol, s.session_label.as_str(), times[i], value));
-            }
-            let open = 100. + ((i + offset) % 3) as f64;
-            let expected_up = matches!((i + offset) % 4, 0 | 3);
-            let up = expected_up != (i % 13 == 1);
-            prices.push(DailyBar {
-                session: s.session_label.clone(),
-                open,
-                close: open * if up { 1.02 } else { 0.98 },
-            });
-        }
-        bars.insert(symbol.to_owned(), prices);
-    }
-    let ts = |lag: i64| -> ArrayRef {
-        Arc::new(
-            TimestampNanosecondArray::from_iter_values(panel.iter().map(|e| e.3 - lag))
-                .with_timezone("UTC"),
-        )
+    let preset = if calendar == StaticCalendarId::Crypto247 {
+        "btc"
+    } else {
+        "etfs"
     };
-    let n = panel.len();
-    let columns: Vec<(&str, ArrayRef)> = vec![
-        (
-            "series_id",
-            Arc::new(StringArray::from_iter_values(panel.iter().map(|e| e.0))),
-        ),
-        (
-            "entity_id",
-            Arc::new(StringArray::from_iter_values(panel.iter().map(|e| e.1))),
-        ),
-        (
-            "obs_date",
-            Arc::new(StringArray::from_iter_values(panel.iter().map(|e| e.2))),
-        ),
-        ("released_at", ts(2)),
-        ("first_seen_at", ts(1)),
-        ("available_at", ts(0)),
-        ("revision_seq", Arc::new(Int64Array::from(vec![1i64; n]))),
-        ("is_final", Arc::new(BooleanArray::from(vec![true; n]))),
-        (
-            "value",
-            Arc::new(Float64Array::from_iter_values(panel.iter().map(|e| e.4))),
-        ),
-    ];
-    let batch = RecordBatch::try_from_iter(columns).unwrap();
-    let path = root.join("pit.parquet");
-    let props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(Default::default()))
-        .build();
-    let mut writer =
-        ArrowWriter::try_new(File::create(&path).unwrap(), batch.schema(), Some(props)).unwrap();
-    writer.write(&batch).unwrap();
-    writer.close().unwrap();
-    let data = read_pit_parquet(&path).unwrap();
-    let policy = SeriesPolicy {
-        ffill_limit: 1,
-        lag_days: None,
-        allow_zero_streak: true,
-        breakpoints: vec![],
-    };
-    let manifest = PitManifest {
-        schema_version: PitVersion::V1,
-        source_sha256: data.source_sha256().to_owned(),
-        series: data
-            .series()
-            .keys()
-            .map(|k| (k.series_id.clone(), policy.clone()))
-            .collect(),
-    };
-    let mut factors = BTreeMap::new();
-    for &symbol in symbols {
-        let mut dirs = Vec::new();
-        for pair in features(symbol, 0, 0).chunks_exact(2) {
-            let left = pair[0].0.to_owned();
-            let right = pair[1].0.to_owned();
-            let dir = root.join(format!("{symbol}-{left}"));
-            let spec = FactorSpec {
-                factor_id: left.clone(),
-                version: "1".into(),
-                clock: calendar.as_str().into(),
-                unit: "points".into(),
-                inputs: pair
-                    .iter()
-                    .map(|(id, _)| {
-                        (
-                            id.to_string(),
-                            SeriesKey {
-                                series_id: id.to_string(),
-                                entity_id: Some(symbol.into()),
-                            },
-                        )
-                    })
-                    .collect(),
-                expression_or_template: if left == "protocol_revenue" {
-                    FactorTemplate::Ratio {
-                        numerator: left,
-                        denominator: right,
-                    }
-                } else {
-                    FactorTemplate::Spread { left, right }
-                },
-                stationarity_params: BTreeMap::new(),
-            };
-            seal_factor(&dir, &spec, &data, &manifest, &times).unwrap();
-            dirs.push(dir);
-        }
-        factors.insert(symbol.to_owned(), dirs);
-    }
-    ResearchRequest {
-        signal_id: "wave4".into(),
-        market: Market { calendar, bars },
-        factors,
-        model: tree(Objective::Regression),
-        meta: Some(tree(Objective::Binary)),
-        bet_steps: Some(20),
-        fold_policy: FoldPolicy {
-            warmup_bars: 32,
-            fold_bars: 12,
-            horizon_bars: 1,
-            embargo_bars: 2,
-            holdout_start_ts: times[80],
-        },
-        trial_count: 12,
-        vault_dir: root.join("vault"),
-        execution: Execution {
-            starting_equity: 10000.,
-            transaction_cost: 0.001,
-            slippage: 0.0005,
-            allocation: Allocation::LongBets,
-        },
-    }
+    let mut request = demo_request(root, preset).unwrap();
+    assert_eq!(request.market.calendar, calendar);
+    assert_eq!(request.factors.len(), symbols.len());
+    assert!(symbols.iter().all(|s| request.factors.contains_key(*s)));
+    request.signal_id = "wave4".into();
+    request.trial_count = 12;
+    request
 }
 
 #[test]
@@ -535,6 +373,22 @@ fn g38_end_to_end_pit_factor_ml_signal_to_backtest_handoff() {
             String::from_utf8_lossy(&cli.stderr)
         );
         let out: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(out["oos"]["development"]["count"], 47 * symbols.len());
+        assert_eq!(out["oos"]["holdout"]["count"], 15 * symbols.len());
+        for key in ["mdi", "mda", "sfi"] {
+            assert_eq!(out["importance"][key].as_array().unwrap().len(), 2);
+        }
+        assert_eq!(out["anti_overfitting"]["sessions"], 47);
+        assert_eq!(out["anti_overfitting"]["pbo_sessions"], 44);
+        for symbol in symbols {
+            let diagnostics = &out["diagnostics"][*symbol];
+            assert_eq!(
+                diagnostics["hrp"]["leaf_order"].as_array().unwrap().len(),
+                2
+            );
+            assert_eq!(diagnostics["vif"].as_array().unwrap().len(), 2);
+            assert_eq!(diagnostics["granger"].as_array().unwrap().len(), 2);
+        }
         assert_eq!(out["factor_eval"].as_array().unwrap().len(), 2);
         assert!(
             out["factor_eval"][0]["decay"][0]["pearson"]["count"]
@@ -633,6 +487,16 @@ fn g38_end_to_end_pit_factor_ml_signal_to_backtest_handoff() {
         assert!(backtest_signal(&moved, &changed.market, &req.execution).is_err());
         let other = root.join("perturbed");
         let study = discover_and_backtest(&changed, &other).unwrap();
+        assert_eq!(
+            serde_json::json!(study.oos.development),
+            out["oos"]["development"]
+        );
+        assert_eq!(
+            serde_json::json!(study.anti_overfitting),
+            out["anti_overfitting"]
+        );
+        assert_eq!(serde_json::json!(study.importance), out["importance"]);
+        assert_ne!(serde_json::json!(study.oos.holdout), out["oos"]["holdout"]);
         assert_eq!(
             study.manifest.source.model_hash,
             table.manifest.source.model_hash

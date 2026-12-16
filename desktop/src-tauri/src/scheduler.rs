@@ -18,6 +18,7 @@ use crate::{catalog, gateway, read_side, strategy_compiler};
 
 mod backtest;
 mod composition;
+mod factors;
 mod replay;
 mod wfa;
 
@@ -109,6 +110,10 @@ struct Batch {
 }
 
 enum Work {
+    FactorResearch {
+        root: PathBuf,
+        request: Value,
+    },
     Config {
         submission: AdmittedBatch,
         root: PathBuf,
@@ -522,6 +527,7 @@ impl Scheduler {
             Work::Config { submission, .. } => &submission.module,
             Work::Replay { .. } => "selected_replay",
             Work::Composition { .. } => "composition",
+            Work::FactorResearch { .. } => "factor_research",
         };
         let created = timestamp();
         for (index, job) in jobs.iter_mut().enumerate() {
@@ -549,6 +555,31 @@ impl Scheduler {
         state.draining = true;
         self.changes.send_replace(());
         (public, drain)
+    }
+
+    fn start_single_job(&self, id: &str) -> Option<Value> {
+        let mut state = self.state.lock().unwrap();
+        let batch = state.batches.get_mut(id).unwrap();
+        if batch.cancel {
+            return None;
+        }
+        batch.dispatched = true;
+        let job = &mut batch.snapshot["jobs"][0];
+        let now = timestamp();
+        for field in ["started_at", "updated_at", "stage_started_at"] {
+            job[field] = json!(now);
+        }
+        job["status"] = json!("running");
+        job["stage"] = json!("starting");
+        job["stage_message"] = json!("Starting in the global sequential lane");
+        job["resources"]["capacity_held"] = json!(true);
+        let started = json!({"type":"job_started","timestamp":now,"job_id":job["job_id"],
+            "label":job["label"],"display_label":job["display_label"]});
+        let started_job = job.clone();
+        batch.refresh_status();
+        batch.append(started);
+        self.changes.send_replace(());
+        Some(started_job)
     }
 
     fn claim(&self) -> Option<(String, Work)> {
@@ -587,6 +618,7 @@ impl Scheduler {
 
     async fn execute(&self, id: &str, work: Work) -> Result<(), String> {
         match work {
+            Work::FactorResearch { root, request } => self.execute_factor(id, root, request).await,
             Work::Composition { root, job } => self.execute_composition(id, root, job).await,
             Work::Config { root, submission } => self.execute_configs(id, root, submission).await,
             Work::Replay { root } => self.execute_native_replay(id, &root).await,

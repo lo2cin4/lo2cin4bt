@@ -6,7 +6,7 @@
 
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-[下載 Windows x64 免安裝版 · v2.5.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip) · [快速開始](#快速開始) · [English](README.en.md)
+[下載 Windows x64 免安裝版 · v3.0.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-windows-x64.zip) · [快速開始](#快速開始) · [English](README.en.md)
 
 # lo2cin4bt
 
@@ -14,7 +14,17 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 用自然語言描述交易策略，讓 AI 協助建立回測設定。lo2cin4bt 的 Rust 引擎在本機執行回測，你可以在桌面上比較參數、檢驗策略在不同時期的表現，並分析多個策略組合後的回報與風險。
 
-**v2.5.0 的回測引擎與桌面閘道採用 100% 純 Rust。** Windows x64 免安裝版已包含編譯好的 React 介面，解壓縮後即可使用，毋須安裝 Python 或 Node.js。
+**v3.0.0 的研究引擎與桌面閘道採用 100% 純 Rust。** Windows x64 免安裝版已包含編譯好的 React 介面，解壓縮後即可使用，毋須安裝 Python 或 Node.js。
+
+## 因子與 ML 研究
+
+在側欄開啟「因子與 ML 研究」，選擇全天候 BTC 或美國 ETF（QQQ、SPY、TLT、GLD），按一下即可離線試跑。兩個範例均採用模擬數據，只供熟習研究流程。
+
+- **檢查資料與因子**　時點資料（PIT）流程按當時可用的修訂版本建立因子，將 `factor_table.v1` 封存為 ZSTD 壓縮的 Parquet。透過 IC、ICIR、分位數回報及分群，檢視預測關聯是否穩定，以及因子之間有多少重疊。
+- **比較預測與風險**　可用 GBDT、Ridge 或 Lasso 預測回報，再用 Logistic 或二元 GBDT 作二次標記（Meta-Labeling）。核心提供剔除重疊樣本的交叉驗證（Purged K-fold）與組合式交叉驗證（CPCV）。桌面研究按時間向前訓練，分開顯示開發期與一次性保留期的樣本外結果。
+- **解讀結果**　比較 MDI、MDA、SFI 特徵重要性與 PSR、DSR、PBO、FDR 診斷。開啟已儲存的研究，查看 `alpha_signal.v1` 訊號及計入交易成本的連續現金權重回測，或按 **Ctrl+L** 請 AI Copilot 解讀。
+
+自訂研究可在同一頁貼上 `ResearchRequest` JSON。[操作手冊](docs/ai/AI_MANUAL_SKILL.md#factor--ml-research)說明檔案位置、保留期限制及指標的解讀方式。
 
 ## 可組合的策略積木
 
@@ -107,7 +117,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 **Windows 10／11 x64** · 免安裝 · 暫未提供 macOS 版
 
-1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
+1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
 2. 開啟解壓後的資料夾，雙擊第一層的 **`lo2cin4bt.exe`**，保留同一資料夾的其他檔案。
 3. 在「執行中心 → 內置」勾選 **QQQ | Daily SMA Cross | yfinance**，按「執行回測批次」。完成後按「開啟策略表現」。
 

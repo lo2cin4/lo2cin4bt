@@ -40,6 +40,9 @@ foreach ($file in $files) {
 foreach ($required in @('lo2cin4bt.exe', 'engine_service_cli.exe', 'plotter/web/dist/index.html',
         'LICENSE', 'README.txt', 'app/contracts/screenshot-bundle-v1.contract.json',
         'app/contracts/generated/op-registry-v1.json',
+        'backtester/contracts/runtime/pit-data-v1.schema.json',
+        'backtester/contracts/runtime/factor-table-v1.schema.json',
+        'backtester/contracts/runtime/alpha-signal-v1.schema.json',
         'backtester/contracts/runtime/execution-capability-authority-v1.json',
         'runtime_contracts/calendar_registry.json', 'workspace/indicators/custom/dual_threshold.json')) {
     if (!(Test-Path -LiteralPath (Join-Path $root $required) -PathType Leaf)) { throw "Missing $required" }
@@ -54,7 +57,7 @@ $previousIncremental = $env:CARGO_INCREMENTAL
 $previousTarget = $env:CARGO_TARGET_DIR
 try {
     $env:CARGO_INCREMENTAL = '0'
-    $env:CARGO_TARGET_DIR = Join-Path $cache 'tauri-target'
+    $env:CARGO_TARGET_DIR = if ($env:LO2CIN4BT_TAURI_TARGET_DIR) { $env:LO2CIN4BT_TAURI_TARGET_DIR } else { Join-Path $cache 'tauri-target' }
     # Keep the offline research run IDs, Yahoo connection check and process audit with this extraction.
     $log = Join-Path $scratch 'verification.log'
     & cargo +1.96.0 run --manifest-path "$repo/desktop/src-tauri/Cargo.toml" --example verify_portable --offline --locked -- $root |

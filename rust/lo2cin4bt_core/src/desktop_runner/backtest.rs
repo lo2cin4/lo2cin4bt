@@ -84,7 +84,7 @@ fn application_boundary(raw: &Value) -> Option<Value> {
     if raw["schema_version"] != "strategy_run" {
         return Some(rejected(
             "legacy_config",
-            "Use a strategy_run configuration in Pure Rust v2.5.0.",
+            "Use a strategy_run configuration in Pure Rust v3.0.0.",
         ));
     }
     let data = &raw["data"];

@@ -56,7 +56,11 @@ struct Api {
 
 impl Api {
     async fn request(&self, path: &str, body: Option<Value>) -> Value {
-        let url = format!("{}/api/app/{path}", self.base);
+        let url = if path.starts_with("factor-research/") {
+            format!("{}/api/{path}", self.base)
+        } else {
+            format!("{}/api/app/{path}", self.base)
+        };
         let request = match body {
             None => self.client.get(url),
             Some(value) => self
@@ -87,6 +91,11 @@ impl Api {
                 assert_eq!(batch["status"], "completed", "{job}");
                 assert_eq!(job["status"], "completed", "{job}");
                 let run = job["run_id"].as_str().unwrap();
+                if path == "factor-research/run" {
+                    assert_eq!(batch["module"], "factor_research");
+                    assert_eq!(job["result_refs"]["study_id"], run);
+                    return run.to_owned();
+                }
                 let package = read(&self.app.join(format!("result_packages/{run}.json")));
                 assert_eq!(package["status"], "committed");
                 assert_eq!(package["run_id"], run);
@@ -96,6 +105,50 @@ impl Api {
             assert!(Instant::now() < deadline, "Timeout: {batch}");
             sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    async fn factor_research(&self, root: &Path) {
+        let overview = self.get("factor-research/overview").await;
+        assert_eq!(overview["presets"].as_array().unwrap().len(), 2);
+        assert_eq!(overview["studies"], json!([]));
+        println!("HTTP 200 /api/factor-research/overview with two offline presets");
+        for preset in ["btc", "etfs"] {
+            let id = self.run("factor-research/run", json!({"preset":preset})).await;
+            let path = format!("factor-research/studies/{id}");
+            let study = self.get(&path).await;
+            let dir = root.join("workspace/outputs/factor-research").join(&id);
+            assert_eq!(study, read(&dir.join("study.json")));
+            let m = read(&dir.join("signal/signal_manifest.json"));
+            assert_eq!(study["manifest"], m);
+            assert_eq!(m["schema_version"], "alpha_signal.v1");
+            let parquet = fs::read(dir.join("signal").join(m["parquet_relative_path"].as_str().unwrap())).unwrap();
+            assert_eq!(m["parquet_sha256"], format!("{:x}", Sha256::digest(parquet)));
+            assert_eq!(study["receipt"], read(&dir.join("vault/holdout_receipt.json")));
+            assert_eq!(study["factor_eval"].as_array().unwrap().len(), 2);
+            assert_eq!(study["importance"]["mdi"].as_array().unwrap().len(), 2);
+            assert_eq!(study["backtest"]["result_validation"]["errors"], json!([]));
+            assert_eq!(study["backtest"]["daily_events"].as_array().unwrap().len(), 96);
+            assert!(study["oos"]["holdout"]["mse"].is_number());
+            println!("HTTP 200 {path} verified {preset} study, signal, holdout and equity");
+            if preset == "btc" {
+                let mut custom = read(&dir.join("research.json"));
+                custom["model"] = json!({"kind":"ridge","l2":1.0});
+                custom["meta"] = Value::Null;
+                custom["bet_steps"] = Value::Null;
+                custom["execution"]["allocation"] = json!({"top_positive":1});
+                custom["signal_id"] = json!("synthetic-ridge");
+                custom["vault_dir"] = json!("workspace/verification/ridge-vault");
+                let custom_id = self.run("factor-research/run", custom).await;
+                let result = self.get(&format!("factor-research/studies/{custom_id}")).await;
+                assert_eq!(result["manifest"]["model_kind"], "ridge");
+                assert_eq!(result["importance"]["mdi"], json!([]));
+                println!("Custom ResearchRequest verified {custom_id}");
+            }
+        }
+        let inventory = self.get("factor-research/overview").await;
+        assert_eq!(inventory["studies"].as_array().unwrap().len(), 3);
+        assert_eq!(inventory["signals"].as_array().unwrap().len(), 3);
+        assert_eq!(inventory["factors"].as_array().unwrap().len(), 10);
     }
 
     async fn backtest(&self, config: &str, count: usize) -> Value {
@@ -427,6 +480,7 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
     assert_eq!(health["status"], "ok");
     assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(health["runtime"], "rust");
+    api.factor_research(root).await;
     let html = api.client.get(&api.base).send().await.unwrap();
     assert_eq!(html.status(), 200);
     assert!(html.headers()["content-type"]

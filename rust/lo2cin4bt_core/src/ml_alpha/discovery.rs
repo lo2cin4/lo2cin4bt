@@ -1,8 +1,11 @@
 use super::{
-    bet_size, execute, fit_meta, hash_json, read_signal, sample_uniqueness, seal_signal,
-    Allocation, AlphaResult, Clock, Execution, FoldPolicy, HoldoutReceipt, HoldoutSeal,
-    HoldoutVault, Market, MetaSample, Model, ModelSpec, SignalManifest, SignalRow, SignalSource,
-    Span,
+    bet_size, execute, fit_meta, hash_json,
+    importance::ValidationFold,
+    read_signal,
+    report::{diagnose, selection_report, Forecasts},
+    sample_uniqueness, seal_signal, Allocation, AlphaResult, AntiOverfitting, Clock, Diagnostics,
+    Execution, FoldPolicy, HoldoutReceipt, HoldoutSeal, HoldoutVault, Importance, ImportanceMetric,
+    Market, MetaSample, Model, ModelSpec, Oos, SignalManifest, SignalRow, SignalSource, Span,
 };
 use crate::{
     computed_fields::returns::simple_return,
@@ -34,6 +37,11 @@ pub struct ResearchRequest {
 
 #[derive(Debug, Serialize)]
 pub struct Study {
+    pub factor_ids: Vec<String>,
+    pub diagnostics: BTreeMap<String, Diagnostics>,
+    pub importance: Option<Importance>,
+    pub oos: Oos,
+    pub anti_overfitting: AntiOverfitting,
     /// Diagnostics on the initial training prefix only. Never a global filter.
     pub factor_eval: Vec<FactorEvaluation>,
     pub manifest: SignalManifest,
@@ -105,7 +113,9 @@ fn evaluate_prefix(
 ) -> AlphaResult<Vec<FactorEvaluation>> {
     let cfg = EvalConfig {
         mode: if panel.len() == 1 {
-            Mode::TimeSeries { block_size: end }
+            Mode::TimeSeries {
+                block_size: end.clamp(2, 10),
+            }
         } else {
             Mode::CrossSectional
         },
@@ -242,6 +252,26 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         },
     )?;
     let panel = load_panel(req, &clock)?;
+    let factor_ids: Vec<_> = panel
+        .first_key_value()
+        .ok_or("missing factors")?
+        .1
+        .iter()
+        .map(|t| t.manifest.spec.factor_id.clone())
+        .collect();
+    let width = factor_ids.len();
+    let diagnostics = panel
+        .iter()
+        .map(|(symbol, tables)| {
+            (
+                symbol.clone(),
+                diagnose(
+                    tables,
+                    &req.market.bars[symbol][..p.warmup_bars - p.embargo_bars],
+                ),
+            )
+        })
+        .collect();
     let factor_eval = evaluate_prefix(
         &panel,
         &req.market,
@@ -262,6 +292,11 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
     let mut rows = Vec::new();
     let mut fits = Vec::new();
     let mut receipt = None;
+    let mut importance = Importance::new(&req.model, ImportanceMetric::MeanSquaredError, width);
+    let mut measured = 0;
+    let mut development = Forecasts::default();
+    let mut holdout = Forecasts::default();
+    let mut comparisons = Vec::new();
     let mut start = p.warmup_bars;
     while start < n - p.horizon_bars {
         let final_fold = start == boundary;
@@ -307,8 +342,50 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         }
         let from = samples.partition_point(|s| s.span.t0 < start);
         let to = samples.partition_point(|s| s.span.t0 < end);
-        for s in &mut samples[from..to] {
+        // Never score a development label crossing into the reserved period.
+        // Reuse the actual purged fit, weights and single-feature refits.
+        let resolved = samples[from..to].partition_point(|s| s.span.t1 < boundary);
+        let singles = if resolved > 0 {
+            let test = &samples[from..from + resolved];
+            let test_x: Vec<_> = test.iter().map(|s| s.features.as_slice()).collect();
+            let test_y: Vec<_> = test.iter().map(|s| s.outcome(&req.market)).collect();
+            let fold = ValidationFold {
+                spec: &req.model,
+                model: &primary,
+                train_x: &x,
+                train_y: &y,
+                weights: Some(&weights),
+                test_x: &test_x,
+                test_y: &test_y,
+            };
+            let seed = u64::from(fold_id);
+            if resolved >= 2 {
+                measured += 1;
+                importance.add_fold(fold, seed, 1.)?
+            } else {
+                // A singleton supports a directional trial but no permutation.
+                Importance::new(&req.model, ImportanceMetric::MeanSquaredError, width)
+                    .add_fold(fold, seed, 1.)?
+            }
+        } else {
+            Vec::new()
+        };
+        for (i, s) in samples[from..to].iter_mut().enumerate() {
             let score = primary.predict(&s.features)?;
+            if final_fold {
+                holdout.push(score, s.outcome(&req.market));
+            } else if i < resolved {
+                let outcome = s.outcome(&req.market);
+                development.push(score, outcome);
+                if i % panel.len() == 0 {
+                    comparisons.push(vec![0.; width + 1]);
+                }
+                let scores = std::iter::once(score).chain(singles.iter().map(|v| v[i]));
+                for (value, prediction) in comparisons.last_mut().unwrap().iter_mut().zip(scores) {
+                    let signed = if prediction >= 0. { outcome } else { -outcome };
+                    *value += signed / panel.len() as f64;
+                }
+            }
             let side = if score >= 0. { 1 } else { -1 };
             s.direction = Some((side, through));
             if req.meta.is_some() && meta.is_none() {
@@ -357,7 +434,26 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         return Err("alpha changed between publication and execution".into());
     }
     let backtest = execute(&table, &req.market, &req.execution)?;
+    let importance = (measured > 0).then(|| {
+        for value in importance
+            .mdi
+            .iter_mut()
+            .chain(&mut importance.mda)
+            .chain(&mut importance.sfi)
+        {
+            *value /= f64::from(measured);
+        }
+        importance
+    });
     Ok(Study {
+        diagnostics,
+        factor_ids,
+        importance,
+        oos: Oos {
+            development: development.metrics(),
+            holdout: holdout.metrics(),
+        },
+        anti_overfitting: selection_report(&comparisons, width + 1, req.trial_count),
         factor_eval,
         manifest: table.manifest,
         receipt,

@@ -1,23 +1,27 @@
 //! Local, deterministic ML research. Symmetric CV is diagnostic only.
 //! Executable alpha is fitted forward on fully resolved training labels.
 mod cv;
+mod demo;
 mod discovery;
 mod execution;
 mod importance;
 mod labels;
 mod meta;
 mod models;
+mod report;
 mod selection;
 mod storage;
 mod vault;
 
 pub use cv::*;
+pub use demo::*;
 pub use discovery::*;
 pub use execution::*;
 pub use importance::*;
 pub use labels::*;
 pub use meta::*;
 pub use models::*;
+pub use report::*;
 pub use selection::*;
 pub use storage::*;
 pub use vault::*;

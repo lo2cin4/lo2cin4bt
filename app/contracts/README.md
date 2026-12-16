@@ -1,6 +1,6 @@
 # lo2cin4bt App Core Contracts
 
-These schemas describe the saved evidence and UI payloads for the v2.5.0
+These schemas describe the saved evidence and UI payloads for the v3.0.0
 desktop. Launch `lo2cin4bt.exe` with its sibling `engine_service_cli.exe`.
 The Rust gateway serves React and uses the run registry to locate published
 results. It does not import arbitrary folders under `outputs/`.

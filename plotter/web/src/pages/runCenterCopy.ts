@@ -9,7 +9,7 @@ export function unsupportedConfigMessage(error: AppApiError, language: Language)
         : error.detail
     case 'unsupported_wfa':
       return language === 'zh-Hant'
-        ? '純 Rust 版 v2.5.0 不支援 Optuna 或穩健分群。請改用滾動式或錨定式前向分析（WFA），以網格搜尋參數。'
+        ? '純 Rust 版 v3.0.0 不支援 Optuna 或穩健分群。請改用滾動式或錨定式前向分析（WFA），以網格搜尋參數。'
         : error.detail
     case 'unsupported_workflow':
       return language === 'zh-Hant' ? '此流程已停用。請選擇回測或前向分析（WFA）設定。' : error.detail

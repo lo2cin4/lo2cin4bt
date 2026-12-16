@@ -1,6 +1,6 @@
 # First run for beginners
 
-Use [the install guide](../../../docs/INSTALL.md) for v2.5.0. Most users need
+Use [the install guide](../../../docs/INSTALL.md) for v3.0.0. Most users need
 only the Windows x64 portable ZIP. Use the source instructions for development.
 
 ## Windows desktop
@@ -8,7 +8,7 @@ only the Windows x64 portable ZIP. Use the source instructions for development.
 1. Verify the release checksum and extract the entire ZIP to a writable folder.
 2. Double-click `lo2cin4bt.exe` with `engine_service_cli.exe` beside it.
    The window uses WebView2. No development tools are needed.
-3. Check `http://127.0.0.1:2424/api/app/health` for version `2.5.0`, status
+3. Check `http://127.0.0.1:2424/api/app/health` for version `3.0.0`, status
    `ok` and runtime `rust`. Use the configured port if it differs.
 4. Open Run Center → Built-in. Select the QQQ Daily SMA Cross example
    and run the backtest batch. It needs network access to Yahoo Finance.

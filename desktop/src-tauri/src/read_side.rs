@@ -2,6 +2,7 @@ mod backtests;
 mod cash_series;
 mod catalog;
 mod compositions;
+pub(crate) mod factors;
 mod filesystem;
 mod metrics;
 mod ordered_json;

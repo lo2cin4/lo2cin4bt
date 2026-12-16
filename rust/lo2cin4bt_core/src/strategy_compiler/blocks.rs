@@ -43,7 +43,7 @@ struct Field {
 }
 
 fn message(path: &str, reason: &str) -> String {
-    format!("strategy_blocks.{path}: {reason}. Use V2.5.0 strategy_blocks v1 with supported fields and prior closed bars")
+    format!("strategy_blocks.{path}: {reason}. Use V3.0.0 strategy_blocks v1 with supported fields and prior closed bars")
 }
 
 fn allow(v: &Value, path: &str, keys: &[&str]) -> Result<(), String> {

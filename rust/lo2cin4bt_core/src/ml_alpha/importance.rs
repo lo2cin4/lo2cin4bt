@@ -99,16 +99,7 @@ pub fn feature_importance_with_metric(
     {
         return Err("accuracy and log loss require a classifier".into());
     }
-    let mut result = Importance {
-        metric,
-        mdi: if matches!(spec, ModelSpec::Gbdt(_)) {
-            vec![0.; width]
-        } else {
-            vec![]
-        },
-        mda: vec![0.; width],
-        sfi: vec![0.; width],
-    };
+    let mut result = Importance::new(spec, metric, width);
     let n = splits.len() as f64;
     for (fold, split) in splits.iter().enumerate() {
         let mut seen = vec![false; x.len()];
@@ -126,43 +117,103 @@ pub fn feature_importance_with_metric(
         let train_y: Vec<_> = split.train.iter().map(|&i| y[i]).collect();
         let w = weights.map(|v| split.train.iter().map(|&i| v[i]).collect::<Vec<_>>());
         let model = Model::fit(spec, &train_x, &train_y, w.as_deref())?;
-        for (value, gain) in result.mdi.iter_mut().zip(model.mdi()) {
+        let test_y: Vec<_> = split.test.iter().map(|&i| y[i]).collect();
+        let test_x: Vec<_> = split.test.iter().map(|&i| x[i].as_slice()).collect();
+        result.add_fold(
+            ValidationFold {
+                spec,
+                model: &model,
+                train_x: &train_x,
+                train_y: &train_y,
+                weights: w.as_deref(),
+                test_x: &test_x,
+                test_y: &test_y,
+            },
+            seed.wrapping_add(fold as u64),
+            n,
+        )?;
+    }
+    Ok(result)
+}
+
+pub(super) struct ValidationFold<'a> {
+    pub spec: &'a ModelSpec,
+    pub model: &'a Model,
+    pub train_x: &'a [Vec<f64>],
+    pub train_y: &'a [f64],
+    pub weights: Option<&'a [f64]>,
+    pub test_x: &'a [&'a [f64]],
+    pub test_y: &'a [f64],
+}
+
+impl Importance {
+    pub(super) fn new(spec: &ModelSpec, metric: ImportanceMetric, width: usize) -> Self {
+        Self {
+            metric,
+            mdi: if matches!(spec, ModelSpec::Gbdt(_)) {
+                vec![0.; width]
+            } else {
+                vec![]
+            },
+            mda: vec![0.; width],
+            sfi: vec![0.; width],
+        }
+    }
+    // Return the same held-out single-feature scores for trial comparisons.
+    pub(super) fn add_fold(
+        &mut self,
+        fold: ValidationFold<'_>,
+        seed: u64,
+        n: f64,
+    ) -> Result<Vec<Vec<f64>>, String> {
+        let ValidationFold {
+            spec,
+            model,
+            train_x,
+            train_y,
+            weights,
+            test_x,
+            test_y,
+        } = fold;
+        for (value, gain) in self.mdi.iter_mut().zip(model.mdi()) {
             *value += gain / n;
         }
-        let test_y: Vec<_> = split.test.iter().map(|&i| y[i]).collect();
-        let predictions = split
-            .test
+        debug_assert!(!test_y.is_empty());
+        let metric = self.metric;
+        let width = self.sfi.len();
+        let predictions = test_x
             .iter()
-            .map(|&i| model.predict(&x[i]))
+            .map(|x| model.predict(x))
             .collect::<Result<Vec<_>, _>>()?;
-        let baseline = metric.score(&test_y, &predictions)?;
+        let baseline = metric.score(test_y, &predictions)?;
         // Use a common permutation across features to keep comparisons paired.
-        let mut shuffled = split.test.clone();
-        shuffle(&mut shuffled, seed.wrapping_add(fold as u64));
+        let mut shuffled = (0..test_y.len()).collect::<Vec<_>>();
+        shuffle(&mut shuffled, seed);
+        let mut single_scores = Vec::with_capacity(width);
         for j in 0..width {
-            let permuted = split
-                .test
+            let permuted = test_x
                 .iter()
                 .zip(&shuffled)
-                .map(|(&i, &other)| {
-                    let mut row = x[i].clone();
-                    row[j] = x[other][j];
+                .map(|(x, &other)| {
+                    let mut row = x.to_vec();
+                    row[j] = test_x[other][j];
                     model.predict(&row)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            result.mda[j] += (baseline - metric.score(&test_y, &permuted)?) / n;
+            self.mda[j] += (baseline - metric.score(test_y, &permuted)?) / n;
 
             let column: Vec<_> = train_x.iter().map(|row| vec![row[j]]).collect();
-            let single = Model::fit(spec, &column, &train_y, w.as_deref())?;
-            let predictions = split
-                .test
+            let single = Model::fit(spec, &column, train_y, weights)?;
+            let predictions = test_x
                 .iter()
-                .map(|&i| single.predict(&[x[i][j]]))
+                .map(|row| single.predict(&[row[j]]))
                 .collect::<Result<Vec<_>, _>>()?;
-            result.sfi[j] += metric.score(&test_y, &predictions)? / n;
+            self.sfi[j] += metric.score(test_y, &predictions)? / n;
+            single_scores.push(predictions);
         }
+
+        Ok(single_scores)
     }
-    Ok(result)
 }
 
 #[cfg(test)]

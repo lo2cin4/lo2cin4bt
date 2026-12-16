@@ -8,10 +8,20 @@ The command writes the [signal contract](../../../../backtester/contracts/runtim
 and prints a JSON `Study` with training diagnostics, manifest, holdout receipt
 and the shared Rust timeline's complete backtest and validation report.
 
+In the desktop, open **Factor & ML Research** for the same engine workflow.
+Choose a synthetic demo or paste the JSON below using paths under `workspace/`.
+The desktop creates a new directory under `workspace/outputs/factor-research/`
+for each submission. It publishes the index only after receiving the study,
+matching the signal manifest and checking the validation report.
+
 ## Input
 
 Use [ResearchRequest](discovery.rs) as the wire format. The [two golden
-tracks](../../tests/ml_alpha.rs) build complete inputs and invoke the CLI.
+tracks](../../tests/ml_alpha.rs) use the [same synthetic inputs](demo.rs)
+as the offline desktop presets. For a CLI example, create a fresh directory
+and run `engine_service_cli.exe ml-alpha --demo btc workspace/demo` with
+`workspace/demo` as that directory. Substitute `etfs` for the four-asset example.
+Both save a complete `research.json`, the sealed factors, signal and vault.
 
 | Field | Value |
 | --- | --- |
@@ -29,7 +39,11 @@ tracks](../../tests/ml_alpha.rs) build complete inputs and invoke the CLI.
 
 ## Timing and interpretation
 
-- Wave 3 diagnostics describe the initial training prefix only. Training
+- Factor diagnostics describe the initial training prefix only. For one
+  symbol, IC uses blocks of up to ten decision origins. For panels, each
+  session contributes a cross-section. HRP and VIF use aligned observations
+  per symbol. Granger tests a one-period lag against close-to-close returns.
+  Training
   uses gross next-open to horizon-close returns. Exclude every label whose
   end plus embargo reaches the next prediction block. Recompute uniqueness,
   scaling and filters inside the fit. At each decision the CLI assumes zero
@@ -64,4 +78,23 @@ tracks](../../tests/ml_alpha.rs) build complete inputs and invoke the CLI.
   [The Deflated Sharpe Ratio](https://davidhbailey.com/dhbpapers/deflated-sharpe.pdf)
   and [The Probability of Backtest Overfitting](https://escholarship.org/uc/item/4w1110bb).
 
-This is a local research command. It does not publish a desktop run or place orders.
+## Reading the report
+
+`oos` measures primary predictions, including the development block that
+seeds the meta fit. Development omits labels ending on or after the holdout
+boundary. The held-out model stays frozen. The `importance` table averages
+development folds with at least two resolved examples. MDI uses normalized
+tree gains, MDA uses the loss of negative MSE after shuffling, and SFI uses
+negative MSE from a single-feature refit. A linear model has no split gains.
+
+`anti_overfitting` compares the primary model with its single-factor refits
+on development data. Each date contributes the equally weighted average
+of signed gross forward returns across symbols. PSR uses a zero hurdle.
+DSR uses the larger of the declared and observed trial counts and estimates
+Sharpe variance across these models. The models may be correlated and
+horizons may overlap, so the independence assumption is approximate.
+PBO uses the most recent four equal blocks of at least two sessions each.
+FDR is the primary model's Benjamini–Hochberg adjusted one-sided p-value
+across the observed comparisons. Missing estimates remain null.
+
+Standalone CLI results stay local and do not create desktop study entries or place orders.

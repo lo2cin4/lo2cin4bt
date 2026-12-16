@@ -43,7 +43,7 @@ fn upper_quantile(p: f64) -> f64 {
     (lo + hi) * 0.5
 }
 
-fn moments(returns: &[f64]) -> Option<(f64, f64)> {
+pub(super) fn moments(returns: &[f64]) -> Option<(f64, f64)> {
     if returns.len() < 2
         || returns.iter().any(|r| !r.is_finite())
         || returns.iter().all(|r| *r == returns[0])

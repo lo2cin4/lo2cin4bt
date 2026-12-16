@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt
 description: Operate, teach, and troubleshoot the lo2cin4bt quantitative research/backtesting repo. Use when an assistant needs to install or launch lo2cin4bt, create or review strategy run or WFA configs, run local backtests, Parameter Matrix, WFA or rolling validation, explain frontend metrics/artifacts/AI-readable packs, or recover beginner setup/runtime issues while respecting repo-only evidence and no-live-trading boundaries.
-version: 2.5.0
+version: 3.0.0
 status: active
 category: workflow
 use_when:
@@ -13,7 +13,7 @@ use_when:
 
 On Windows use the extracted ZIP and its four research skills. The foreground --research command runs in the local workspace without a GUI or server. Check the portable manual before launching a job.
 
-Current repository version: 2.5.0. Load only task-relevant references; do not
+Current repository version: 3.0.0. Load only task-relevant references; do not
 scan unrelated private data or generated caches.
 
 ## Purpose

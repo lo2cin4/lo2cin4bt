@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cache = Join-Path (Split-Path -Parent $repo) '.cache'
 $release = Join-Path $cache 'release'
-$coreTarget = Join-Path $cache 'rust-target'
-$desktopTarget = Join-Path $cache 'tauri-target'
+$coreTarget = if ($env:LO2CIN4BT_RUST_TARGET_DIR) { $env:LO2CIN4BT_RUST_TARGET_DIR } else { Join-Path $cache 'rust-target' }
+$desktopTarget = if ($env:LO2CIN4BT_TAURI_TARGET_DIR) { $env:LO2CIN4BT_TAURI_TARGET_DIR } else { Join-Path $cache 'tauri-target' }
 $engine = Join-Path $coreTarget 'release/engine_service_cli.exe'
 $desktop = Join-Path $desktopTarget 'release/lo2cin4bt-desktop.exe'
 $dist = Join-Path $repo 'plotter/web/dist'
@@ -97,6 +97,9 @@ try {
     }
     foreach ($required in @('app/contracts/screenshot-bundle-v1.contract.json',
             'app/contracts/generated/op-registry-v1.json',
+            'backtester/contracts/runtime/pit-data-v1.schema.json',
+            'backtester/contracts/runtime/factor-table-v1.schema.json',
+            'backtester/contracts/runtime/alpha-signal-v1.schema.json',
             'backtester/contracts/strategy/examples', 'runtime_contracts/calendar_registry.json',
             'workspace/indicators/custom/dual_threshold.json')) {
         if (!(Test-Path -LiteralPath (Join-Path $stage $required))) { throw "Missing $required" }
@@ -109,6 +112,7 @@ lo2cin4bt v$version for Windows x64
 
 Extract the entire ZIP to a new folder and double-click lo2cin4bt.exe at the top level.
 Use Run Center to select a bundled backtest or walk-forward example.
+Open Factor & ML Research for offline synthetic BTC and US ETF demos.
 Open Strategy building blocks to search the catalog and copy JSON fragments.
 Validate the complete configuration before running it.
 For IDE AI, open this folder and ask your assistant to read AGENTS.md and docs/ai/AI_MANUAL_SKILL.md.
@@ -121,6 +125,7 @@ For custom formula indicators, see workspace/indicators/custom/dual_threshold.js
 
 請將 ZIP 完整解壓縮至新資料夾，直接雙擊第一層的 lo2cin4bt.exe。
 在執行中心選擇內建回測或向前分析範例。
+在「因子與 ML 研究」以模擬數據離線試跑 BTC 或美國 ETF 範例。
 開啟「策略積木」即可搜尋及複製 JSON 片段。請在執行前驗證完整設定。
 使用 IDE 的 AI 助手時，請開啟此資料夾，讓助手先讀 AGENTS.md 及 docs/ai/AI_MANUAL_SKILL.md。
 輸入 lo2cin4bt.exe --help 可查看研究指令。使用 --research 毋須先開啟桌面視窗。

@@ -5,7 +5,6 @@ import { useIsFetching, useQuery } from '@tanstack/react-query'
 import { api } from './api'
 import { AppShell } from './components/AppShell'
 import { CustomSelect } from './components/CustomSelect'
-import { ShareToolbar } from './components/ShareToolbar'
 import {supplementStrategyRuleEvidence} from './strategyPresentation'
 
 import { StrategyRulesPanel, hasRenderableStrategySummary } from './components/StrategyRulesPanel'
@@ -33,6 +32,8 @@ const BacktestsPage = lazy(() =>
   import('./pages/BacktestsPage').then((module) => ({ default: module.BacktestsPage })),
 )
 const CompositionPage = lazy(() => import('./pages/CompositionPage').then(module => ({ default: module.CompositionPage })))
+const FactorResearchPage = lazy(() => import('./pages/FactorResearchPage'))
+const ShareToolbar = lazy(() => import('./components/ShareToolbar').then(module => ({ default: module.ShareToolbar })))
 
 function RouteFallback() {
   const language=useAppStore(state=>state.language)
@@ -290,7 +291,7 @@ function MetricsLayout({ children }: PropsWithChildren) {
             {t('workflow.backtests')}
           </Link>
         </nav>
-        <ShareToolbar />
+        <Suspense fallback={null}><ShareToolbar /></Suspense>
         </div>
         <div className="metrics-header-controls">
           <div className="metrics-selector-stack">
@@ -380,6 +381,8 @@ function RouterView() {
     ? lazyPage(<WFAPage />)
     : pathname === '/compositions'
     ? lazyPage(<CompositionPage />)
+    : pathname === '/factors'
+    ? lazyPage(<FactorResearchPage />)
     : pathname === '/metrics'
     ? lazyPage(<MetricsOverviewPage />)
     : pathname === '/metrics/parameter-matrix'

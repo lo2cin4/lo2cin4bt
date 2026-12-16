@@ -1,15 +1,15 @@
 # Native Rust coverage · 原生 Rust 覆蓋範圍
 
-In v2.5.0 the engine and desktop gateway are 100% pure Rust. The
+In v3.0.0 the engine and desktop gateway are 100% pure Rust. The
 [Windows x64 ZIP](INSTALL.md#windows-portable-zip-path-a) includes the
 compiled TypeScript/React UI. The app runs without Python or Node.js.
 Unsupported requests return an error.
 
-v2.5.0 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版內含編譯好的 TypeScript 與 React 介面，毋須安裝 Python 或 Node.js。無法執行的要求會直接回報錯誤。
+v3.0.0 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版內含編譯好的 TypeScript 與 React 介面，毋須安裝 Python 或 Node.js。無法執行的要求會直接回報錯誤。
 
 ## Desktop and engine
 
-| Surface | Native support in v2.5.0 |
+| Surface | Native support in v3.0.0 |
 | --- | --- |
 | [Desktop gateway](../desktop/src-tauri/src/gateway.rs) | Local HTTP API, capability discovery, job scheduling and result reads. |
 | [Bundled catalogue](../backtester/contracts/strategy/examples/) | Run Center reads 11 `strategy_run` examples and 11 `wfa_run` wrappers. Each run requires access to its declared data sources. |

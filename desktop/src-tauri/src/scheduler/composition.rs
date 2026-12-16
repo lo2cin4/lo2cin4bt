@@ -149,27 +149,8 @@ impl Scheduler {
             Utc::now().format("%Y%m%d"),
             uuid::Uuid::new_v4().as_u128() & 0xffffffffffff
         );
-        {
-            let mut state = self.state.lock().unwrap();
-            let batch = state.batches.get_mut(id).unwrap();
-            if batch.cancel {
-                return Ok(());
-            }
-            batch.dispatched = true;
-            let job = &mut batch.snapshot["jobs"][0];
-            let now = timestamp();
-            for field in ["started_at", "updated_at", "stage_started_at"] {
-                job[field] = json!(now);
-            }
-            job["status"] = json!("running");
-            job["stage"] = json!("starting");
-            job["stage_message"] = json!("Starting in the global sequential lane");
-            job["resources"]["capacity_held"] = json!(true);
-            let started = json!({"type":"job_started","timestamp":now,"job_id":job["job_id"],
-                "label":job["label"],"display_label":job["display_label"]});
-            batch.refresh_status();
-            batch.append(started);
-            self.changes.send_replace(());
+        if self.start_single_job(id).is_none() {
+            return Ok(());
         }
         let id = id.to_owned();
         let scheduler = self.clone();
