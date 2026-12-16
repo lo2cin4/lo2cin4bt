@@ -50,6 +50,17 @@ config and exported result bundles.
     manifest bytes and relative filenames when relocating a store.
     `read_factor` checks hashes and counts. `replay_signal` reconstructs an
     exact historical decision from the pinned snapshot and saved policy.
+- [`alpha-signal-v1.schema.json`](alpha-signal-v1.schema.json)
+  - `alpha_signal.v1` pairs `signal_manifest.json` with a sibling ZSTD
+    Parquet file. Move both together. The schema root describes provenance
+    and `#row` describes each out-of-sample score and optional sized bet.
+  - Run `engine_service_cli ml-alpha <research.json> <signal-directory>`
+    from the repository root. The [research input and timing rules](../../../rust/lo2cin4bt_core/src/ml_alpha/README.md)
+    cover verified factor stores, expanding folds, the one-shot holdout and
+    the shared cash-weight timeline. Keep the study vault across runs.
+  - `read_signal` verifies the manifest and exact Parquet bytes.
+    `backtest_signal` also binds the price panel and admits only signals
+    with `available_ts <= execution_open < horizon_end_ts`.
 - `normalized-strategy-plan-v1.schema.json`
   - planner output contract shared by single backtest, matrix, and WFA flows
 - `canonical-result-bundle-v1.schema.json`

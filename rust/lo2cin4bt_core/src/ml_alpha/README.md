@@ -1,0 +1,67 @@
+# ML alpha research
+
+From the checkout root, run the built engine with
+`engine_service_cli.exe ml-alpha workspace/study.json workspace/signals/study`.
+Use a fresh signal directory and keep the **same vault directory** for every
+attempt in a study. Relative paths resolve from the working directory.
+The command writes the [signal contract](../../../../backtester/contracts/runtime/alpha-signal-v1.schema.json)
+and prints a JSON `Study` with training diagnostics, manifest, holdout receipt
+and the shared Rust timeline's complete backtest and validation report.
+
+## Input
+
+Use [ResearchRequest](discovery.rs) as the wire format. The [two golden
+tracks](../../tests/ml_alpha.rs) build complete inputs and invoke the CLI.
+
+| Field | Value |
+| --- | --- |
+| `signal_id` | Nonempty research identifier |
+| `market.calendar` | Static calendar ID such as `CRYPTO_24_7` or `XNYS` |
+| `market.bars` | Object keyed by symbol. Each value is an ordered array of objects with `session` (YYYY-MM-DD), `open` and `close`. Supply every session for the same period across symbols. |
+| `factors` | Same symbol keys. Each value is an ordered array of directories sealed by `factor_store::seal_factor` on that market's close grid. Use one PIT snapshot, the same factor IDs, definitions and column order across assets. |
+| `model` | Regressor with `kind` equal to `ridge` and `l2`, `lasso` and `l1`, or `gbdt` and `objective` equal to `regression` |
+| `meta` | Omit for score-only discovery. Otherwise specify `kind` equal to `logistic` with `l2`, or `gbdt` with `objective` equal to `binary`. See [tree options](models.rs) for defaults and seed. |
+| `bet_steps` | Optional positive integer subdivisions of one unit of exposure when using meta-labels |
+| `fold_policy` | Integer `warmup_bars`, `fold_bars`, `horizon_bars`, `embargo_bars` and `holdout_start_ts` (first reserved close in UTC nanoseconds). Keep each initial training block long enough for resolved labels and the embargo. |
+| `trial_count` | Number of trials in the study, including unsuccessful trials |
+| `vault_dir` | Persistent study directory for `holdout_seal.json` and `holdout_receipt.json` |
+| `execution` | Positive `starting_equity`, nonnegative decimal `transaction_cost` and `slippage` per unit of turnover, and `allocation` set to `"long_bets"` or `{"top_positive": 2}` for up to two equally weighted positive scores |
+
+## Timing and interpretation
+
+- Wave 3 diagnostics describe the initial training prefix only. Training
+  uses gross next-open to horizon-close returns. Exclude every label whose
+  end plus embargo reaches the next prediction block. Recompute uniqueness,
+  scaling and filters inside the fit. At each decision the CLI assumes zero
+  additional inference delay. The first primary OOS block supplies directions
+  for the secondary fit. Meta success requires a strictly positive signed return.
+  The signed bet is `side * (2 * meta_prob - 1)`, rounded if requested.
+- The vault pins the market digest and first reserved decision. The final
+  fit is frozen before committing the no-replace receipt. Failure after that
+  point consumes the attempt. The guard prevents accidental reuse within
+  that vault. Local hashes detect corruption and do not authenticate a
+  producer or stop someone replacing the vault. Preserve the receipt and
+  original manifest when auditing a study.
+- Backtesting reopens the verified signal. Eligibility starts at the first
+  subsequent session open at or after publication, including a shared
+  midnight on the 24/7 clock. Rebalance at opens, keep only the latest
+  unexpired decision per symbol, and exit remaining expiring positions at
+  the forecast close. Cash execution ignores nonpositive bets and scales
+  gross exposure above one down to one. The existing timeline charges the
+  combined fee and slippage on actual filled turnover. The continuous result
+  includes flat warmup, development OOS and the frozen holdout. It is not a
+  standalone holdout performance estimate.
+- `purged_kfold_splits` and `cpcv_splits` are symmetric research diagnostics.
+  They can use later observations. For executable signals use the forward
+  workflow above. Triple barriers inspect closes and omit censored origins.
+  The CLI uses fixed horizons. Fit any upstream FFD parameters on training
+  data only before sealing factors.
+- For multiple testing, pass per-period excess returns to `psr` and `dsr`.
+  Supply the variance of independent trial Sharpes on that same scale.
+  `cscv_pbo` expects time rows, trial columns and an even number of equal
+  blocks. `fdr_bh` returns adjusted values in input order. Undefined
+  estimates return `None`. External method references include
+  [The Deflated Sharpe Ratio](https://davidhbailey.com/dhbpapers/deflated-sharpe.pdf)
+  and [The Probability of Backtest Overfitting](https://escholarship.org/uc/item/4w1110bb).
+
+This is a local research command. It does not publish a desktop run or place orders.

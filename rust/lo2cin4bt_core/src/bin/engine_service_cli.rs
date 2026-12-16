@@ -226,6 +226,14 @@ fn main() {
 fn market_data_command(args: &[String]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["ml-alpha", request, output] => {
+            let data = std::fs::read(request).map_err(|e| e.to_string())?;
+            let study = lo2cin4bt_core::ml_alpha::discover_and_backtest(
+                &serde_json::from_slice(&data).map_err(|e| e.to_string())?,
+                std::path::Path::new(output),
+            ).map_err(|e| e.to_string())?;
+            serde_json::to_value(study).map_err(|e| e.to_string())?
+        }
         ["plan-wfa", root, wrapper, timeline] => {
             let data = std::fs::read(timeline).map_err(|error| error.to_string())?;
             let timeline = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
@@ -294,6 +302,7 @@ fn market_data_command(args: &[String]) -> Result<(), String> {
 }
 
 const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_service.v1 JSON Lines server.\n\
+    ml-alpha <research.json> <signal-directory>\n\
     plan-wfa <repository-root> <wrapper.json> <evaluation-timeline.json>\n\
     static-calendar <calendar-id> <first-date> <last-date-inclusive>\n\
     yahoo-ingress <symbol> <interval> <start-rfc3339> <end-exclusive-rfc3339> \

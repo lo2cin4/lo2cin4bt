@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/alpha-signal-v1.schema.json",
+  "title": "alpha_signal.v1 out-of-sample ZSTD Parquet signals",
+  "description": "P1/P2/P8/P9 signal_manifest.json. One immutable Parquet file beside the manifest. The #row anchor describes its logical records. Strict ascending (decision_ts, symbol) order, with one fold per decision. The Rust reader enforces physical types, inter-column comparisons, order, counts and hashes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "signal_id", "model_kind", "model_hash", "dataset_sha256",
+    "factor_hashes", "fold_policy", "trial_count", "holdout_sealed",
+    "parquet_relative_path", "parquet_sha256", "row_count", "content_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": "alpha_signal.v1" },
+    "signal_id": { "$ref": "#/$defs/id" },
+    "model_kind": { "$ref": "#/$defs/id", "description": "Primary regressor and optional secondary classifier, e.g. gbdt+logistic." },
+    "model_hash": { "$ref": "#/$defs/sha256", "description": "SHA-256 binding the model specifications, sizing grid, fold policy and ordered fitted models including training preprocessing." },
+    "dataset_sha256": { "$ref": "#/$defs/sha256", "description": "SHA-256 of the compact Rust Market JSON including calendar, ordered symbols, session labels and observed opens and closes." },
+    "factor_hashes": {
+      "description": "One ordered list of factor_table.v1 content hashes per symbol. Each list uses the same feature order and width. The factor manifests pin the PIT snapshot.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "fold_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Expanding fits on labels ending strictly before the test start minus embargo_bars. Count bars on the original decision clock. At holdout_start_ts freeze the last fit for the entire remaining block.",
+      "required": ["warmup_bars", "fold_bars", "horizon_bars", "embargo_bars", "holdout_start_ts"],
+      "properties": {
+        "warmup_bars": { "$ref": "#/$defs/count" },
+        "fold_bars": { "$ref": "#/$defs/count" },
+        "horizon_bars": { "$ref": "#/$defs/count" },
+        "embargo_bars": { "type": "integer", "minimum": 0 },
+        "holdout_start_ts": { "$ref": "#/$defs/ns" }
+      }
+    },
+    "trial_count": { "$ref": "#/$defs/count" },
+    "holdout_sealed": { "type": "boolean", "description": "True declares the holdout excluded from fitting and consumed once. Required for execution." },
+    "parquet_relative_path": { "type": "string", "pattern": "^signal-[0-9a-f]{64}\\.parquet$", "description": "Regular sibling file. Digest in its name must equal parquet_sha256." },
+    "parquet_sha256": { "$ref": "#/$defs/sha256" },
+    "row_count": { "$ref": "#/$defs/count" },
+    "content_hash": { "$ref": "#/$defs/sha256", "description": "SHA-256 of the compact UTF-8 manifest with content_hash set to the empty string, fields in declaration order and sorted map keys. Includes the digest of the exact ZSTD Parquet bytes." }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^\\S(?:[\\s\\S]*\\S)?$" },
+    "count": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "ns": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807, "description": "UTC nanoseconds since Unix epoch." },
+    "row": {
+      "$anchor": "row",
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Arrow columns in order: Utf8, three Timestamp(Nanosecond, UTC), Float64, two nullable Float64, UInt32. All numbers finite. available_ts >= decision_ts and horizon_end_ts > decision_ts. Only a published, unexpired decision may execute at an open.",
+      "required": ["symbol", "decision_ts", "available_ts", "horizon_end_ts", "score", "meta_prob", "bet_size", "fold_id"],
+      "properties": {
+        "symbol": { "$ref": "#/$defs/id" },
+        "decision_ts": { "$ref": "#/$defs/ns" },
+        "available_ts": { "$ref": "#/$defs/ns" },
+        "horizon_end_ts": { "$ref": "#/$defs/ns" },
+        "score": { "type": "number" },
+        "meta_prob": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "bet_size": { "type": ["number", "null"], "minimum": -1, "maximum": 1 },
+        "fold_id": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+      }
+    }
+  }
+}
