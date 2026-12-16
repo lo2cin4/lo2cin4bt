@@ -121,8 +121,9 @@ Read `references/frontend-pages.md`, `references/metric-dictionary.md`, and `ref
 2. Data health, universe/provenance, benchmark, and truth warnings.
 3. Strategy performance and risk metrics.
 4. Portfolio holdings, rebalance, contribution, costs, and risk gates.
-5. Parameter Matrix or WFA evidence only when those artifacts exist.
-6. Missing or unavailable fields as `not generated`, never as zero.
+5. For multi-strategy compositions, open the saved result in **Strategy Allocation → Strategy Correlation Matrix**. Check `correlation_matrix.overlap_return_count` first, then compare return and drawdown correlations, the diversification ratio and Effective N using the [performance analysis guide](../lo2cin4bt-performance-analysis/SKILL.md#strategy-correlation-matrix).
+6. Parameter Matrix or WFA evidence only when those artifacts exist.
+7. Missing or unavailable fields as `not generated`, never as zero.
 
 ### Troubleshooting
 

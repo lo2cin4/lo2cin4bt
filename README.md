@@ -86,7 +86,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 - **分散比率** `(Σ w_i σ_i) / σ_p` 是各策略日回報波動率的加權平均值，除以按固定目標權重計算的組合日回報波動率。
 - **有效策略數** `1 / Σ w_i^2` 反映目標權重的集中程度。四個策略各佔 25% 時，有效策略數為 4。權重愈集中，數值愈低。
 
-![策略權重與組合表現](assets/readme/zh-Hant/06-compositions.png)
+![策略相關性矩陣的 3×3 熱力圖，以模擬數據比較 QQQ、SPY 和 TLT 雙均線策略的每日回報 Pearson 相關係數，並列出重疊樣本數、分散比率及有效策略數](assets/readme/zh-Hant/06-compositions.png)
 
 ## 市場數據
 

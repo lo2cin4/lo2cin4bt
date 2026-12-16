@@ -45,6 +45,10 @@ runtime agents.
   matching
 - verify intraday equity/trade timestamps, session-close headline metrics, and
   `intraday_max_drawdown` together when the task affects intraday results
+- for multi-strategy reviews, inspect the saved composition's `correlation_matrix`.
+  Check `overlap_return_count` before comparing Pearson, Spearman and drawdown
+  correlations. Report the Diversification Ratio and compare Effective N with
+  the strategy count to assess weight concentration. Keep undefined values null.
 - preserve bounded Parameter Matrix/WFA batches: all candidates keep summary
   evidence, while only retained top candidates require full heavy artifacts
 - follow [the locked Rust and frontend checks](../docs/QUALITY_GATES.md)

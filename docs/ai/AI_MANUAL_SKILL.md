@@ -27,11 +27,28 @@ the acceptance criteria and actual test coverage. The optional `--headless` mode
 `GET /api/app/wfa/<run_id>/dashboard` for an existing result. See the
 [portable guide](../../scripts/portable-ai/docs/ai/AI_MANUAL_SKILL.md.in) for the full procedure.
 
-Saved strategy composition is a separate research-index workflow: select
-compatible committed candidates, allocate, confirm, run and reopen the saved
-result. Initial-only weights drift. The index starts at 100 and does not model
-a shared cash account or joint fills; underlying backtest account policies are
-unchanged. A checked example does not certify every default config.
+### Strategy Correlation Matrix
+
+In **Strategy Allocation**, add at least two compatible saved candidates, set
+positive weights totaling 100%, choose initial allocation or periodic rebalancing
+and confirm the run. Open **Strategy Correlation Matrix** in the saved result.
+With the app running, you can also use the composition's `run_id` to read
+`correlation_matrix` from `GET /api/app/compositions/{run_id}`.
+
+- Check `overlap_return_count` first. Few shared UTC daily returns make estimates
+  noisy. Treat `null` as undefined, never zero.
+- Compare Pearson (linear daily return correlation) with Spearman (return ranks).
+  A large gap can signal outlier days. High drawdown correlation can reveal shared
+  stress even when return correlation is low. Pair summaries always use Pearson
+  correlations of daily returns.
+- A Diversification Ratio above 1 means lower volatility at fixed target weights
+  than the weighted average of individual volatilities. Effective N below the
+  strategy count signals concentrated weights. Correlations can change with market
+  conditions and cannot guarantee profits. See the [performance guide](../../skills/lo2cin4bt-performance-analysis/SKILL.md#strategy-correlation-matrix).
+
+The research index starts at 100. Initial-only weights drift. The index does
+not model a shared cash account or joint fills. Underlying backtest account
+policies are unchanged. A checked example does not certify every default config.
 
 ## Current Public Contracts
 

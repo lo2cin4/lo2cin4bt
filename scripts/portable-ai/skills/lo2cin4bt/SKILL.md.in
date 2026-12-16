@@ -1,6 +1,6 @@
 ---
 name: lo2cin4bt
-description: 在免安裝版中按研究問題選擇策略編寫、參數矩陣、回測、向前分析或結果解讀。
+description: 在免安裝版中按研究問題選擇策略編寫、參數矩陣、回測、向前分析、策略資金組合或結果解讀。
 ---
 
 # 策略研究流程
@@ -11,3 +11,4 @@ description: 在免安裝版中按研究問題選擇策略編寫、參數矩陣�
 2. 建立或修改策略時讀[策略編寫](../lo2cin4bt-strategy-builder/SKILL.md)。先釐清會改變交易行為的歧義，其他項目可沿用指定範例並列明。
 3. 要求執行時讀[回測](../lo2cin4bt-backtesting/SKILL.md)。先確認單一策略的規則，再按需要比較參數矩陣或做向前分析。
 4. 解讀數據時讀[績效分析](../lo2cin4bt-performance-analysis/SKILL.md)。交付設定路徑、執行狀態、主要發現與限制。證據不足時列出缺少的資料。
+5. 比較多個策略時，在「策略資金組合」開啟已儲存的組合結果，按[績效分析](../lo2cin4bt-performance-analysis/SKILL.md)解讀「策略相關性矩陣」（`correlation_matrix`）。先核對重疊樣本數，再比較回報與回撤相關性、分散比率和有效策略數。

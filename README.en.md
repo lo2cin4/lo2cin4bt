@@ -86,7 +86,7 @@ The **pairwise summary** shows the overlapping sample count (daily returns share
 - **Diversification Ratio** `(Σ w_i σ_i) / σ_p` is the weighted average of the strategies’ daily volatilities divided by the portfolio’s daily volatility at fixed target weights.
 - **Effective Number of Strategies** `1 / Σ w_i^2` measures how concentrated the target weights are. Four strategies at 25% each give a count of 4. More concentrated weights give a lower count.
 
-![Strategy weights and portfolio performance](assets/readme/en/06-compositions.png)
+![Strategy Correlation Matrix heatmap showing pairwise Pearson correlations of simulated daily returns for QQQ, SPY and TLT moving-average strategies, with the sample count, diversification ratio and effective strategy count](assets/readme/en/06-compositions.png)
 
 ## Market data
 

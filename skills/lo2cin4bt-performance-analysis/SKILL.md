@@ -1,6 +1,6 @@
 ---
 name: lo2cin4bt-performance-analysis
-description: Repo-local performance analysis skill for lo2cin4bt. Use when explaining generated metrics, equity curves, drawdowns, trades, rebalances, costs, slippage, benchmarks, Parameter Matrix, WFA, missing fields, and claims that require independent quantitative risk review.
+description: Repo-local performance analysis skill for lo2cin4bt. Use when explaining generated metrics, equity curves, drawdowns, trades, rebalances, costs, slippage, benchmarks, Strategy Correlation Matrix, Parameter Matrix, WFA, missing fields, and claims that require independent quantitative risk review.
 version: 2.5.0
 status: active
 category: reference-backed
@@ -133,6 +133,32 @@ Do not call a requested report complete when required payloads are missing. Use 
 7. For Parameter Matrix, describe candidate ranking, not future performance.
 8. For WFA, distinguish in-sample selection from out-of-sample evaluation.
 9. List what can be concluded, what cannot be concluded, and what needs independent review by `lo2cin4btTradingRiskReviewAgent`.
+
+## Strategy Correlation Matrix
+
+In **Strategy Allocation**, add at least two compatible saved candidates, set
+positive weights totaling 100%, choose a rebalancing policy and confirm the run.
+Open **Strategy Correlation Matrix** in the saved result or use the composition's
+`run_id` with `GET /api/app/compositions/{run_id}` and read `correlation_matrix`.
+Hover over a cell to identify both strategies. In JSON, `pearson[0][1]` compares
+the first two entries in `sources`.
+
+Check `overlap_return_count` first. Short histories of shared UTC daily returns
+make estimates noisy. A `null` correlation is undefined because of zero variance
+or fewer than two observations. Never substitute zero. Older results may lack
+the entire matrix. The pair count, mean and extremes always use valid off-diagonal
+Pearson return pairs, even when you switch heatmaps.
+
+| Measure | How to read it |
+| --- | --- |
+| Pearson (`pearson`) | Measures linear co-movement of daily returns. As an external rule of thumb, `> 0.7` flags possible duplicate exposure. Near zero indicates little linear association and cannot establish independence. Negative values suggest a potential natural hedge. |
+| Spearman (`spearman`) | Ranks daily returns, reducing sensitivity to extreme days and capturing nonlinear monotonic relationships. If Pearson is much stronger in magnitude, check whether a few outliers drive it. |
+| Drawdown (`drawdown`) | Pearson correlation of daily drawdown levels, skipping the initial peak. A high value despite modest return correlation warrants checking whether both strategies suffer deep losses during the same stress periods. |
+| Diversification Ratio (`diversification_ratio`) | `(Σ w_i σ_i) / σ_p` compares weighted individual daily volatilities with daily portfolio volatility at fixed target weights. Above `1.0` means combining strategies reduced volatility relative to that weighted average. Exactly `1.0` means no reduction. It excludes weight drift and outer rebalancing fees. |
+| Effective Strategy Count / Effective N (`effective_strategy_count`) | `1 / Σ w_i^2` measures target weight concentration alone. Compare it with the actual strategy count. Four equal weights give `4.0`, while 90%/10% gives about `1.22` for two strategies. |
+
+Correlations describe the observed period and can change across market regimes.
+They cannot guarantee profitability.
 
 ## Metric Coverage Contract
 

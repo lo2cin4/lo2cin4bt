@@ -21,12 +21,21 @@ rate pools verified closed-asset-trade counts; missing ledgers, NAV intervals,
 and undefined constant-return correlations must not be replaced with zero or
 reported as complete observations. See `rust/lo2cin4bt_core/src/composition/README.md`.
 
-For `correlation_matrix`, Pearson and Spearman use aligned UTC daily
-returns. Drawdown correlation uses daily drawdowns. The mean and extreme
-pairs use defined off-diagonal Pearson return correlations only.
-`diversification_ratio` uses target weights and `effective_strategy_count`
-equals `1 / sum(weight²)`. The latter measures concentration independently
-of the observed correlations.
+**Strategy Correlation Matrix** (`correlation_matrix` in
+`GET /api/app/compositions/{run_id}`). Check `overlap_return_count` first.
+Short overlap makes estimates noisy. A `null` coefficient means zero variance
+or insufficient observations and must stay undefined.
+
+- `pearson` measures linear co-movement of aligned UTC daily returns.
+  `spearman` uses their ranks. A weaker rank correlation can flag outlier days.
+  The mean and extremes use only defined off-diagonal Pearson return pairs.
+- `drawdown` correlates daily drawdown levels using Pearson, excluding the
+  initial peak. High values can reveal shared stress despite low return correlation.
+- `diversification_ratio` = `(Σ w_i σ_i) / σ_p`. Above 1, fixed target weights
+  reduce daily volatility relative to the weighted average of individual
+  volatilities. At 1 there is no reduction.
+- `effective_strategy_count` = `1 / Σ w_i^2`. A value below the strategy count
+  signals unequal target weights. It does not measure independence.
 
 | Field | Unit | Meaning | Misread warning |
 | --- | --- | --- | --- |
