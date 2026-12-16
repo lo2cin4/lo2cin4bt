@@ -3,6 +3,32 @@
 This folder holds contract-first runtime artifacts that sit between authoring
 config and exported result bundles.
 
+- [`pit-data-v1.schema.json`](pit-data-v1.schema.json)
+  - `pit_data.v1` pins a research snapshot by SHA-256 and supplies one
+    cleaning policy per series. The schema root describes the manifest.
+    Its `#row` anchor describes a normalized series or panel row.
+  - In [the Rust core](../../../rust/lo2cin4bt_core/src/pit_pipeline/mod.rs),
+    call `read_pit_parquet` on a file or a flat directory of ZSTD files.
+    Keep the returned `source_sha256()` with the manifest. On replay,
+    `PitDataset::align` verifies that fingerprint and the series IDs before
+    projecting each entity onto increasing UTC nanosecond decision times.
+  - Keep the three nullable clock columns. A null release uses the receipt
+    time or an explicit positive lag. Later receipt and availability times
+    always apply. A physical `visible_ts` column is optional and checked.
+    Only final rows qualify. Within each visible observation period the
+    greatest revision wins. A null revision withdraws that period's value.
+  - `ffill_limit` counts UTC calendar days since the selected update became
+    visible. `is_filled` marks carry, `is_missing` marks unavailable output,
+    and `is_stale` marks expired carry. Disallowed consecutive zeros remain
+    visible with `is_zero_anomaly` from the second observed zero. A cut
+    blocks carry across the interval and starts a new streak history.
+  - Fit `min_stationary_d` on a dense training slice only. Save its grid,
+    weight threshold, ADF lag count, critical value and selected order.
+    Apply the frozen order with `fracdiff_ffd` on the decision grid.
+  - Feed completed bars for one symbol at a time to `BarBuilder`. Supply
+    observed dollar turnover when available. `FlowBar::from_ohlcv` estimates
+    it as close times volume. Preserve the builder across file boundaries.
+    Only closed bars are eligible for event sampling.
 - `normalized-strategy-plan-v1.schema.json`
   - planner output contract shared by single backtest, matrix, and WFA flows
 - `canonical-result-bundle-v1.schema.json`
