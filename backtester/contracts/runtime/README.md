@@ -29,6 +29,27 @@ config and exported result bundles.
     observed dollar turnover when available. `FlowBar::from_ohlcv` estimates
     it as close times volume. Preserve the builder across file boundaries.
     Only closed bars are eligible for event sampling.
+- [`factor-table-v1.schema.json`](factor-table-v1.schema.json)
+  - `factor_table.v1` is the P1/P2/P8/P9 research factor store. Each
+    directory holds an atomic `factor_manifest.json` and immutable ZSTD
+    Parquet partitions. The schema root describes the manifest and `#row`
+    describes each decision, visibility timestamp and nullable value.
+  - In [the Rust core](../../../rust/lo2cin4bt_core/src/factor_store/mod.rs),
+    bind each input alias to a `pit_data.v1` series and optional entity.
+    Choose `usd_net_liquidity` with explicit unit scales, `spread`, `ratio`
+    or a causal `formula` such as `diff(vix3m - vix, 1)`. Pointwise values
+    use the latest selection time across the required legs, including any
+    withdrawal that restored an older vintage. Formulas and frozen FFD
+    transforms use the decision clock. Zero denominators yield null.
+  - `seal_factor` requires at least two increasing UTC nanosecond decisions.
+    It perturbs future inputs independently at a midpoint cutoff and checks
+    the prefix bit for bit. `append_factor` takes a complete updated snapshot
+    and only new decisions. It verifies prior vintages, probes the append
+    boundary and adds a tail partition. For windowed or recursive formulas
+    the core replays history to preserve the exact seed. Keep the original
+    manifest bytes and relative filenames when relocating a store.
+    `read_factor` checks hashes and counts. `replay_signal` reconstructs an
+    exact historical decision from the pinned snapshot and saved policy.
 - `normalized-strategy-plan-v1.schema.json`
   - planner output contract shared by single backtest, matrix, and WFA flows
 - `canonical-result-bundle-v1.schema.json`

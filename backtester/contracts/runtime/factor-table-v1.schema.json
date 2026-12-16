@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/factor-table-v1.schema.json",
+  "title": "factor_table.v1 ZSTD Parquet factor store",
+  "description": "P1/P2/P8/P9 factor_manifest.json. One factor per directory. Read the base partition then tail_partitions in order. The #row anchor describes each logical Parquet record. Decisions increase strictly across all files.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "factor_id", "version", "clock", "unit", "inputs",
+    "expression_or_template", "stationarity_params", "input_fingerprints",
+    "pit_policy", "future_perturbation_verified", "parquet_relative_path",
+    "parquet_sha256", "tail_partitions", "row_count", "content_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": "factor_table.v1" },
+    "factor_id": { "$ref": "#/$defs/id" },
+    "version": { "$ref": "#/$defs/id" },
+    "clock": { "$ref": "#/$defs/id", "description": "Decision clock identifier. The actual UTC nanosecond grid is stored in Parquet." },
+    "unit": { "$ref": "#/$defs/id" },
+    "inputs": {
+      "description": "Exact aliases consumed by the template or formula, bound to series and optional panel entities in the pinned PIT snapshot.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["series_id"],
+        "properties": {
+          "series_id": { "$ref": "#/$defs/id" },
+          "entity_id": { "$ref": "#/$defs/id" }
+        }
+      }
+    },
+    "expression_or_template": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Scale walcl, treasury_cash and on_rrp into the output unit before subtraction. All three must be visible at the same decision.",
+          "required": ["template", "walcl_scale", "treasury_cash_scale", "on_rrp_scale"],
+          "properties": {
+            "template": { "const": "usd_net_liquidity" },
+            "walcl_scale": { "$ref": "#/$defs/scale" },
+            "treasury_cash_scale": { "$ref": "#/$defs/scale" },
+            "on_rrp_scale": { "$ref": "#/$defs/scale" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["template", "left", "right"],
+          "properties": {
+            "template": { "const": "spread" },
+            "left": { "$ref": "#/$defs/id" },
+            "right": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A zero denominator produces null.",
+          "required": ["template", "numerator", "denominator"],
+          "properties": {
+            "template": { "const": "ratio" },
+            "numerator": { "$ref": "#/$defs/id" },
+            "denominator": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["template", "expression"],
+          "properties": {
+            "template": { "const": "formula" },
+            "expression": {
+              "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[\\x00-\\x7F]+$",
+              "description": "Causal Formula DSL with named input aliases and literal windows."
+            }
+          }
+        }
+      ]
+    },
+    "stationarity_params": {
+      "type": "object",
+      "description": "Frozen fixed-width fractional differencing per input alias. An empty object leaves all inputs unchanged.",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["d", "threshold"],
+        "properties": {
+          "d": { "type": "number", "minimum": 0, "maximum": 1 },
+          "threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "input_fingerprints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pit_data_sha256", "aligned_sha256"],
+      "properties": {
+        "pit_data_sha256": { "$ref": "#/$defs/sha256", "description": "Exact pit_data.v1 source_sha256 of the latest admitted snapshot." },
+        "aligned_sha256": { "$ref": "#/$defs/sha256", "description": "Digest of selected input aliases, decision slots, vintages, visibility, missingness and value bits before transforms." }
+      }
+    },
+    "pit_policy": { "$ref": "pit-data-v1.schema.json#/properties/series" },
+    "future_perturbation_verified": { "const": true },
+    "parquet_relative_path": { "$ref": "#/$defs/path" },
+    "parquet_sha256": { "$ref": "#/$defs/sha256" },
+    "tail_partitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["parquet_relative_path", "parquet_sha256"],
+        "properties": {
+          "parquet_relative_path": { "$ref": "#/$defs/path" },
+          "parquet_sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    },
+    "row_count": { "type": "integer", "minimum": 2, "description": "Total across all partitions." },
+    "content_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 over compact UTF-8 manifest bytes with content_hash set to the empty string, then each decision as big-endian i64, a one-byte presence tag (0 or 1), and, if present, big-endian visible_ts and IEEE-754 binary64 value bits. Use Rust struct declaration order and sorted map keys."
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^\\S(?:.*\\S)?$" },
+    "scale": { "type": "number", "exclusiveMinimum": 0 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "path": { "type": "string", "pattern": "^part-[0-9a-f]{64}\\.parquet$", "description": "Regular file directly beside the manifest. Its name embeds its exact parquet_sha256." },
+    "ns": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 },
+    "row": {
+      "$anchor": "row",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision_ts", "visible_ts", "value"],
+      "description": "Arrow Timestamp(Nanosecond, UTC), nullable Timestamp(Nanosecond, UTC), nullable Float64. A present value has visible_ts <= decision_ts. Missing and undefined values have null visibility.",
+      "properties": {
+        "decision_ts": { "$ref": "#/$defs/ns" },
+        "visible_ts": { "oneOf": [{ "$ref": "#/$defs/ns" }, { "type": "null" }] },
+        "value": { "type": ["number", "null"] }
+      },
+      "if": { "properties": { "value": { "type": "null" } } },
+      "then": { "properties": { "visible_ts": { "type": "null" } } },
+      "else": { "properties": { "visible_ts": { "$ref": "#/$defs/ns" } } }
+    }
+  }
+}

@@ -1,12 +1,14 @@
 use super::PitError;
 use crate::exchange_calendar::parse_strict_iso_date;
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SeriesKey {
     pub series_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<String>,
 }
 
@@ -43,31 +45,36 @@ pub enum PitVersion {
     V1,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeriesPolicy {
     /// Maximum age in UTC calendar days. Zero allows same-day use only.
     pub ffill_limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lag_days: Option<u32>,
     pub allow_zero_streak: bool,
     pub breakpoints: Vec<Breakpoint>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Breakpoint {
-    #[serde(deserialize_with = "date")]
+    #[serde(deserialize_with = "date", serialize_with = "write_date")]
     pub start: NaiveDate,
-    #[serde(deserialize_with = "date")]
+    #[serde(deserialize_with = "date", serialize_with = "write_date")]
     pub end: NaiveDate,
     pub action: BreakAction,
+}
+
+fn write_date<S: Serializer>(date: &NaiveDate, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(date)
 }
 
 fn date<'de, D: Deserializer<'de>>(d: D) -> Result<NaiveDate, D::Error> {
     parse_strict_iso_date(&String::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BreakAction {
     Flag,
@@ -80,6 +87,9 @@ pub struct AlignedPoint {
     pub obs_date: Option<NaiveDate>,
     pub revision_seq: Option<u64>,
     pub visible_ts: Option<i64>,
+    /// Latest time required to select this vintage, including withdrawals
+    /// of later periods. Carry age still uses the source's visible_ts.
+    pub selection_ts: Option<i64>,
     pub value: Option<f64>,
     pub days_since_last_update: Option<u32>,
     /// True when the cleaned value is unavailable, including expired carry.
@@ -196,7 +206,11 @@ pub fn align_pit(
         // A null revision withdraws its period's value. Only a distinct earlier
         // observation can supply a bounded fill, never the superseded revision.
         let mut latest = periods.values().rev().copied();
-        let selected = latest.find(|(_, row)| row.value.is_some());
+        let mut selection_ts = None;
+        let selected = latest.find(|&(ts, row)| {
+            selection_ts = selection_ts.max(Some(ts));
+            row.value.is_some()
+        });
         let today = day(decision_ts);
         let obs_date = selected.map(|(_, r)| r.obs_date);
         let visible_ts = selected.map(|(ts, _)| ts);
@@ -233,6 +247,7 @@ pub fn align_pit(
             decision_ts,
             obs_date,
             visible_ts,
+            selection_ts: selected.and(selection_ts),
             value,
             revision_seq: selected.map(|(_, r)| r.revision_seq),
             days_since_last_update: age,

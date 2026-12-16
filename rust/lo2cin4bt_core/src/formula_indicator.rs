@@ -1,4 +1,4 @@
-//! Bounded, causal formulas over the execution or decision OHLCV frame.
+//! Bounded, causal formulas over OHLCV frames or named PIT decision series.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -332,7 +332,7 @@ fn series_name(name: &str) -> Option<&'static str> {
 fn validate_expr(
     expr: &Expr,
     values: &impl Fn(&str) -> Result<Vec<f64>, String>,
-    inputs: &mut BTreeSet<&'static str>,
+    input: &mut impl FnMut(&str) -> Result<(), String>,
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_DEPTH {
@@ -340,24 +340,20 @@ fn validate_expr(
     }
     match expr {
         Expr::Number(_) => {}
-        Expr::Name(name) => {
-            if let Some(input) = series_name(name) {
-                inputs.insert(input);
-            } else {
-                values(name)?;
-            }
-        }
-        Expr::Unary(_, child) => validate_expr(child, values, inputs, depth + 1)?,
+        Expr::Name(name) => input(name)?,
+        Expr::Unary(_, child) => validate_expr(child, values, input, depth + 1)?,
         Expr::Binary(op, left, right) => {
-            validate_expr(left, values, inputs, depth + 1)?;
-            validate_expr(right, values, inputs, depth + 1)?;
+            validate_expr(left, values, input, depth + 1)?;
+            validate_expr(right, values, input, depth + 1)?;
             if *op == Op::Div && constant(right) == Some(0.0) {
                 return Err("formula division by zero".into());
             }
         }
         Expr::Call(function, args, period) => {
             if matches!(function, Function::Tr | Function::Atr) {
-                inputs.extend(["high", "low", "close"]);
+                for name in ["high", "low", "close"] {
+                    input(name)?;
+                }
             }
             if let Some(period) = period {
                 if let Expr::Name(name) = period.as_ref() {
@@ -382,7 +378,7 @@ fn validate_expr(
                 }
             }
             for arg in args {
-                validate_expr(arg, values, inputs, depth + 1)?;
+                validate_expr(arg, values, input, depth + 1)?;
             }
         }
     }
@@ -394,7 +390,15 @@ pub(crate) fn validate(
     values: impl Fn(&str) -> Result<Vec<f64>, String>,
 ) -> Result<BTreeSet<&'static str>, String> {
     let mut inputs = BTreeSet::new();
-    validate_expr(&parse(expression)?, &values, &mut inputs, 1)?;
+    let mut input = |name: &str| {
+        if let Some(series) = series_name(name) {
+            inputs.insert(series);
+        } else {
+            values(name)?;
+        }
+        Ok(())
+    };
+    validate_expr(&parse(expression)?, &values, &mut input, 1)?;
     Ok(inputs)
 }
 
@@ -463,6 +467,7 @@ type FormulaResult = Result<NumericHistory, ComputedFieldError>;
 
 struct Frame<'a> {
     fields: &'a BTreeMap<String, StoredField>,
+    series: fn(&str) -> Option<&str>,
     params: &'a BTreeMap<String, f64>,
     rows: usize,
     cols: usize,
@@ -472,9 +477,14 @@ impl Frame<'_> {
     fn evaluate(&self, expr: &Expr) -> FormulaResult {
         let mut output = match expr {
             Expr::Number(value) => self.scalar(*value)?,
-            Expr::Name(name) => match series_name(name) {
-                Some(name) => NumericHistory::from_slice(field(self.fields, name)?)
-                    .map_err(ComputedFieldError::Resource)?,
+            Expr::Name(name) => match (self.series)(name) {
+                Some(name) => {
+                    let column = self
+                        .fields
+                        .get(name)
+                        .ok_or_else(|| ComputedFieldError::UnknownField(name.to_owned()))?;
+                    NumericHistory::from_slice(column).map_err(ComputedFieldError::Resource)?
+                }
                 None => self.scalar(*self.params.get(name).ok_or_else(|| {
                     ComputedFieldError::InvalidParameter(format!(
                         "missing formula parameter {name}"
@@ -627,11 +637,48 @@ pub(crate) fn evaluate(
     let expression = parse(expression).map_err(ComputedFieldError::InvalidParameter)?;
     Frame {
         fields,
+        series: |name| series_name(name),
         params,
         rows,
         cols,
     }
     .evaluate(&expression)
+}
+
+/// PIT formulas bind exact series names and use literal windows. They share
+/// the parser, safety checks and numeric operators with strategy indicators.
+pub(crate) struct SeriesFormula(Expr);
+
+impl SeriesFormula {
+    pub(crate) fn compile(expression: &str) -> Result<(Self, BTreeSet<String>), String> {
+        let expr = parse(expression)?;
+        let mut inputs = BTreeSet::new();
+        validate_expr(
+            &expr,
+            &|_| Err("factor windows require numeric literals".into()),
+            &mut |name| {
+                inputs.insert(name.to_owned());
+                Ok(())
+            },
+            1,
+        )?;
+        Ok((Self(expr), inputs))
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        fields: &BTreeMap<String, StoredField>,
+        rows: usize,
+    ) -> FormulaResult {
+        Frame {
+            fields,
+            series: |name| Some(name),
+            params: &BTreeMap::new(),
+            rows,
+            cols: 1,
+        }
+        .evaluate(&self.0)
+    }
 }
 
 #[cfg(test)]
