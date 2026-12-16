@@ -72,6 +72,33 @@ impl EngineRequestV2 {
     }
 
     fn validate_internal(&self, defer_asof_proof: bool) -> Result<(), ConfigError> {
+        if let Some(cap) = &self.simulation.cash_quantity_capability {
+            let stock = &cap["stock_price_basis_policy"];
+            for override_policy in cap["instrument_policies"].as_object().into_iter()
+                .flat_map(|m| m.values()).filter_map(|p| p.get("stock_price_basis_policy"))
+            {
+                if stock["basis_asof_policy"] == "historical_cutoff"
+                    || override_policy["basis_asof_policy"] == "historical_cutoff"
+                {
+                    ensure(override_policy == stock, "historical_cutoff requires one shared stock basis")?;
+                }
+            }
+            if stock["basis_asof_policy"] == "historical_cutoff" {
+                let data = &self.data_requirements;
+                ensure(data.provider == "yfinance", "historical_cutoff requires daily yfinance stock data")?;
+                let end = data.end_date.as_deref()
+                    .and_then(|s| crate::strategy_compiler::instant(s).ok())
+                    .filter(|t| t.time() == chrono::NaiveTime::MIN)
+                    .and_then(|t| t.date_naive().pred_opt())
+                    .ok_or_else(|| ConfigError::InvalidEngineRequest("historical_cutoff requires a daily end_date".into()))?;
+                let score_end = self.workflow.window.as_ref()
+                    .map(|w| w.end.clone()).unwrap_or_else(|| end.to_string());
+                let basis = stock["basis_asof_date"].as_str().unwrap_or_default();
+                ensure(basis >= score_end.as_str(), format!(
+                    "basis_asof {basis} precedes score_end {score_end}: share restoration requires basis_asof >= score_end"
+                ))?;
+            }
+        }
         let decision = &self.strategy.decision_plan;
         if let Some(capability) = self.simulation.cash_quantity_capability.as_ref().filter(|capability| {
             matches!(capability["schema_version"].as_str(), Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5"))

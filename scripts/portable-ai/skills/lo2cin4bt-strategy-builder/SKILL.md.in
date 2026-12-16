@@ -9,6 +9,10 @@ Yahoo 日線的開始日包含當日，結束日不包含當日。將使用者�
 
 讀取[欄位說明](../lo2cin4bt/references/strategy-config-fields.md)與[策略命名](../lo2cin4bt/references/strategy-identity-and-summary.md)。以根目錄 [策略範例](../../backtester/contracts/strategy/examples) 內最接近的 JSON 為起點。
 
+按用途把策略分為數據積木（`BLK-DATA-*`）、因子積木（`BLK-FAC-*`）、風控積木（`BLK-RISK-*`）、倉位積木（`BLK-SIZE-*`）及回測積木（`BLK-BT-*`）。例如波動率的計算屬因子，風險上限屬風控，按波動率倒數分配權重屬倉位。報告使用上述識別碼，設定檔使用正式欄位與運算名稱。
+
+規則未明時回覆 `needs_clarification`。若明確的規則缺乏支援，回覆 `unsupported_needs_new_building_block`，逐項註明 `missing_drawer`（`DATA`、`FAC`、`RISK`、`SIZE` 或 `BT`）、相符的 `missing_block_id` 及原因。例如 WFA 尚未支援 Optuna 搜尋，可列出 `BT` 及建議識別碼 `BLK-BT-OPTUNA`。此時不可產生可執行設定。
+
 - 寫出資料來源、標的、頻率、期間、進出場、倉位、成交時點、費用與滑點。當日收市才知道的訊號不可假定能在更早時點成交。
 - 對照 [策略格式](../../backtester/contracts/strategy/strategy-run.schema.json) 與 [運算清單](../../app/contracts/generated/op-registry-v1.json) 核對欄位及運算。找不到支援時說明哪條規則未能表達，不可靜默替換。
 - 保留範例結構，更新名稱、日期及策略摘要，清除範例預設標記。把有效 JSON 存到 `workspace/runs/`。逐一核對矩陣軸、組合數及約束，例如短線須小於長線。

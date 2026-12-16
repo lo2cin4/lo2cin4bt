@@ -167,6 +167,25 @@ pub fn canonical_request_hash(request: &Value) -> Result<String, ContractError> 
         .collect())
 }
 
+/// A pinned date is an inclusive daily session label, never an acquisition instant.
+pub(crate) fn stock_basis_date(
+    stock: &Map<String, Value>,
+) -> Result<Option<chrono::NaiveDate>, ContractError> {
+    match (stock.get("basis_asof_policy").and_then(Value::as_str), stock.get("basis_asof_date")) {
+        (Some("retrieval_time"), None) => Ok(None),
+        (Some("historical_cutoff"), Some(Value::String(raw))) => {
+            chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .ok()
+                .filter(|date| raw.len() == 10 && date.to_string() == *raw)
+                .map(Some)
+                .ok_or(ContractError::new("invalid_basis_asof_date_expected_YYYY-MM-DD"))
+        }
+        (Some("historical_cutoff"), _) => Err(ContractError::new("historical_cutoff_requires_basis_asof_date")),
+        (Some("retrieval_time"), _) => Err(ContractError::new("retrieval_time_forbids_basis_asof_date")),
+        _ => Err(ContractError::new("invalid_basis_asof_policy")),
+    }
+}
+
 fn validate_capability(value: &Value) -> Result<(), ContractError> {
     let object = value
         .as_object()
@@ -284,8 +303,8 @@ fn validate_capability(value: &Value) -> Result<(), ContractError> {
         let stock = stock.as_object().ok_or_else(|| ContractError::new("stock_price_basis_policy"))?;
         let authoring=stock.get("schema_version").and_then(Value::as_str) .is_some_and(|version| matches!(version,"stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2"));
         if authoring {
-            reject_unknown_keys(stock,&["schema_version","provider_quote_basis","decision_basis","execution_transform","basis_asof_policy","source_unit_policy","derived_price_normalization"])?;
-            expect_string(stock,"basis_asof_policy",Some("retrieval_time"))?;
+            reject_unknown_keys(stock,&["schema_version","provider_quote_basis","decision_basis","execution_transform","basis_asof_policy","basis_asof_date","source_unit_policy","derived_price_normalization"])?;
+            stock_basis_date(stock)?;
             let restore=stock.get("execution_transform").and_then(Value::as_str)==Some("restore_historical_share_units");
             if restore {
                 expect_string(stock,"schema_version",Some("stock_price_basis_authoring.v2"))?;

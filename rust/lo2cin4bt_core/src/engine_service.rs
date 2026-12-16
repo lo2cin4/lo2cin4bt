@@ -1,4 +1,5 @@
 use crate::strategy_sources::AdmissionIntent;
+pub use crate::desktop_runner::backtest::run_with_yahoo_transport;
 use crate::runtime_coverage::{
     run_market_data_bundle_v3_coverage_probe, MarketDataBundleV3CoverageProbeInput,
 };

@@ -338,7 +338,12 @@ pub(in crate::desktop_runner) fn plan(
         {
             return Err("Native ingress requires the registered calendar".into());
         }
-        let (start, end) = window.ok_or("Missing static calendar window")?;
+        let (start, mut end) = window.ok_or("Missing static calendar window")?;
+        // Verify all required sessions, including any validation-only basis tail.
+        if let Some(date) = cash["stock_price_basis_policy"]["basis_asof_date"].as_str() {
+            end = crate::strategy_compiler::instant(date).map_err(super::publication::error)?
+                .checked_add_days(chrono::Days::new(1)).ok_or("Invalid basis_asof_date")?;
+        }
         let (evidence, batch) = static_authority(
             session,
             &table["ordered_fields"],
@@ -486,7 +491,8 @@ pub(in crate::desktop_runner) fn plan(
             "dataset_root":submission.repo_root,
             "draft_manifest":manifest,"session_window_authority":authority,"batch_rows":8192,
             "source":source,
-            "cash":cash.as_object().map(|_| json!({"capability":cash,"instrument_terms":request["simulation"]["instrument_terms"]}))
+            "cash":cash.as_object().map(|_| json!({"capability":cash,"instrument_terms":request["simulation"]["instrument_terms"],
+                "score_end":request["workflow"]["window"]["end"]}))
         });
     if let Some(spec)=adjusted {
         payload["adjusted_daily"]=json!({"spec":spec, "symbols":requirements["symbols"],
@@ -510,7 +516,7 @@ fn static_authority(
     let id =
         StaticCalendarId::parse_strict(session["calendar_id"].as_str().ok_or("Missing calendar")?)
             .map_err(error)?;
-    let metadata = static_calendar_metadata(id.clone());
+    let metadata = static_calendar_metadata(id);
     if session["timezone"] != metadata.timezone {
         return Err("Execution timezone differs from the registered calendar".into());
     }
@@ -583,8 +589,16 @@ fn provider_date(requirements: &Value, key: &str) -> Result<chrono::DateTime<chr
 pub(in crate::desktop_runner) fn provider_window(request: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
     let requirements = &request["data_requirements"];
     let mut start = provider_date(requirements, "start_date")?;
-    let end = provider_date(requirements, "end_date")?;
+    let mut end = provider_date(requirements, "end_date")?;
     let cash = &request["simulation"]["cash_quantity_capability"];
+    let window = &request["workflow"]["window"];
+    if cash["stock_price_basis_policy"]["basis_asof_policy"] == "historical_cutoff"
+        && !window.is_null()
+    {
+        start = provider_date(window, "history_start")?;
+        end = provider_date(window, "end")?.checked_add_days(chrono::Days::new(1))
+            .ok_or("Invalid score_end")?;
+    }
     if matches!(
         cash["execution_timing"]["reference_policy"].as_str(),
         Some("previous_completed_close" | "decision_completed_close")

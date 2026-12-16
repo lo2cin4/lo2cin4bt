@@ -156,6 +156,21 @@ pub(super) fn validate_manifest_contract(manifest: &MarketDataBundleV3) -> Resul
         if table.table_id != "stock_basis_action_evidence" || !matches!(table.role.as_str(),"stock_basis_action_evidence_v1"|"stock_basis_action_evidence_v2") || table.row_count < manifest.tables.execution_rows.row_count || manifest.tables.cash_execution_evidence.is_none() {
             return Err("stock basis table identity/parent binding is inconsistent".into());
         }
+        if let Some(policy) = table.stock_price_basis_policy.as_ref()
+            .filter(|p| super::stock_receipts::historical(p))
+        {
+            let stream = &manifest.execution_stream;
+            let receipts = super::stock_receipts::receipts(policy)?;
+            if stream.provider_id != "yfinance"
+                || policy["basis_tail"]["timezone"] != stream.timezone
+                || !receipts.iter().map(|r| r["symbol"].as_str()).eq(stream.symbols.iter().map(|s| Some(s.as_str())))
+                || (super::stock_share_units::restores(policy)
+                    && manifest.tables.cash_execution_evidence.as_ref()
+                        .and_then(|t| t.stock_price_basis_policy.as_ref()) != Some(policy))
+            {
+                return Err("Historical stock receipts differ from the sealed execution stream".into());
+            }
+        }
     }
     validate_stream_calendar(
         &manifest.execution_stream.calendar_id,

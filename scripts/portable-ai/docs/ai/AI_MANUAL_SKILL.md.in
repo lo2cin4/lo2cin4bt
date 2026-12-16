@@ -21,6 +21,10 @@
 
 ## 探索策略積木
 
+依次核對數據積木（`BLK-DATA-*`）、因子積木（`BLK-FAC-*`）、風控積木（`BLK-RISK-*`）、倉位積木（`BLK-SIZE-*`）及回測積木（`BLK-BT-*`）。[欄位說明](../../skills/lo2cin4bt/references/strategy-config-fields.md)列出各階段對應的設定。運算清單的 `block_kind` 只供核對技術對應，設定檔沿用原有欄位與運算名稱。
+
+若規則未明，先回覆 `needs_clarification` 並詢問缺少的條件。若規則明確但無法支援，回覆 `unsupported_needs_new_building_block`，逐項列出 `missing_drawer`（`DATA`、`FAC`、`RISK`、`SIZE` 或 `BT`）、相符的 `missing_block_id` 與原因。註明哪些識別碼屬新增建議，暫停產生可執行設定。
+
 在「執行中心」開啟「策略積木」，按名稱或設定欄位搜尋，可複製 JSON 片段。桌面程式運行時，亦可讀取 `GET /api/app/run-center/strategy-capabilities`。AI Copilot 可呼叫 `lo2cin4bt_strategy_capabilities` 取得目錄，再傳入 `id` 查看詳細規格。只可在列明的位置使用積木，請先驗證完整設定。
 
 例如在 `fixed_expiry_breakout` 中，`allocation.signal_field` 可引用一個以參考資產計算的公式指標。日線資料須符合帳戶、交易日曆及價格基準。

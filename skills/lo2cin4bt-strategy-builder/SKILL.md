@@ -57,30 +57,29 @@ Return one verdict before writing any runnable config:
 - `needs_clarification`
 - `unsupported_needs_new_building_block`
 
-## Parse The Strategy Into
-- asset or universe
-- data provider
-- typed execution and decision `BarSpec`
-- session calendar and timezone inside `data.bar_time.session_model`
-- strategy mode and workflow
-- short human strategy concept for `platform.display_label`
-- computed fields
-- signals
-- selection
-- allocation
-- rebalance
-- fill timing
-- costs and slippage
-- benchmark
-- risk gates
-- parameter domains
-- outputs
+## Map the strategy to five stages
+
+Record the blocks checked in each stage. For a rule that spans stages,
+separate the calculation, the constraint and the action it triggers.
+
+| Stage | ID family | What to establish |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Universe, provider, typed execution and decision `BarSpec`, calendar and timezone in `data.bar_time.session_model`, availability |
+| Factors 因子積木 | `BLK-FAC-*` | Named calculations, entry and exit conditions, eligibility and ranking |
+| Risk 風控積木 | `BLK-RISK-*` | Risk gates, short permission and exposure limits |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | Target weights, quantity increments and the fraction of each weight change to apply |
+| Backtesting 回測積木 | `BLK-BT-*` | Strategy mode, rebalance schedule, fills, costs, slippage, benchmark, parameter domains, workflow and outputs |
+
+Use these IDs in the capability report only. Map each rule to actual schema
+fields and check the operation and usage site in `op-registry-v1.json`.
+Keep `block_kind` as technical metadata. Derive a short
+`platform.display_label` from the strategy concept.
 
 ## Rules
 1. Define calculations in `computed_fields[]` before using them.
 2. Read the generated operation registry and computed-field catalog. Use canonical operation names; do not infer support from memory.
 3. Do not use inline feature nodes.
-4. Treat condition logic, comparators, cross conditions, calendars, fill timing, and strategy templates as separate Strategy Building Block types.
+4. Check each condition, comparator, crossing, calendar and fill rule at its actual usage site. Validate the expanded config when starting from a template.
 5. For any named pattern, custom signal, or undefined setup, ask for observable OHLCV conditions first.
 6. For same-session fills, prove the signal is known before the fill or reject it.
 7. Do not write a runnable config for unsupported behavior.
@@ -125,7 +124,7 @@ Return one verdict before writing any runnable config:
 When an idea needs a missing OP, unsupported pattern/setup, order model, or calendar rule:
 
 1. Return `needs_clarification` if the observable definition, data timing, entry, exit, invalidation, or fill timing is unclear.
-2. Return `unsupported_needs_new_building_block` when no supported OP exists.
+2. For a defined rule that lacks support, return `unsupported_needs_new_building_block`. Report each gap with `missing_drawer` (`DATA`, `FAC`, `RISK`, `SIZE` or `BT`) and a matching `missing_block_id` (`BLK-<drawer>-<specific-rule>`). Mark any proposed ID as proposed and explain the missing behavior or usage site.
 3. Do not write a runnable config until the missing block is implemented and reviewed.
 4. Required implementation deliverables are:
    - registry entry and public op name
@@ -148,6 +147,9 @@ capability_verdict:
 parsed_strategy_intent:
 building_blocks_checked:
 missing_or_ambiguous_items:
+  - missing_drawer:
+    missing_block_id:
+    reason:
 config_status:
 config_paths:
 result_selector_preview:

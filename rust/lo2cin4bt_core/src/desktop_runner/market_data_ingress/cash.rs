@@ -17,7 +17,7 @@ use crate::file_market_data_ingress::CanonicalExecutionRow;
 use crate::market_data_kernel::{
     cash_v3_price_matches_parent, exact_fractional_sixtyfourth_atoms, TableSpec,
 };
-use crate::yahoo_market_data_ingress::{YahooBar, YahooChartPayload};
+use crate::yahoo_market_data_ingress::{YahooBar, YahooChartPayload, YahooChartWindow};
 
 struct Rows {
     spec: TableSpec,
@@ -94,7 +94,10 @@ pub(super) struct StockEvidence<'a> {
     cash: Rows,
     stock: Rows,
     plan: &'a CashPlan,
-    asof: DateTime<Utc>,
+    asof: String,
+    execution_end: DateTime<Utc>,
+    pub(super) required: YahooChartWindow,
+    pub(super) historical: bool,
     deferred: bool,
     parents: Vec<Value>,
     tails: Vec<Value>,
@@ -106,6 +109,7 @@ impl<'a> StockEvidence<'a> {
         stock: &TableSpec,
         plan: &'a CashPlan,
         ingress: &Path,
+        execution: &YahooChartWindow,
     ) -> Result<Self, String> {
         let policy = &plan.capability["stock_price_basis_policy"];
         if policy["provider_quote_basis"] != "provider_split_adjusted"
@@ -115,21 +119,52 @@ impl<'a> StockEvidence<'a> {
             )
             || plan.instrument_terms.as_array().is_none()
         {
-            return Err("Yahoo cash requires provider split-adjusted source terms with retrieval-time binding".into());
+            return Err("Yahoo cash requires provider split-adjusted source terms".into());
         }
+        let date = crate::cash_quantity_contract::stock_basis_date(
+            policy.as_object().ok_or("Missing stock basis policy")?,
+        )
+        .map_err(err)?;
+        let now = Utc::now();
+        let (asof, end_exclusive) = if let Some(date) = date {
+            let end = date
+                .succ_opt()
+                .ok_or("Invalid basis_asof_date")?
+                .and_time(chrono::NaiveTime::MIN)
+                .and_utc();
+            if end < execution.end_exclusive {
+                return Err(format!(
+                    "basis_asof {date} precedes score_end (execution end_exclusive {})",
+                    execution.end_exclusive
+                ));
+            }
+            if date > now.date_naive() || execution.end_exclusive.time() != chrono::NaiveTime::MIN {
+                return Err("historical_cutoff requires a non-future basis_asof_date and daily execution end".into());
+            }
+            (date.to_string(), end)
+        } else {
+            if execution.end_exclusive >= now {
+                return Err(
+                    "Yahoo stock basis tail requires financial end before retrieval".into(),
+                );
+            }
+            (now.to_rfc3339(), now)
+        };
         Ok(Self {
             cash: Rows::new(cash, ingress)?,
             stock: Rows::new(stock, ingress)?,
             plan,
-            asof: Utc::now(),
+            asof,
+            execution_end: execution.end_exclusive,
+            required: YahooChartWindow {
+                start: execution.start,
+                end_exclusive,
+            },
+            historical: date.is_some(),
             deferred: policy["execution_transform"] == "restore_historical_share_units",
             parents: Vec::new(),
             tails: Vec::new(),
         })
-    }
-
-    pub(super) fn asof(&self) -> DateTime<Utc> {
-        self.asof
     }
 
     pub(super) fn receipt(&mut self, receipt: Value, tail: bool) {
@@ -256,10 +291,13 @@ impl<'a> StockEvidence<'a> {
             .collect();
         if dividends.len() != data.dividends.len()
             || splits.len() != data.splits.len()
-            || dividends
-                .keys()
-                .chain(splits.keys())
-                .any(|date| !labels.contains(date))
+            || dividends.keys().chain(splits.keys()).any(|date| {
+                !labels.contains(date)
+                    || parents.as_ref().is_some_and(|rows| {
+                        *date < self.execution_end.date_naive()
+                            && !rows.contains_key(date.to_string().as_str())
+                    })
+            })
         {
             return Err("Yahoo stock actions do not identify unique provider sessions".into());
         }
@@ -267,7 +305,7 @@ impl<'a> StockEvidence<'a> {
             let rows = batch.iter().filter_map(|bar| {
                 let date = bar.timestamp.date_naive();
                 let label = date.to_string();
-                let (id, scope) = if let Some(parents) = &parents {
+                let (id, scope) = if let Some(parents) = parents.as_ref().filter(|_| bar.timestamp < self.execution_end) {
                     (parents.get(label.as_str())?.source_row_id.clone(), "execution_parent")
                 } else {
                     (format!("stock-basis-tail:{sha}:{symbol}:{label}"), "basis_tail")
@@ -277,25 +315,48 @@ impl<'a> StockEvidence<'a> {
                     "source_basis":"provider_split_adjusted","quote_open":open,"quote_high":high,"quote_low":low,
                     "quote_close":close,"quote_volume":volume,"adj_close":adj_close,
                     "dividends":dividends.get(&date).copied().unwrap_or(0.0),"stock_splits":splits.get(&date).copied().unwrap_or(0.0),
-                    "basis_asof":self.asof.to_rfc3339(),"source_input_sha256":sha}))
+                    "basis_asof":self.asof,"source_input_sha256":sha}))
             }).collect::<Vec<_>>();
             self.stock.append(&rows)?;
         }
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Result<(usize, usize, Value), String> {
+    pub(super) fn finish(self, timezone: &str) -> Result<(usize, usize, Value), String> {
         let mut policy = self.plan.capability["stock_price_basis_policy"].clone();
-        policy.as_object_mut().unwrap().remove("basis_asof_policy");
+        let fields = policy.as_object_mut().ok_or("Missing stock basis policy")?;
+        fields.remove("basis_asof_date");
+        let mode = fields
+            .remove("basis_asof_policy")
+            .ok_or("Missing basis_asof_policy")?;
         policy["schema_version"] = json!(if self.deferred {
             "stock_price_basis_policy.v3"
         } else {
             "stock_price_basis_policy.v2"
         });
-        policy["basis_asof"] = json!(self.asof.to_rfc3339());
+        let retrieved = self
+            .tails
+            .last()
+            .or_else(|| self.parents.last())
+            .ok_or("Missing Yahoo acquisition receipt")?;
+        let last = self
+            .execution_end
+            .date_naive()
+            .pred_opt()
+            .ok_or("Invalid score_end")?
+            .to_string();
+        let score_end = self.plan.score_end.as_deref().unwrap_or(&last);
+        policy["basis_asof"] = json!(self.asof);
         policy["source_cache_units"] = json!(self.parents);
-        policy["basis_tail"] =
-            json!({"receipts":self.tails,"retrieved_at_utc":self.asof.to_rfc3339()});
+        policy["basis_tail"] = json!({
+            "basis_asof_policy":mode, "receipts":self.tails,
+            "history_start":self.required.start.to_rfc3339(), "score_end":score_end,
+            "end_exclusive":self.execution_end.to_rfc3339(),
+            "required_end_exclusive":self.required.end_exclusive.to_rfc3339(),
+            "retrieved_at_utc":retrieved["retrieved_at_utc"], "timezone":timezone,
+            "engine_version":env!("CARGO_PKG_VERSION"),
+            "contract_sha256":crate::market_data_kernel::stock_receipts::contract_sha256(),
+        });
         Ok((self.cash.finish()?, self.stock.finish()?, policy))
     }
 }

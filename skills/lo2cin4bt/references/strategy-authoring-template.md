@@ -2,9 +2,21 @@
 
 Use this reference when a user describes a strategy in plain language and asks lo2cin4bt or `lo2cin4` to build it.
 
-Beginner-facing language has one public term: **Strategy Building Blocks**. Broadly, this means repo-supported, tested parts of a strategy, such as data source choices, indicators, conditions, calendar rules, allocation methods, fill timing, cost/slippage assumptions, or validation workflow.
+## Five stages of Strategy Building Blocks
 
-The machine registry currently covers the executable or authoring-op subset of Strategy Building Blocks: `indicator`, `condition_logic`, `condition_comparator`, `cross_condition`, `calendar`, `execution`, and `strategy_template`. Other config sections such as data provider, allocation method, cost model, slippage model, risk, and validation workflow remain `strategy_run` config fields unless they are promoted into the registry with code, tests, and quant safety metadata.
+Work through the five stages in order. The example below separates a
+monthly momentum rule into decisions that can be checked independently.
+
+| Stage | ID family | Example question |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Which assets and closing prices were available at month end? |
+| Factors 因子積木 | `BLK-FAC-*` | Which completed months enter the momentum score and how are assets ranked? |
+| Risk 風控積木 | `BLK-RISK-*` | Are short positions permitted and what exposure limits apply? |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | What weight does each selected asset receive? |
+| Backtesting 回測積木 | `BLK-BT-*` | When can the orders fill, what costs apply and how will the strategy be validated? |
+
+Use `BLK-*` IDs for discussion and capability reports only. Keep the
+actual field names and operation IDs in the config.
 
 Do not tell a beginner that an unsupported indicator, chart pattern, or named setup is runnable just because the idea is common in trading. A strategy is runnable only when the repo has the required Strategy Building Blocks and contracts.
 
@@ -33,15 +45,10 @@ strategy behavior must remain in executable structured fields. Before calling
 the config runnable, derive both the result-selector preview and the complete
 strategy-logic preview from the config itself.
 
-The current `block_kind` taxonomy is:
-
-- `indicator`: computes named numeric values in `computed_fields`
-- `condition_logic`: combines conditions such as all/any/not
-- `condition_comparator`: compares fields, constants, or computed values
-- `cross_condition`: detects current/previous bar crossings
-- `calendar`: creates date/session masks or event sessions
-- `execution`: marks fill timing or accounting semantics
-- `strategy_template`: authoring scaffold that expands into a config, not a runtime result
+For the [technical mapping](strategy-config-fields.md#technical-mapping),
+look up each operation in `app/contracts/generated/op-registry-v1.json`.
+Check its `block_kind` and permitted usage sites. Check config-only
+fields such as risk limits against the schema and native preflight.
 
 ## Capability Verdicts
 
@@ -49,7 +56,7 @@ Return exactly one of these verdicts before writing any runnable config:
 
 - `supported`: Current Strategy Building Blocks and schema contracts cover the request. Required data, fill timing, cost/slippage, benchmark, and validation workflow are known.
 - `needs_clarification`: The request may be supportable, but at least one required item is missing or ambiguous. Ask targeted questions before writing a config.
-- `unsupported_needs_new_building_block`: Current Strategy Building Blocks do not cover the requested behavior, or the user named a complex pattern without a repo-supported observable definition. Do not write a runnable config.
+- `unsupported_needs_new_building_block` applies when a clearly defined rule cannot be expressed with the supported blocks at the required usage site. Do not write a runnable config.
 
 ## First Pass Checklist
 
@@ -98,7 +105,7 @@ Do not skip the observable definition. A pattern name alone is not a Strategy Bu
 
 When the verdict is `unsupported_needs_new_building_block`:
 
-1. State which Strategy Building Block is missing.
+1. For each gap, set `missing_drawer` to `DATA`, `FAC`, `RISK`, `SIZE` or `BT`. Give a specific `missing_block_id` in the matching `BLK-<drawer>-<specific-rule>` family. Mark a new ID as proposed. Describe the missing behavior and the evidence checked.
 2. State that no runnable config will be written.
 3. Ask only for the missing observable definition or implementation constraints needed to design the new block.
 4. Create a bounded implementation plan only when asked.
@@ -130,13 +137,18 @@ capability_verdict: supported | needs_clarification | unsupported_needs_new_buil
 strategy_building_blocks_checked:
 - ...
 missing_or_ambiguous_items:
-- ...
+- missing_drawer: BT
+  missing_block_id: BLK-BT-OPTUNA
+  reason: Proposed ID for an unsupported Optuna search in WFA.
 next_step:
 - ...
 config_status: runnable_config_written | waiting_for_answers | no_runnable_config_until_new_building_block_exists
 evidence_paths:
 - ...
 ```
+
+The Optuna gap illustrates an unsupported request. Replace it with the
+actual gaps. Omit the two ID fields for clarification questions.
 
 For `supported`, `config_status` can be `runnable_config_written` only after the config is actually created or updated.
 

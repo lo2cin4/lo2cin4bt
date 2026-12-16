@@ -2,6 +2,67 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+pub(crate) fn contract_sha256() -> &'static str {
+    static DIGEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use sha2::{Digest, Sha256};
+        let schema = include_bytes!(
+            "../../../../backtester/contracts/runtime/engine-request-v2.schema.json"
+        );
+        format!("{:x}", Sha256::digest(schema))
+    });
+    &DIGEST
+}
+
+pub(crate) fn historical(policy: &Value) -> bool {
+    policy["basis_tail"]["basis_asof_policy"] == "historical_cutoff"
+}
+
+// One request per symbol covers the entire historical range. Never interpret
+// missing legacy tail receipts as proof of a historical cutoff.
+fn validate_historical(policy: &Value, source: &[Value]) -> Result<(), String> {
+    use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+    let tail = &policy["basis_tail"];
+    let instant = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+            .ok_or("Invalid historical stock receipt timestamp")
+    };
+    let after = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<NaiveDate>().ok())
+            .and_then(|d| d.succ_opt())
+            .map(|d| d.and_time(NaiveTime::MIN).and_utc())
+            .ok_or("Invalid historical stock cutoff date")
+    };
+    let start = instant(&tail["history_start"])?;
+    let end = after(&tail["score_end"])?;
+    let required_end = after(&policy["basis_asof"])?;
+    let basis_date = required_end
+        .date_naive()
+        .pred_opt()
+        .ok_or("Invalid required end")?;
+    if start >= end
+        || end > required_end
+        || instant(&tail["end_exclusive"])? != end
+        || instant(&tail["required_end_exclusive"])? != required_end
+        || tail["contract_sha256"] != contract_sha256()
+        || tail["engine_version"] != env!("CARGO_PKG_VERSION")
+        || tail["retrieved_at_utc"]
+            != source.last().ok_or("Missing stock receipt")?["retrieved_at_utc"]
+    {
+        return Err("Historical stock receipt window or engine contract differs".into());
+    }
+    for receipt in source {
+        if instant(&receipt["window"]["start"])? != start
+            || instant(&receipt["window"]["end_exclusive"])? != required_end
+            || instant(&receipt["retrieved_at_utc"])?.date_naive() < basis_date
+        {
+            return Err("Historical stock source receipt does not cover the required range".into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn receipts(policy: &Value) -> Result<Vec<&Value>, String> {
     let source = policy["source_cache_units"]
         .as_array()
@@ -10,18 +71,25 @@ pub(crate) fn receipts(policy: &Value) -> Result<Vec<&Value>, String> {
     let tail = &policy["basis_tail"];
     let ends = match tail.get("receipts") {
         Some(Value::Array(rows))
-            if !rows.is_empty() && tail.get("path").is_none() && tail.get("sha256").is_none() =>
+            if rows.is_empty() == historical(policy)
+                && tail.get("path").is_none()
+                && tail.get("sha256").is_none() =>
         {
+            if historical(policy) {
+                validate_historical(policy, source)?;
+            }
             rows.as_slice()
         }
-        None if policy["schema_version"] == "stock_price_basis_policy.v3" => {
+        None if !historical(policy)
+            && policy["schema_version"] == "stock_price_basis_policy.v3" =>
+        {
             std::slice::from_ref(tail)
         }
         _ => return Err("Invalid stock basis tail receipts".into()),
     };
     let rows: Vec<_> = source.iter().chain(ends).collect();
     for row in &rows {
-        if !row["path"].as_str().is_some_and(|p| !p.is_empty())
+        if row["path"].as_str().is_none_or(|p| p.is_empty())
             || !row["sha256"].as_str().is_some_and(|h| {
                 h.len() == 64
                     && h.bytes()

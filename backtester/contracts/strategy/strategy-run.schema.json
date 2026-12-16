@@ -1102,6 +1102,18 @@
             "execution_timing"
           ],
           "properties": {
+            "stock_price_basis_policy": {
+              "$ref": "#/$defs/stockBasisCutoff"
+            },
+            "instrument_policies": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "stock_price_basis_policy": { "$ref": "#/$defs/stockBasisCutoff" }
+                }
+              }
+            },
             "schema_version": {
               "enum": [
                 "cash_quantity_execution.v3",
@@ -1651,6 +1663,29 @@
     }
   },
   "$defs": {
+    "stockBasisCutoff": {
+      "type": "object",
+      "required": ["schema_version"],
+      "allOf": [
+        {
+          "if": { "properties": { "schema_version": { "enum": ["stock_price_basis_authoring.v1", "stock_price_basis_authoring.v2"] } } },
+          "then": { "required": ["basis_asof_policy"] },
+          "else": { "not": { "required": ["basis_asof_policy"] } }
+        }
+      ],
+      "properties": {
+        "basis_asof_policy": { "enum": ["retrieval_time", "historical_cutoff"] },
+        "basis_asof_date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Inclusive Yahoo daily share-restoration cutoff, on or after score_end."
+        }
+      },
+      "if": { "required": ["basis_asof_policy"], "properties": { "basis_asof_policy": { "const": "historical_cutoff" } } },
+      "then": { "required": ["basis_asof_date"] },
+      "else": { "properties": { "basis_asof_date": false } }
+    },
     "eventWindow": {"type": "object", "properties": {"op": {"const": "target.event_window"}, "missing": {"const": "require_all_inputs"}, "exit_anchor": {"enum": ["entry", "month_end", "announced_end"]}, "restore": {"type":"object","additionalProperties":false,"required":["version","weights"],"properties":{"version":{"const":1},"weights":{"type":"object","minProperties":1,"additionalProperties":{"type":"number","minimum":0,"maximum":1}}}}, "announcements": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["event_id", "published_at", "start", "end"], "properties": {"event_id": {"type": "string", "minLength": 1}, "published_at": {"type": "string", "minLength": 1}, "start": {"type": "string", "minLength": 1}, "end": {"type": "string", "minLength": 1}}}}, "target": {"oneOf": [{"type": "object", "properties": {"weights": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}}, "required": ["weights"], "additionalProperties": false}, {"type": "object", "properties": {"when": {"$ref": "#/$defs/windowPredicate"}, "weights_if_true": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}, "weights_if_false": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}}, "required": ["when", "weights_if_true", "weights_if_false"], "additionalProperties": false}]}}, "required": ["op", "missing", "exit_anchor", "target"], "additionalProperties": false},
     "windowPredicate": {"oneOf": [{"type": "object", "properties": {"all": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/windowPredicate"}}}, "required": ["all"], "additionalProperties": false}, {"type": "object", "properties": {"any": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/windowPredicate"}}}, "required": ["any"], "additionalProperties": false}, {"type": "object", "properties": {"left": {"oneOf": [{"type": "object", "properties": {"value": {"type": "number"}}, "required": ["value"], "additionalProperties": false}, {"type": "object", "properties": {"field": {"type": "string", "minLength": 1}, "symbol": {"type": "string", "minLength": 1}}, "required": ["field"], "additionalProperties": false}]}, "compare": {"enum": ["gt", "ge", "lt", "le", "eq"]}, "right": {"oneOf": [{"type": "object", "properties": {"value": {"type": "number"}}, "required": ["value"], "additionalProperties": false}, {"type": "object", "properties": {"field": {"type": "string", "minLength": 1}, "symbol": {"type": "string", "minLength": 1}}, "required": ["field"], "additionalProperties": false}]}}, "required": ["left", "compare", "right"], "additionalProperties": false}]},
     "dividendSettlementPolicy": {

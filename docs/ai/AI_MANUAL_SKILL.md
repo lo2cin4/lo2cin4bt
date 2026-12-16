@@ -89,6 +89,15 @@ The research index starts at 100. Initial-only weights drift. The index does
 not model a shared cash account or joint fills. Underlying backtest account
 policies are unchanged. A checked example does not certify every default config.
 
+For a matched-frequency zero-interest cash control, use the standalone
+[`periodic-comparison` command](../../rust/lo2cin4bt_core/src/composition/README.md#按交易日收市再平衡及零息現金對照).
+Choose at least two same-currency daily results with NAV at every required
+exchange close. Specify which strategies the control replaces with cash
+and retain at least one invested strategy. Both groups use the same target
+weights and schedule. Cash transfers incur no rebalance fees. Read the
+local receipt for both groups and their differences. The command does
+not add a result to the desktop list.
+
 ## Current Public Contracts
 
 User-facing runnable configs use:
@@ -102,6 +111,22 @@ schema names in beginner or public-facing material.
 
 ## Strategy Building Blocks
 
+Review a strategy in five stages. In the capability report, identify each
+rule by its purpose and name the field or operation that implements it.
+
+| Stage | ID family | What to verify |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Provider, universe, session calendar and when each input was available |
+| Factors 因子積木 | `BLK-FAC-*` | Calculations, signals, eligibility and rankings |
+| Risk 風控積木 | `BLK-RISK-*` | Short permission, exposure limits and gates that can stop orders |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | Target weights, quantity increments and partial adjustments |
+| Backtesting 回測積木 | `BLK-BT-*` | Rebalance schedule, fills, costs, slippage, benchmark and validation workflow |
+
+Keep `BLK-*` IDs in the report. For technical mapping, look up the
+canonical operation, `block_kind` and allowed usage sites in
+[`op-registry-v1.json`](../../app/contracts/generated/op-registry-v1.json).
+Use the schema for settings such as exposure limits.
+
 When the desktop is running, consult
 `GET /api/app/run-center/strategy-capabilities` or use Copilot's
 `lo2cin4bt_strategy_capabilities` tool. Check the intended usage site and
@@ -112,10 +137,12 @@ distinguishes config fields, the optional graph and saved-result diagnostics.
 
 For strategy creation, load
 `skills/lo2cin4bt/references/strategy-authoring-template.md` before
-writing a runnable config. The AI must first decide whether current Strategy
-Building Blocks cover the idea. If they do not, report
-`unsupported_needs_new_building_block` and stop before producing a runnable
-config.
+writing a runnable config. If a rule is ambiguous, return `needs_clarification`
+and ask for the missing detail. If a defined rule lacks support, return
+`unsupported_needs_new_building_block` and produce no runnable config.
+For each gap, give `missing_drawer` (`DATA`, `FAC`, `RISK`, `SIZE` or `BT`),
+a matching `missing_block_id` and the reason. For example, an unsupported
+Optuna search in WFA would use `BT` and the proposed ID `BLK-BT-OPTUNA`.
 
 When the strategy is supported, the AI must apply
 `skills/lo2cin4bt/references/strategy-identity-and-summary.md`. It writes the
@@ -163,6 +190,12 @@ The current mental model is simple:
    file in `workspace/indicators/custom/`. See [formula examples](../../Troubleshooting.md#formula-indicators).
 
 ## Time And Data Contract
+
+For [Yahoo daily stock restoration](../backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff),
+use `basis_asof_policy: historical_cutoff` with an inclusive `basis_asof_date`.
+Verify the last scoring date, the basis cutoff and `retrieved_at_utc` separately
+in the sealed evidence. A cutoff limits which observations and actions enter
+validation. It cannot prove what Yahoo published on that date.
 
 - Runnable configs express timestamp and bar semantics through typed
   `data.bar_time` plus execution/decision stream bindings. Do not teach the

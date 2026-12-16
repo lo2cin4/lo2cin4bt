@@ -32,8 +32,8 @@ use crate::parquet_market_data_ingress::{
     run_parquet_market_data_ingress_with_checkpoint, ParquetMarketDataIngressInput,
 };
 use crate::yahoo_market_data_ingress::{
-    decode_yahoo_chart_payload, fetch_with_retry, validate_yahoo_symbol, YahooChartTransport,
-    YahooChartWindow, YahooNullBarPolicy, YahooReqwestTransport, YAHOO_CONNECTOR_ID,
+    decode_yahoo_chart_payload, decode_yahoo_stock_payload, fetch_with_retry, validate_yahoo_symbol, YahooChartTransport,
+    YahooChartError, YahooChartWindow, YahooNullBarPolicy, YahooReqwestTransport, YAHOO_CONNECTOR_ID,
 };
 
 mod cash;
@@ -69,6 +69,7 @@ struct IngressPlan {
 struct CashPlan {
     capability: Value,
     instrument_terms: Value,
+    score_end: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -266,7 +267,6 @@ pub(crate) fn run(
     execute(plan, canceled, progress, transport.as_mut(), true)
 }
 
-#[cfg(test)]
 pub(super) fn run_with_yahoo_transport(
     payload: Value,
     canceled: &dyn Fn() -> bool,
@@ -335,10 +335,21 @@ fn yahoo_execution(
         .end_exclusive
         .timestamp_nanos_opt()
         .ok_or("Yahoo Finance window overflow")?;
+    // A historical fetch spans both windows. Only execution parents can reach
+    // the simulation, while the original response binds all required actions.
+    let historical = stock.as_ref().is_some_and(|s| s.historical);
+    let fetch_window = stock.as_ref().filter(|s| s.historical)
+        .map_or(&input.window, |s| &s.required).clone();
+    let required_end = fetch_window.end_exclusive.timestamp_nanos_opt()
+        .ok_or("Yahoo Finance required window overflow")?;
+    let missing_bar = |symbol: &str, label: &str| -> String {
+        format!("yahoo_required_bar_missing_fields: symbol={symbol} date={label} missing_fields=[open, high, low, close, volume, adjclose] required_range={}..{} (end exclusive)",
+            fetch_window.start.date_naive(), fetch_window.end_exclusive.date_naive())
+    };
     let expected_labels: Vec<_> = input
         .sessions
         .iter()
-        .filter(|(_, (open, _))| (start..end).contains(open))
+        .filter(|(_, (open, _))| (start..required_end).contains(open))
         .map(|(label, _)| label.as_str())
         .collect();
     for (index, symbol) in stream.symbols.iter().enumerate() {
@@ -347,18 +358,28 @@ fn yahoo_execution(
         let (response, _) = fetch_with_retry(
             transport,
             &symbol,
-            &input.window,
+            &fetch_window,
             "1d",
             input.max_attempts,
             sleep_enabled,
         )
         .map_err(err)?;
+        let retrieved_at = Utc::now();
         let sha = format!("{:x}", Sha256::digest(response.body.as_bytes()));
         source_hashes.push(json!({"symbol":symbol,"content_hash":format!("sha256:{sha}")}));
         // A common start can align different histories only after every row has passed validation.
-        let data =
-            decode_yahoo_chart_payload(&response.body, &symbol, YahooNullBarPolicy::RejectAnyNull)
-                .map_err(err)?;
+        let data = match &stock {
+            Some(stock) => decode_yahoo_stock_payload(&response.body, &symbol, &stock.required, historical),
+            None => decode_yahoo_chart_payload(&response.body, &symbol, YahooNullBarPolicy::RejectAnyNull),
+        }.map_err(|error| match (error, expected_labels.first()) {
+            (YahooChartError::EmptyBars, Some(label)) if historical => missing_bar(&symbol, label),
+            (error, _) => err(error),
+        })?;
+        if historical && input.sessions.values().any(|(open, close)| {
+            (start..required_end).contains(open) && Utc.timestamp_nanos(*close) > retrieved_at
+        }) {
+            return Err(format!("historical_cutoff includes an unclosed session for {symbol}"));
+        }
         if data.meta.exchange_timezone_name.as_deref() != Some(stream.timezone.as_str()) {
             return Err(
                 "Yahoo Finance exchange timezone differs from the compiled calendar".into(),
@@ -377,16 +398,16 @@ fn yahoo_execution(
                     index,
                     false,
                     &symbol,
-                    &input.window,
-                    &response.body,
-                    &sha,
+                    &fetch_window,
+                    (&response.body, &sha),
+                    retrieved_at,
                 )?,
                 false,
             );
         }
         downloads.push((symbol, data, sha));
     }
-    let common_start = if input.common_available {
+    let common_start = if input.common_available && !historical {
         downloads
             .iter()
             .map(|(_, data, _)| {
@@ -413,7 +434,7 @@ fn yahoo_execution(
             check_cancel(input.canceled)?;
             let mut rows = Vec::with_capacity(chunk.len());
             for bar in chunk {
-                if bar.timestamp < input.window.start || bar.timestamp >= input.window.end_exclusive
+                if bar.timestamp < fetch_window.start || bar.timestamp >= fetch_window.end_exclusive
                 {
                     return Err("Yahoo Finance returned a bar outside the requested window".into());
                 }
@@ -433,6 +454,10 @@ fn yahoo_execution(
                     return Err(
                         "Yahoo Finance bar timestamp differs from the official session".into(),
                     );
+                }
+                labels.push(label);
+                if instant >= end {
+                    continue;
                 }
                 let (ratio, close) = if stock.is_none()
                     && stream.price_basis == BarPriceBasisV1::SplitDividendAdjusted
@@ -457,24 +482,24 @@ fn yahoo_execution(
                     close,
                     volume: bar.volume,
                 });
-                labels.push(label);
             }
             source_rows.extend(rows);
         }
         if labels != expected_labels {
+            let missing = expected_labels.iter().find(|label| labels.binary_search_by(|s| s.as_str().cmp(label)).is_err());
+            if let Some(date) = missing.filter(|_| historical) {
+                return Err(missing_bar(&symbol, date));
+            }
             return Err("Yahoo Finance session coverage differs from the compiled calendar".into());
         }
         if let Some(stock) = stock.as_deref_mut() {
             stock.append_parent(&data, &source_rows, &sha)?;
+        }
+        if let Some(stock) = stock.as_deref_mut().filter(|s| !s.historical) {
             let window = YahooChartWindow {
                 start: input.window.end_exclusive,
-                end_exclusive: stock.asof(),
+                end_exclusive: stock.required.end_exclusive,
             };
-            if window.start >= window.end_exclusive {
-                return Err(
-                    "Yahoo stock basis tail requires financial end before retrieval".into(),
-                );
-            }
             check_cancel(input.canceled)?;
             let (response, _) = fetch_with_retry(
                 transport,
@@ -485,12 +510,9 @@ fn yahoo_execution(
                 sleep_enabled,
             )
             .map_err(err)?;
-            let tail = decode_yahoo_chart_payload(
-                &response.body,
-                &symbol,
-                YahooNullBarPolicy::RejectAnyNull,
-            )
-            .map_err(err)?;
+            let retrieved_at = Utc::now();
+            let tail = decode_yahoo_stock_payload(&response.body, &symbol, &stock.required, false)
+                .map_err(err)?;
             if tail.meta.exchange_timezone_name.as_deref() != Some(stream.timezone.as_str())
                 || tail.bars.iter().any(|bar| {
                     bar.timestamp < window.start || bar.timestamp >= window.end_exclusive
@@ -508,8 +530,8 @@ fn yahoo_execution(
                     true,
                     &symbol,
                     &window,
-                    &response.body,
-                    &sha,
+                    (&response.body, &sha),
+                    retrieved_at,
                 )?,
                 true,
             );
@@ -537,8 +559,8 @@ fn save_chart_receipt(
     tail: bool,
     symbol: &str,
     window: &YahooChartWindow,
-    body: &str,
-    sha: &str,
+    (body, sha): (&str, &str),
+    retrieved_at: DateTime<Utc>,
 ) -> Result<Value, String> {
     use std::io::Write;
     let name = format!(
@@ -550,6 +572,7 @@ fn save_chart_receipt(
     file.sync_all().map_err(err)?;
     Ok(
         json!({"path":name,"media_type":"application/json","sha256":sha,"symbol":symbol,
+        "retrieved_at_utc":retrieved_at.to_rfc3339(),
         "window":{"start":window.start.to_rfc3339(),"end_exclusive":window.end_exclusive.to_rfc3339()},
         "provider_parameters":{"interval":"1d","events":"div,splits","includeAdjustedClose":true}}),
     )
@@ -677,7 +700,7 @@ fn execute(
             request["symbols"] = json!(stream.symbols);
             request["execution_stream"] = execution_stream;
             request["session_model"] = session_model;
-            request["session_window_authority"] = serde_json::to_value(&authority).map_err(err)?;
+            request["session_window_authority"] = serde_json::to_value(authority).map_err(err)?;
             request["ingress_path"] = json!(execution_path);
             request["batch_rows"] = json!(plan.batch_rows);
             request["connector_id"] = json!(connector);
@@ -807,7 +830,7 @@ fn execute(
                 &manifest.tables.stock_basis_action_evidence,
             ) {
                 (Some(plan), Some(cash), Some(stock)) => {
-                    Some(cash::StockEvidence::new(cash, stock, plan, &ingress)?)
+                    Some(cash::StockEvidence::new(cash, stock, plan, &ingress, &window)?)
                 }
                 (None, None, None) => None,
                 _ => return Err("Yahoo cash evidence plan and stock sidecar differ".into()),
@@ -831,7 +854,7 @@ fn execute(
                 stock.as_mut(),
             )?;
             if let Some(stock) = stock {
-                let (cash_count, stock_count, binding) = stock.finish()?;
+                let (cash_count, stock_count, binding) = stock.finish(&stream.timezone)?;
                 let cash_table = manifest
                     .tables
                     .cash_execution_evidence

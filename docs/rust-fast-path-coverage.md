@@ -16,6 +16,7 @@ v3.0.0 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版�
 | [Backtest](../rust/lo2cin4bt_core/src/desktop_runner/backtest.rs) | Single runs and parameter matrices share signal, ranking, allocation, calendar, accounting, validation, metric and chart logic. |
 | [WFA](../rust/lo2cin4bt_core/src/desktop_runner/wfa.rs) | Grid selection in training windows with paired out-of-sample testing, or fixed-rule rolling validation. |
 | [Compositions](../desktop/src-tauri/src/scheduler/composition.rs) and [selected replay](../rust/lo2cin4bt_core/src/desktop_runner/selected_replay.rs) | Combine compatible saved candidates or replay an eligible summary from its sealed inputs. |
+| [Periodic comparison](../rust/lo2cin4bt_core/src/composition/README.md#按交易日收市再平衡及零息現金對照) | The standalone `periodic-comparison` command rebalances daily strategies at exchange closes. The control replaces selected strategies with zero-interest cash at the same target weights and frequency. Only cash movements are fee-exempt during rebalancing. |
 | [Benchmark Catalog](../desktop/src-tauri/src/benchmark_catalog.rs) | Native catalogue queries and [certified import](../desktop/src-tauri/src/benchmark_catalog/import.rs). |
 | [AI Copilot](../desktop/src-tauri/src/copilot.rs) | Bring your own key, discover models from the selected endpoint and save keys locally with Windows DPAPI encryption. |
 | [Screenshots](../desktop/src-tauri/src/screenshots/) | Rust controls Edge over CDP, with Chrome fallback and `LO2CIN4BT_BROWSER_EXE` override. |
@@ -31,6 +32,24 @@ and related capabilities, then put each fragment in its designated
 with `lo2cin4bt_validate_config`. The [native preflight](../rust/lo2cin4bt_core/src/preflight/)
 checks the account, workflow, timing and permitted use of each operation.
 Execution also checks the data and its availability.
+
+Use five stages to describe the strategy. The ID families below group
+requirements for review. Map them to schema fields or registry operations
+before validation. The registry's `block_kind` is technical metadata.
+
+| Stage | ID family | Example of native coverage |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | [Yahoo daily stock basis](backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff) records the historical cutoff separately from retrieval time. |
+| Factors 因子積木 | `BLK-FAC-*` | `indicator.calendar_return` computes a score from completed months. `cross_section.rank` ranks assets on the same date. |
+| Risk 風控積木 | `BLK-RISK-*` | Short positions require compatible permissions, exposure limits and an eligible account. |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | Capped inverse volatility determines target weights. Partial adjustment determines how far positions move toward them. |
+| Backtesting 回測積木 | `BLK-BT-*` | The schedule, execution price, cost model and workflow determine when orders fill and how results are evaluated. |
+
+When a defined requirement is unsupported, report
+`unsupported_needs_new_building_block` without a runnable config. Identify
+each gap with `missing_drawer` (`DATA`, `FAC`, `RISK`, `SIZE` or `BT`) and
+a matching `missing_block_id` (`BLK-<drawer>-<specific-rule>`). Mark proposed
+IDs explicitly and cite the unsupported field or usage site.
 
 | Research question | Blocks and limits |
 | --- | --- |

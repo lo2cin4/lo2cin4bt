@@ -239,6 +239,11 @@ fn market_data_command(args: &[String]) -> Result<(), String> {
             ).map_err(|e| e.to_string())?;
             serde_json::to_value(study).map_err(|e| e.to_string())?
         }
+        ["periodic-comparison", repo, request, receipt] => {
+            lo2cin4bt_core::composition_files::run_periodic_files(
+                repo.as_ref(), request.as_ref(), receipt.as_ref(), &|| false,
+            )?
+        }
         ["plan-wfa", root, wrapper, timeline] => {
             let data = std::fs::read(timeline).map_err(|error| error.to_string())?;
             let timeline = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
@@ -310,6 +315,7 @@ const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_servic
     ml-alpha --demo <btc|etfs> <fresh-study-directory>\n\
     ml-alpha <research.json> <signal-directory>\n\
     plan-wfa <repository-root> <wrapper.json> <evaluation-timeline.json>\n\
+    periodic-comparison <repository-root> <request.json> <receipt.json>\n\
     static-calendar <calendar-id> <first-date> <last-date-inclusive>\n\
     yahoo-ingress <symbol> <interval> <start-rfc3339> <end-exclusive-rfc3339> \
     <source-identity> <output.parquet> [--skip-all-null-placeholders]";

@@ -25,7 +25,7 @@ pub(super) fn validate(input: &CompositionInput) -> Result<(), CompositionError>
             .map(|s| s.weight_bps)
             .collect::<Vec<_>>(),
     )?;
-    validate_sources(input)
+    validate_sources(&input.sources)
 }
 
 /// Shared metadata-only preflight, also used before any saved table is opened.
@@ -36,14 +36,7 @@ pub fn validate_controls(
     if config.schema_version != CONTRACT {
         return Err(invalid("unsupported schema_version"));
     }
-    if weights.is_empty() || weights.len() > MAX_SOURCES {
-        return Err(invalid("source count must be 1..32"));
-    }
-    if weights.iter().map(|w| u64::from(*w)).sum::<u64>() != 10_000 || weights.contains(&0) {
-        return Err(invalid(
-            "positive active weights must sum to exactly 10000 bps",
-        ));
-    }
+    validate_weights(weights)?;
     if config.rebalance_fee_bps >= 10_000
         || !config.risk_free_rate_annual.is_finite()
         || config.risk_free_rate_annual <= -1.0
@@ -74,15 +67,27 @@ pub fn validate_controls(
     Ok(())
 }
 
-fn validate_sources(input: &CompositionInput) -> Result<(), CompositionError> {
-    let count: usize = input.sources.iter().map(|s| s.observations.len()).sum();
+pub(super) fn validate_weights(weights: &[u32]) -> Result<(), CompositionError> {
+    if weights.is_empty() || weights.len() > MAX_SOURCES {
+        return Err(invalid("source count must be 1..32"));
+    }
+    if weights.iter().map(|w| u64::from(*w)).sum::<u64>() != 10_000 || weights.contains(&0) {
+        return Err(invalid(
+            "positive active weights must sum to exactly 10000 bps",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_sources(sources: &[StrategySource]) -> Result<(), CompositionError> {
+    let count: usize = sources.iter().map(|s| s.observations.len()).sum();
     if count > MAX_SOURCE_POINTS {
         return Err(invalid(
             "complete source observations exceed resource budget",
         ));
     }
     let mut identities = HashSet::new();
-    for source in &input.sources {
+    for source in sources {
         let identity = &source.identity;
         let fail = |message: &str| CompositionError::Source {
             source_id: format!("{} / {}", identity.run_id, identity.candidate_id),
