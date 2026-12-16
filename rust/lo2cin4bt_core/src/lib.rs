@@ -81,6 +81,7 @@ mod cross_sectional;
 pub mod panel_pit;
 pub mod pit_pipeline;
 pub mod factor_store;
+pub mod factor_eval;
 pub mod execution_policy;
 pub mod session_labels;
 mod session_progress;
