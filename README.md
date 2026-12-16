@@ -6,7 +6,7 @@
 
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-[下載 Windows x64 免安裝版 · v2.5.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip) · [快速開始](#快速開始) · [English](README.en.md)
+[下載 Windows x64 免安裝版 · v2.5.1](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.1/lo2cin4bt-v2.5.1-windows-x64.zip) · [快速開始](#快速開始) · [English](README.en.md)
 
 # lo2cin4bt
 
@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 用自然語言描述交易策略，讓 AI 協助建立回測設定。lo2cin4bt 的 Rust 引擎在本機執行回測，你可以在桌面上比較參數、檢驗策略在不同時期的表現，並分析多個策略組合後的回報與風險。
 
-**v2.5.0 的回測引擎與桌面閘道採用 100% 純 Rust。** Windows x64 免安裝版已包含編譯好的 React 介面，解壓縮後即可使用，毋須安裝 Python 或 Node.js。
+**v2.5.1 的回測引擎與桌面閘道採用 100% 純 Rust。** Windows x64 免安裝版已包含編譯好的 React 介面，解壓縮後即可使用，毋須安裝 Python 或 Node.js。
 
 ## 可組合的策略積木
 
@@ -71,6 +71,8 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 選擇已儲存的策略，設定各自的資金比例和再平衡方式，比較組合與單一策略的回報和風險。
 
+v2.5.1 另提供[定期再平衡對照指令](docs/ai/AI_MANUAL_SKILL.md#periodic-rebalancing-with-a-matched-cash-control)。對照組把指定策略換成零息現金，兩組按相同目標權重及交易日曆，每季、每年或在指定交易日收市時再平衡。現金調撥免手續費。
+
 #### 策略相關性矩陣
 
 組合至少兩個相容策略後，可在結果中切換**三種互動熱力圖**。將游標移到任一格，即可查看兩個策略的名稱及相關係數。
@@ -101,13 +103,15 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 富途和盈透證券只用於讀取行情，須具備相應的數據權限。
 
+Yahoo 股票日線可用 [`historical_cutoff`](docs/backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff) 固定核對價格及公司行動的截止日。快照分別記錄評分末日、截止日、實際擷取時間及來源雜湊，方便核對本次取得的資料。快照無法證明 Yahoo 在歷史當日公布的內容。
+
 桌面版與 `--research` 命令列均可透過 [`data.sealed_bundle_reuse`](docs/backtest-config-and-contracts.md#reuse-sealed-market-data-offline) 100% 離線驗證並重用先前封存的 MDBv3 市場數據包，若偵測到竄改即停止執行。
 
 ## 快速開始
 
 **Windows 10／11 x64** · 免安裝 · 暫未提供 macOS 版
 
-1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
+1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.1/lo2cin4bt-v2.5.1-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
 2. 開啟解壓後的資料夾，雙擊第一層的 **`lo2cin4bt.exe`**，保留同一資料夾的其他檔案。
 3. 在「執行中心 → 內置」勾選 **QQQ | Daily SMA Cross | yfinance**，按「執行回測批次」。完成後按「開啟策略表現」。
 

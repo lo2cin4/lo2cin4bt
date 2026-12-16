@@ -14,7 +14,7 @@ pub(crate) enum Failure {
 }
 
 const EXTENSION_MESSAGE: &str = "Custom Python indicator extensions were retired in v2.4.0. Use Pure Rust Formula indicators (workspace/indicators/custom/*.json or an inline formula).";
-const WORKFLOW_MESSAGE: &str = "This workflow is unavailable in Pure Rust v2.5.0. Use single_backtest or parameter_matrix, or submit a wfa_run wrapper.";
+const WORKFLOW_MESSAGE: &str = "This workflow is unavailable in Pure Rust v2.5.1. Use single_backtest or parameter_matrix, or submit a wfa_run wrapper.";
 
 // Inspect executable references only. Notes and other free text are not indicator requests.
 fn requests_extension(value: &Value) -> bool {

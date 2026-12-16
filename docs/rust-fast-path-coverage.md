@@ -1,15 +1,15 @@
 # Native Rust coverage · 原生 Rust 覆蓋範圍
 
-In v2.5.0 the engine and desktop gateway are 100% pure Rust. The
+In v2.5.1 the engine and desktop gateway are 100% pure Rust. The
 [Windows x64 ZIP](INSTALL.md#windows-portable-zip-path-a) includes the
 compiled TypeScript/React UI. The app runs without Python or Node.js.
 Unsupported requests return an error.
 
-v2.5.0 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版內含編譯好的 TypeScript 與 React 介面，毋須安裝 Python 或 Node.js。無法執行的要求會直接回報錯誤。
+v2.5.1 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版內含編譯好的 TypeScript 與 React 介面，毋須安裝 Python 或 Node.js。無法執行的要求會直接回報錯誤。
 
 ## Desktop and engine
 
-| Surface | Native support in v2.5.0 |
+| Surface | Native support in v2.5.1 |
 | --- | --- |
 | [Desktop gateway](../desktop/src-tauri/src/gateway.rs) | Local HTTP API, capability discovery, job scheduling and result reads. |
 | [Bundled catalogue](../backtester/contracts/strategy/examples/) | Run Center reads 11 `strategy_run` examples and 11 `wfa_run` wrappers. Each run requires access to its declared data sources. |
@@ -32,13 +32,24 @@ with `lo2cin4bt_validate_config`. The [native preflight](../rust/lo2cin4bt_core/
 checks the account, workflow, timing and permitted use of each operation.
 Execution also checks the data and its availability.
 
-| Research question | Blocks and limits |
-| --- | --- |
-| Which signal applies while invested? | [Stateful entry and exit](backtest-config-and-contracts.md#single-asset-cash-signals-at-the-next-open) supports minimum holding time from the fill, fractional target exposure, completed weekly signals on daily sessions and timed hold extensions without pyramiding. |
-| Can a separate reference trigger a timed position? | On [daily portfolio weights](backtest-config-and-contracts.md#daily-portfolio-weight-accounts), `FirstBreakout` observes a reference close or named formula. `FixedExpiry` schedules entry and exit. The ACT/360 yield proxy provides a synthetic price series on compatible inputs. |
-| How should a portfolio select and weight assets? | [Daily cross-sectional ranks](backtest-config-and-contracts.md#scheduled-cross-sectional-portfolios) support two-sided percentages, reference-subset breakpoints, two overlapping rankings, market-cap and score weights, capped inverse volatility, long-only Ledoit–Wolf maximum-Sharpe sizing and forced quarter-start rebalancing. Check the sizing audit for any fallback or cap adjustment. |
-| What information was available at the decision close? | [`panel_pit.v1`](backtest-config-and-contracts.md#point-in-time-panels-and-historical-universe-constituents) checks revision timing and Historical Universe Constituents from supplied data. The [B3 calendar](backtest-config-and-contracts.md#b3-regular-cash-equities) covers regular equity sessions for 2016–2026 in `America/Sao_Paulo` under `XBSP`. |
-| How are entries, fills and changes in weights modeled? | [Overlapping directional tranches](backtest-config-and-contracts.md#independent-event-lots) use a daily stock margin account. [Liquidity price impact and partial rebalancing](backtest-config-and-contracts.md#liquidity-costs-and-gradual-rebalancing) use prior completed trading sessions and actual holdings respectively. |
+Use five stages to describe a strategy. The [technical mapping](../skills/lo2cin4bt/references/strategy-config-fields.md#five-stages-of-strategy-building-blocks)
+connects each stage to config fields and the registry's `block_kind` values.
+Keep the original JSON and operation names. The prefixes are for authoring
+reports only.
+
+| Stage | ID pattern | Examples and limits |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | [`panel_pit.v1`](backtest-config-and-contracts.md#point-in-time-panels-and-historical-universe-constituents) checks revision timing and Historical Universe Constituents from supplied data. The [B3 calendar](backtest-config-and-contracts.md#b3-regular-cash-equities) covers regular equity sessions for 2016–2026 in `America/Sao_Paulo` under `XBSP`. |
+| Factors 因子積木 | `BLK-FAC-*` | [Stateful entry and exit](backtest-config-and-contracts.md#single-asset-cash-signals-at-the-next-open) can use completed weekly signals on daily sessions and count holding time from the actual fill. On [daily portfolio weights](backtest-config-and-contracts.md#daily-portfolio-weight-accounts), `FirstBreakout` observes a reference close or named formula and `FixedExpiry` schedules entry and exit. |
+| Risk 風控積木 | `BLK-RISK-*` | Check short permission, exposure limits and the action on a drawdown breach under [`risk`](../skills/lo2cin4bt/references/strategy-config-fields.md#risk-gates). Confirm that the selected account and workflow admit the rule. |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | [Daily cross-sectional portfolios](backtest-config-and-contracts.md#scheduled-cross-sectional-portfolios) support two-sided ranks, reference-subset breakpoints, overlapping rankings, market-cap and score weights, capped inverse volatility, long-only Ledoit–Wolf maximum-Sharpe sizing and forced quarter-start rebalancing. Check the sizing audit for fallback or cap adjustments. |
+| Backtesting 回測積木 | `BLK-BT-*` | [Overlapping directional tranches](backtest-config-and-contracts.md#independent-event-lots) use a daily stock margin account. [Liquidity price impact and partial rebalancing](backtest-config-and-contracts.md#liquidity-costs-and-gradual-rebalancing) use prior completed trading sessions and actual holdings respectively. A compatible ACT/360 yield proxy supplies synthetic prices. |
+
+For a confirmed gap, report `unsupported_needs_new_building_block` with
+`missing_drawer` (prefix without `-*`), `missing_block_id` (proposed ID with
+that prefix) and the missing behavior. Follow the [unsupported example](../skills/lo2cin4bt/references/strategy-authoring-template.md#safe-unsupported-flow)
+and stop before writing a runnable config. Saved-result diagnostics such as
+the correlation matrix cannot be used as strategy operations.
 
 The optional [`strategy_blocks` v1 graph](../rust/lo2cin4bt_core/src/strategy_compiler/blocks.rs)
 accepts only `bar.close`, `indicator.sma`, `indicator.volatility`,

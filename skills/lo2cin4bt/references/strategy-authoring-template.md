@@ -2,11 +2,22 @@
 
 Use this reference when a user describes a strategy in plain language and asks lo2cin4bt or `lo2cin4` to build it.
 
-Beginner-facing language has one public term: **Strategy Building Blocks**. Broadly, this means repo-supported, tested parts of a strategy, such as data source choices, indicators, conditions, calendar rules, allocation methods, fill timing, cost/slippage assumptions, or validation workflow.
+## Five stages of strategy building blocks
 
-The machine registry currently covers the executable or authoring-op subset of Strategy Building Blocks: `indicator`, `condition_logic`, `condition_comparator`, `cross_condition`, `calendar`, `execution`, and `strategy_template`. Other config sections such as data provider, allocation method, cost model, slippage model, risk, and validation workflow remain `strategy_run` config fields unless they are promoted into the registry with code, tests, and quant safety metadata.
+Walk through the five drawers in order. For a moving average crossover, ask
+the following questions before choosing a template.
 
-Do not tell a beginner that an unsupported indicator, chart pattern, or named setup is runnable just because the idea is common in trading. A strategy is runnable only when the repo has the required Strategy Building Blocks and contracts.
+| Drawer | ID pattern | What to establish |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Which assets, provider and completed bars are available at decision time? |
+| Factors 因子積木 | `BLK-FAC-*` | Which averages cross, in which direction, and after what warmup? |
+| Risk 風控積木 | `BLK-RISK-*` | Which exposure or drawdown limits can override the signal? |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | What fraction of capital is invested and when is it reset? |
+| Backtesting 回測積木 | `BLK-BT-*` | Which account, fill time, fees, slippage, benchmark and workflow apply? |
+
+Use the [field mapping](strategy-config-fields.md#five-stages-of-strategy-building-blocks)
+to translate each answer into supported fields. Keep the prefixes in the
+authoring report only. A familiar strategy name alone cannot establish support.
 
 ## Two-Layer Authoring Model
 
@@ -33,15 +44,11 @@ strategy behavior must remain in executable structured fields. Before calling
 the config runnable, derive both the result-selector preview and the complete
 strategy-logic preview from the config itself.
 
-The current `block_kind` taxonomy is:
-
-- `indicator`: computes named numeric values in `computed_fields`
-- `condition_logic`: combines conditions such as all/any/not
-- `condition_comparator`: compares fields, constants, or computed values
-- `cross_condition`: detects current/previous bar crossings
-- `calendar`: creates date/session masks or event sessions
-- `execution`: marks fill timing or accounting semantics
-- `strategy_template`: authoring scaffold that expands into a config, not a runtime result
+For technical mapping, check `block_kind` and `usage_sites` in
+`app/contracts/generated/op-registry-v1.json`. For example, both
+`indicator.sma` (`indicator`) and `cross_up` (`cross_condition`) belong to
+Factors. Keep the original operation names in JSON. Validate schema fields
+such as `risk.max_drawdown` directly even when they have no registry entry.
 
 ## Capability Verdicts
 
@@ -49,7 +56,7 @@ Return exactly one of these verdicts before writing any runnable config:
 
 - `supported`: Current Strategy Building Blocks and schema contracts cover the request. Required data, fill timing, cost/slippage, benchmark, and validation workflow are known.
 - `needs_clarification`: The request may be supportable, but at least one required item is missing or ambiguous. Ask targeted questions before writing a config.
-- `unsupported_needs_new_building_block`: Current Strategy Building Blocks do not cover the requested behavior, or the user named a complex pattern without a repo-supported observable definition. Do not write a runnable config.
+- `unsupported_needs_new_building_block`: The requested behavior is defined and cannot be expressed with supported fields and operations. Do not write a runnable config.
 
 ## First Pass Checklist
 
@@ -98,13 +105,23 @@ Do not skip the observable definition. A pattern name alone is not a Strategy Bu
 
 When the verdict is `unsupported_needs_new_building_block`:
 
-1. State which Strategy Building Block is missing.
+1. Identify each gap with its drawer prefix in `missing_drawer` and a proposed, specific `missing_block_id` starting with the same prefix. Explain what the current fields and operations cannot express.
 2. State that no runnable config will be written.
 3. Ask only for the missing observable definition or implementation constraints needed to design the new block.
 4. Create a bounded implementation plan only when asked.
 5. Implement the new block only inside an approved coding task with registry entry, runtime implementation, schema/validator coverage, oracle/golden tests, docs/examples, and quant safety metadata.
 
-AI writes no runnable config until building block registry entry + implementation + tests + docs/examples + quant safety metadata exist.
+For example, a requirement for rolling Kendall rank correlation would produce
+the following report. The proposed ID is local to the report. Repeat the pair
+and reason for each additional gap.
+
+```yaml
+capability_verdict: unsupported_needs_new_building_block
+missing_drawer: BLK-FAC
+missing_block_id: BLK-FAC-ROLLING-KENDALL-TAU
+reason: The registered rolling correlation does not offer Kendall's tau.
+config_status: no_runnable_config_until_new_building_block_exists
+```
 
 Quant safety metadata must at least document observation time, data availability time, earliest trade time, lookback/warmup, fill policy, missing-data handling, and WFA train/OOS behavior.
 
@@ -127,7 +144,7 @@ Use this structure for strategy authoring replies:
 
 ```text
 capability_verdict: supported | needs_clarification | unsupported_needs_new_building_block
-strategy_building_blocks_checked:
+building_blocks_checked:
 - ...
 missing_or_ambiguous_items:
 - ...

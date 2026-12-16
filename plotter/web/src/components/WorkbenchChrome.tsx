@@ -122,7 +122,7 @@ export function WorkbenchChrome({
               setMenuOpen(false)
             }}>{zh ? '語言 · English' : 'Language · 繁體中文'}</button>
             {menuError && <span role="alert">{menuError}</span>}
-            <small>lo2cin4bt v2.5.0 · Pure Rust Core</small>
+            <small>lo2cin4bt v2.5.1 · Pure Rust Core</small>
           </div>
         )}
       </div>

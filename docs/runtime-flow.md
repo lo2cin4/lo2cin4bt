@@ -1,6 +1,6 @@
 # Runtime flow · 執行流程
 
-Both the v2.5.0 portable ZIP and a source build run the same Rust/Tauri
+Both the v2.5.1 portable ZIP and a source build run the same Rust/Tauri
 gateway and Rust engine. The TypeScript/React interface runs in WebView2.
 No Python worker or Python fallback exists.
 

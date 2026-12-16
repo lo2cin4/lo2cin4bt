@@ -31,7 +31,7 @@ is helping with this repository.
   For Yahoo daily bars add `--through YYYY-MM-DD` with the requested inclusive last day.
   Set `data.end_date` to the following calendar day. Verify actual dates before submitting WFA.
 
-- Launch the extracted v2.5.0 Windows x64 ZIP with `.\lo2cin4bt.exe`.
+- Launch the extracted v2.5.1 Windows x64 ZIP with `.\lo2cin4bt.exe`.
   Keep `engine_service_cli.exe` beside it. Both the gateway and the engine
   are pure Rust. The interface uses TypeScript and React.
 - For a Windows source checkout, follow [the build guide](docs/INSTALL.md#building-from-source-path-b).

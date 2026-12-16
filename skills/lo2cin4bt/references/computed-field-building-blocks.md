@@ -1,15 +1,24 @@
-# 計算欄位積木總表
+# 因子積木的計算欄位與運算對照
 
-版本：1.0
-更新日期：2026-12-06
+## 五個策略編寫階段
 
-## 用途
+1. **數據積木**（`BLK-DATA-*`）確認來源、交易日、歷史成分股與資料可用時間。
+2. **因子積木**（`BLK-FAC-*`）用已知數據計算指標、組合訊號及排序。本表詳列這一步的運算。
+3. **風控積木**（`BLK-RISK-*`）用 `risk` 的限制判斷是否容許持倉或須降低風險。
+4. **倉位積木**（`BLK-SIZE-*`）用 `allocation` 和 `rebalance` 決定目標權重及調整時點。
+5. **回測積木**（`BLK-BT-*`）指定帳戶、成交方式、手續費、滑點、基準與驗證流程。
+
+例如，先取每日收市價，再計算波動率。波動率屬於因子，限制總曝險屬於風控，按波動率倒數分配權重屬於倉位，模擬翌日開市成交則屬於回測。
+
+## 因子運算的技術對照
 
 `computed_fields[]` 會按設定檔列出的先後次序計算。每個積木產生一個具名欄位，後面的積木、訊號、選股或配置規則可以引用該欄位。所有會改變回測結果的運算都由共享 Rust 引擎處理，桌面閘道亦由 Rust 負責驗證、排程與傳送設定。
 
-請核對 `app/contracts/generated/op-registry-v1.json` 及 [Rust 編譯器](../../../rust/lo2cin4bt_core/src/strategy_compiler/)。自訂運算可使用[公式指標](../../../docs/rust-fast-path-coverage.md#formula-indicator-dsl)。本文件用人話解釋用途，不可取代登記表或結構描述（schema）。
+請核對 `app/contracts/generated/op-registry-v1.json` 的 `block_kind`、`canonical_id`、`usage_sites` 及 [Rust 編譯器](../../../rust/lo2cin4bt_core/src/strategy_compiler/)。例如 `indicator.sma` 和 `math.add` 同屬因子積木，設定檔的 `op` 仍沿用各自的運算名稱。自訂運算可使用[公式指標](../../../docs/rust-fast-path-coverage.md#formula-indicator-dsl)。
 
-## 指標積木
+若確認現有運算無法表達要求，回報 `unsupported_needs_new_building_block`，逐項列出類別前綴 `missing_drawer` 和建議編號 `missing_block_id`，說明欠缺的能力並停止編寫可執行設定。例如缺少滾動 Kendall 等級相關係數時，填寫 `BLK-FAC` 和 `BLK-FAC-ROLLING-KENDALL-TAU`。這些代號只用於報告。
+
+### 指標與回報
 
 | 操作名稱 | 中文用途 | 主要欄位 |
 | --- | --- | --- |
@@ -27,7 +36,7 @@
 | `indicator.zscore` | 時間序列標準分數（Rolling Z-score） | `source`, `period` |
 | `indicator.percentile` | 時間序列滾動百分位數（Rolling Percentile） | `source`, `period`, `percentile` |
 
-## 數學積木
+### 數學運算
 
 | 操作名稱 | 中文用途 | 主要欄位 |
 | --- | --- | --- |
@@ -39,7 +48,7 @@
 | `math.abs` | 取絕對值 | `source` |
 | `math.clip` | 將數值限制在上下界之間 | `source`, `lower`, `upper` |
 
-## 轉換積木
+### 欄位轉換
 
 | 操作名稱 | 中文用途 | 主要欄位 |
 | --- | --- | --- |
@@ -47,7 +56,7 @@
 | `transform.fill_missing` | 用指定常數填補缺值 | `source`, `value` |
 | `transform.where` | 按條件在兩個欄位或常數之間選值 | `source`, `condition`, 比較值、真值、假值 |
 
-## 滾動窗口積木
+### 滾動視窗
 
 | 操作名稱 | 中文用途 | 主要欄位 |
 | --- | --- | --- |
@@ -57,7 +66,7 @@
 | `rolling.median` | 過去窗口中位數 | `source`, `period` |
 | `rolling.correlation` | 兩個欄位的過去窗口相關係數 | `source`, `right_source`, `period` |
 
-## 同期資產比較積木
+### 同期資產比較
 
 橫截面（cross-section）代表「只比較同一日期的不同資產」，不會將不同日期混在一起。
 
@@ -111,24 +120,13 @@
 4. 滾動窗口只讀當前及過去資料列。未累積足夠觀察值時輸出缺值，不會補造資料。
 5. `cross_section.*` 只在同一日期比較資產，並忽略該日期的非有限值。
 6. 新積木必須同時更新 Rust 實作、操作登記表、策略 schema、EngineRequest schema、Rust 操作 enum、測試及本表。
-## Runnable capability extension gate
 
-Registry support alone does not make a new Strategy Building Block runnable. Its concrete usage
-site must also be accepted by
-`backtester/contracts/runtime/execution-capability-authority-v1.json`, and the compiled
-EngineRequest must pass [native preflight](../../../rust/lo2cin4bt_core/src/preflight.rs). A new operation or a known operation in a
-new usage site fails closed before data loading until implementation evidence, output/detail
-artifact contract, reader/writer evidence, and focused tests are present. This admission check must
-not add a second calculation path or duplicate Rust runtime route classification.
+## 跨階段使用與執行檢查
 
-具體而言，`app/contracts/generated/op-registry-v1.json` 的 `supported` 只代表積木 metadata/runtime support；
-同一 canonical op 仍須在中央 authority 以明確 `op` + `usage_site` 組合登記。新增 registry
-op 即使放在既有 usage site，未登記也必須由 preflight 拒絕，不能從 registry 自動推論為
-runnable。
-
-中央執行能力清單必須涵蓋允許的操作與使用位置，測試亦須拒絕重複宣告。這保留
-現有公開積木的可組合性，同時令未同步 authority/evidence 的未來 registry addition fail closed。
-
+登記表中的 `supported` 只說明運算本身已有支援。每個 `op` 與 `usage_site` 組合都須在
+`backtester/contracts/runtime/execution-capability-authority-v1.json` 唯一登記，編譯後的
+`EngineRequest` 亦須通過 [Rust 預檢](../../../rust/lo2cin4bt_core/src/preflight/)。
+新增運算或使用位置時，須提供實作、輸出及明細契約、讀寫驗證與測試。缺少證據時應在載入資料前拒絕執行，並沿用共用的 Rust 路徑判定及計算邏輯。
 
 ### Quarterly rebalancing, percentage ranks and partial target adjustment
 

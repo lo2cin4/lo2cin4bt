@@ -8,6 +8,20 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
 
+## [2.5.1] - 2026-12-17
+
+### 繁體中文
+
+- **可核對的歷史快照**　Yahoo 股票日線支援 `historical_cutoff`。可指定核對價格、拆股及股息的截止日。封存紀錄分開保存評分末日、截止日、擷取時間及來源雜湊，方便追溯本次取得的資料。
+- **跨策略定期再平衡**　原生 `periodic-comparison` 指令按交易所實際收市時間對齊已儲存的日線策略。兩組按相同目標權重及排程再平衡，可選每季、每年或指定交易日。對照組將指定策略換成零息現金，現金調撥免手續費。
+- **五類策略積木**　AI 手冊與策略編寫指引統一使用數據、因子、風控、倉位和回測五類積木。缺少能力時用 `missing_drawer` 和 `missing_block_id` 回報。現有 JSON 設定毋須修改。
+
+### English
+
+- **Auditable historical snapshots** — Yahoo daily stock runs can pin price, split and dividend checks with `historical_cutoff`. The seal records the scoring end, cutoff, acquisition time and response hashes separately.
+- **Periodic rebalancing across strategies** — The native `periodic-comparison` command aligns saved daily strategies to actual exchange closes. A zero-interest cash control replaces selected strategies at the same target weights and rebalances on the same quarterly, yearly or explicit schedule. Cash transfers are fee-exempt.
+- **Five categories of strategy building blocks** — The AI manual and strategy guides use Data, Factors, Risk, Position sizing and Backtesting. Reports identify gaps with `missing_drawer` and `missing_block_id`. Existing JSON configs and operation names remain valid.
+
 ## [2.5.0] - 2026-12-16
 
 ### 繁體中文

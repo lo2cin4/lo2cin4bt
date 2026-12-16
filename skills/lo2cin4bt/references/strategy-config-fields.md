@@ -50,21 +50,32 @@ executable fields and never from the label or `metadata.notes`.
 | `metricstracker` | annualization and risk-free-rate assumptions for performance metrics | comparing Sharpe/CAGR from different assumptions as if they were the same |
 | `outputs` | requested artifacts | expecting pages without required artifacts |
 
-## Strategy Building Block Kinds
+## Five stages of strategy building blocks
 
-Do not treat every Strategy Building Block as an indicator. The authoring layer separates the blocks by `block_kind`:
+Classify each requirement by what it does. Use the five drawers below in
+authoring notes and capability reports. The last column maps them to technical
+`block_kind` values in `app/contracts/generated/op-registry-v1.json`.
 
-| `block_kind` | DSL use | Examples |
-| --- | --- | --- |
-| `indicator` | computed values in `computed_fields` | SMA, EMA, momentum, volatility, ATR, RSI, MACD line/signal/histogram, z-score, percentile, Bollinger |
-| `condition_logic` | combine boolean rules in `signals` or `selection` | all, any, not |
-| `condition_comparator` | compare fields, constants, or computed values | greater than, less than, equal |
-| `cross_condition` | detect crossing between two operands | cross up, cross down |
-| `calendar` | create date/session masks or rebalance/event triggers | nth weekday, month start, year end |
-| `execution` | mark fill timing or accounting semantics | timeline actions, same-session close |
-| `strategy_template` | expand a common strategy shape into config | MA cross, fixed allocation rebalance, momentum rotation |
+| Drawer and ID pattern | Question | Config fields | Technical reference |
+| --- | --- | --- | --- |
+| Data 數據積木 `BLK-DATA-*` | Which observations are available and when? | `data`, `universe`, session calendar, Historical Universe Constituents | `data`, `calendar` |
+| Factors 因子積木 `BLK-FAC-*` | Which values, signals or ranks determine eligibility? | `computed_fields`, `signals`, `selection` | `indicator`, `math`, `transform`, `rolling`, `cross_section`, `condition_logic`, `condition_comparator`, `cross_condition`, `selection` |
+| Risk 風控積木 `BLK-RISK-*` | Which limits can veto or reduce exposure? | `risk.max_drawdown`, `risk.gate_action`, `risk.allow_short` | Schema fields under `risk` |
+| Position sizing 倉位積木 `BLK-SIZE-*` | How much should each asset hold and when should weights change? | `allocation`, `rebalance` | `allocation`, `rebalance`, `rebalance_trigger`, `calendar` |
+| Backtesting 回測積木 `BLK-BT-*` | How are orders filled, costs applied and results tested? | `fill_model`, `simulation`, `platform.workflow_id`, `metricstracker`, `wfa_run` | `execution`, `cost_model` and workflow schemas |
 
-The Strategy Config DSL is for human/AI authoring. Machine IR is for validators and runtimes. A DSL entry such as `op: indicator.rsi` should compile to the registry canonical id `indicator.rsi` before validation.
+An exchange calendar defines available sessions under Data. Using
+`calendar.quarter_start` to reset weights belongs under Position sizing.
+A `strategy_template` expands into fields across stages. Check each resulting
+operation's `canonical_id` and `usage_sites` against the requested use.
+Keep existing JSON names and values, including `"op": "indicator.rsi"`.
+Never insert a `BLK-*` label or reporting field into a config or registry.
+
+If the requirement is unclear, return `needs_clarification`. For a confirmed
+gap return `unsupported_needs_new_building_block` without a runnable config.
+Report `missing_drawer` as the prefix without `-*` and `missing_block_id` as
+a proposed ID with that prefix, for example `BLK-FAC` and
+`BLK-FAC-ROLLING-KENDALL-TAU`. Explain the missing behavior for each pair.
 
 ## Shared Execution Mode, Profiles, And Presets
 

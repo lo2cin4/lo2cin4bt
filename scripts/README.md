@@ -19,16 +19,19 @@ The script builds `plotter/web/dist/` with npm and both locked Rust 1.96.0
 release binaries offline. It uses `../.cache/rust-target/` for the engine
 and `../.cache/tauri-target/` for the desktop. `-SkipBuild` reuses those
 release executables and the existing frontend build. To package an existing
-v2.5.0 build, check that all three artifacts are current and run
+v2.5.1 build, check that all three artifacts are current and run
 `.\scripts\build_windows_portable.ps1 -SkipBuild`.
 
 It checks the x64 binaries, packages `lo2cin4bt-desktop.exe` as `lo2cin4bt.exe`
 beside `engine_service_cli.exe`, and adds the frontend, tracked contracts,
 examples, calendar registry, tracked formula JSON, license and startup notes.
-The release files are written to `../.cache/release/`.
+By default the release files go to `../.cache/release/`. To keep the ZIP and
+checksum in the checkout, run `.\scripts\build_windows_portable.ps1 -ReleaseDirectory outputs/release`.
+The two Cargo target directories stay the same. Pass the resulting ZIP path
+to the verifier with `-Archive`.
 
-- `lo2cin4bt-v2.5.0-windows-x64.zip`
-- `lo2cin4bt-v2.5.0-windows-x64.zip.sha256`
+- `lo2cin4bt-v2.5.1-windows-x64.zip`
+- `lo2cin4bt-v2.5.1-windows-x64.zip.sha256`
 
 先依照[建置指南](../docs/INSTALL.md#building-from-source-path-b)備妥相依套件。封裝程式會離線建置、檢查 x64 執行檔，並輸出 ZIP 與 SHA-256 校驗檔。`-SkipBuild` 會沿用現有執行檔與前端成品。封裝會納入 Git 追蹤的自訂公式 JSON，請勿將私人公式加入版本控制。
 
@@ -40,12 +43,12 @@ To check another copy, supply `-Archive` with its path. Keep the matching
 build dependencies and Microsoft Edge in a standard installation location.
 
 ```powershell
-.\scripts\verify_windows_portable.ps1 -Archive ..\.cache\release\lo2cin4bt-v2.5.0-windows-x64.zip
+.\scripts\verify_windows_portable.ps1 -Archive ..\.cache\release\lo2cin4bt-v2.5.1-windows-x64.zip
 ```
 
 The script verifies the checksum and archive layout, rejects unexpected
 runtime files and launches the [Rust verification example](../desktop/src-tauri/examples/verify_portable/main.rs)
-from a clean extraction. It checks health (`2.5.0` / `ok` / `rust`), the
+from a clean extraction. It checks health (`2.5.1` / `ok` / `rust`), the
 frontend and the contents of all 11 bundled strategies and 11 WFA wrappers.
 Local fixtures exercise Backtest, Parameter Matrix, WFA, Composition, the
 Strategy Correlation Matrix, Copilot model discovery, 10 Edge CDP screenshots

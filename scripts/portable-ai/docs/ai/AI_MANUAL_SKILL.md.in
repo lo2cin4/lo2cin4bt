@@ -12,6 +12,10 @@
 
 ## 探索策略積木
 
+依次核對數據積木（`BLK-DATA-*`）、因子積木（`BLK-FAC-*`）、風控積木（`BLK-RISK-*`）、倉位積木（`BLK-SIZE-*`）及回測積木（`BLK-BT-*`）。按[欄位對照](../../skills/lo2cin4bt/references/strategy-config-fields.md)保留 JSON 運算名稱及登記表中的 `block_kind`。分類代號只用於報告。
+
+若定義不清，回報 `needs_clarification` 並先釐清。若確認缺少能力，回報 `unsupported_needs_new_building_block`，逐項列出 `missing_drawer`（例如 `BLK-FAC`）、`missing_block_id`（例如 `BLK-FAC-ROLLING-KENDALL-TAU`）及原因，停止編寫可執行設定。
+
 在「執行中心」開啟「策略積木」，按名稱或設定欄位搜尋，可複製 JSON 片段。桌面程式運行時，亦可讀取 `GET /api/app/run-center/strategy-capabilities`。AI Copilot 可呼叫 `lo2cin4bt_strategy_capabilities` 取得目錄，再傳入 `id` 查看詳細規格。只可在列明的位置使用積木，請先驗證完整設定。
 
 例如在 `fixed_expiry_breakout` 中，`allocation.signal_field` 可引用一個以參考資產計算的公式指標。日線資料須符合帳戶、交易日曆及價格基準。
@@ -59,6 +63,11 @@ $wf.stitched_oos
 ```
 
 按[績效分析](../../skills/lo2cin4bt-performance-analysis/SKILL.md)核對每個視窗的訓練期排名、樣本外結果及驗收原因。先按 `window_id` 分組，排除 `candidate_viability_pass` 為 false 的候選。報酬以小數表示。以首末測試日為樣本外期間，等長視窗可能未覆蓋最後幾個交易日。零回報可以伴隨無法計算的 Sharpe。缺失值不能填零。
+
+### v2.5.1 的歷史快照與定期再平衡對照
+
+- Yahoo 股票日線可在 `simulation.cash_quantity_capability.stock_price_basis_policy` 設定 `basis_asof_policy` 為 `historical_cutoff`，並以 `basis_asof_date` 指定已結束且不早於評分末日的日期（含當日）。核對封存紀錄的 `basis_asof`、`basis_tail.score_end`、`basis_tail.retrieved_at_utc` 及來源雜湊。快照限定本次取得的資料範圍，無法證明供應商當時公布的內容。
+- `engine_service_cli.exe periodic-comparison` 以同一幣別、同一交易日曆的已儲存日線策略作比較。兩組按相同目標權重，在每季或每年首個交易日收市時，或於相同的指定交易日收市時再平衡。對照組將指定策略換成零息現金，至少保留一項證券。初始配置免費，再平衡只對證券買賣收費。結果另存本機檔案，桌面結果清單維持不變。
 
 ### 策略相關性矩陣
 

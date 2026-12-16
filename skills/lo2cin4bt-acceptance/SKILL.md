@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-acceptance
 description: Repo-local acceptance skill for lo2cin4bt. Use when checking whether a deliverable satisfies the user request, repo contracts, skills, public/GitHub boundary, tests, stale docs, forbidden paths, and no-trading-advice disclaimers.
-version: 2.5.0
+version: 2.5.1
 status: active
 category: auditor
 use_when:
@@ -105,7 +105,7 @@ not_trading_advice_notice:
 
 ## Validation
 
-Follow [the v2.5.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+Follow [the v2.5.1 quality gates](../../docs/QUALITY_GATES.md) for the affected
 components. Cite the specific checks run and their results.
 
 Pass criteria: user requirements and current architecture agree, selected tests pass, and no unsupported claim or retired path remains.

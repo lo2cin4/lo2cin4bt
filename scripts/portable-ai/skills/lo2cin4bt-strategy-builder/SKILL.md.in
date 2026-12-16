@@ -9,6 +9,8 @@ Yahoo 日線的開始日包含當日，結束日不包含當日。將使用者�
 
 讀取[欄位說明](../lo2cin4bt/references/strategy-config-fields.md)與[策略命名](../lo2cin4bt/references/strategy-identity-and-summary.md)。以根目錄 [策略範例](../../backtester/contracts/strategy/examples) 內最接近的 JSON 為起點。
 
+依次檢查數據積木（`BLK-DATA-*`）、因子積木（`BLK-FAC-*`）、風控積木（`BLK-RISK-*`）、倉位積木（`BLK-SIZE-*`）及回測積木（`BLK-BT-*`）。代號只用於報告，保留原有 `op` 和登記表的 `block_kind`。若規則未明，先回報 `needs_clarification`。確認無法支援時，回報 `unsupported_needs_new_building_block`，逐項填寫 `missing_drawer`（類別前綴）、`missing_block_id`（以同一前綴開首的建議編號）及原因，停止編寫可執行設定。
+
 - 寫出資料來源、標的、頻率、期間、進出場、倉位、成交時點、費用與滑點。當日收市才知道的訊號不可假定能在更早時點成交。
 - 對照 [策略格式](../../backtester/contracts/strategy/strategy-run.schema.json) 與 [運算清單](../../app/contracts/generated/op-registry-v1.json) 核對欄位及運算。找不到支援時說明哪條規則未能表達，不可靜默替換。
 - 保留範例結構，更新名稱、日期及策略摘要，清除範例預設標記。把有效 JSON 存到 `workspace/runs/`。逐一核對矩陣軸、組合數及約束，例如短線須小於長線。

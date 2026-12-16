@@ -6,7 +6,7 @@
 
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-[Download the portable Windows x64 ZIP · v2.5.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
+[Download the portable Windows x64 ZIP · v2.5.1](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.1/lo2cin4bt-v2.5.1-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
 
 # lo2cin4bt
 
@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy to AI, compare parameters on your desktop, test the strategy on later data and combine strategies into a portfolio.
 
-**The v2.5.0 backtest engine and desktop gateway are 100% pure Rust.** The zero-install Windows x64 ZIP includes the compiled React interface. Extract it and run the app without Python or Node.js.
+**The v2.5.1 backtest engine and desktop gateway are 100% pure Rust.** The zero-install Windows x64 ZIP includes the compiled React interface. Extract it and run the app without Python or Node.js.
 
 ## Composable strategy building blocks
 
@@ -71,6 +71,8 @@ Select parameters on one period of historical data and test them on the next, un
 
 Combine saved strategies, assign portfolio weights and choose when to rebalance. Compare the portfolio's risk and return with each strategy on its own.
 
+The v2.5.1 [periodic comparison command](docs/ai/AI_MANUAL_SKILL.md#periodic-rebalancing-with-a-matched-cash-control) replaces selected strategies with zero-interest cash in a control portfolio. Both portfolios use the same target weights and exchange closes, quarterly, yearly or on specified dates. Cash transfers are fee-exempt.
+
 #### Strategy Correlation Matrix
 
 Combine at least two compatible strategies, then switch between **three interactive heatmaps** in the result. Hover over a cell to see both strategy names and their correlation.
@@ -101,13 +103,15 @@ The **pairwise summary** shows the overlapping sample count (daily returns share
 
 Futu and Interactive Brokers connections are read-only and require the appropriate market data permissions.
 
+For Yahoo daily stocks, [`historical_cutoff`](docs/backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff) pins the date through which the engine checks prices and corporate actions. The snapshot records the scoring end, cutoff, retrieval time and source hashes separately. It documents the response retrieved today and cannot establish what Yahoo published on the historical date.
+
 With [`data.sealed_bundle_reuse`](docs/backtest-config-and-contracts.md#reuse-sealed-market-data-offline), Desktop and the `--research` CLI can reuse previously sealed MDBv3 market data bundles 100% offline after checking them for tampering.
 
 ## Quick start
 
 **Windows 10 or 11 on x64** · No installation required · No macOS build yet
 
-1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.0/lo2cin4bt-v2.5.0-windows-x64.zip), right-click it and choose **Extract All**.
+1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.1/lo2cin4bt-v2.5.1-windows-x64.zip), right-click it and choose **Extract All**.
 2. Open the extracted folder and double-click **`lo2cin4bt.exe`** at the top level. Keep the other files in place.
 3. In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**. When it finishes, click **Open Metrics**.
 

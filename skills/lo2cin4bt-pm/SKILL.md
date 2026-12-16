@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-pm
 description: Repo-local PM routing skill for lo2cin4bt. Use when ProjectManager must classify a request, assign one lo2cin4btWorkAgent, select the required task skills, enforce the current runtime architecture and safety boundaries, and identify out-of-scope work.
-version: 2.5.0
+version: 2.5.1
 status: active
 category: workflow
 use_when:
@@ -140,7 +140,7 @@ not_trading_advice_notice:
 
 ## Validation
 
-Follow [the v2.5.0 quality gates](../../docs/QUALITY_GATES.md) for the affected
+Follow [the v2.5.1 quality gates](../../docs/QUALITY_GATES.md) for the affected
 components. Cite the specific checks run and their results.
 
 Pass criteria: routing names one `lo2cin4btWorkAgent`, selects exact skills, and contains no retired family-specific agent route.

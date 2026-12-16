@@ -6,7 +6,7 @@
 
 For a task, follow the named entrypoints and load relevant references rather
 than scanning generated outputs, caches or unrelated private workspace data.
-The current repository version is 2.5.0.
+The current repository version is 2.5.1.
 
 ## Windows portable research
 
@@ -26,6 +26,39 @@ Use `windows`, `candidates` and `stitched_oos` to audit the selected training pa
 the acceptance criteria and actual test coverage. The optional `--headless` mode serves
 `GET /api/app/wfa/<run_id>/dashboard` for an existing result. See the
 [portable guide](../../scripts/portable-ai/docs/ai/AI_MANUAL_SKILL.md.in) for the full procedure.
+
+### Auditable Yahoo daily snapshots
+
+For Yahoo daily stocks, set `basis_asof_policy` to `historical_cutoff` and
+`basis_asof_date` to an inclusive `YYYY-MM-DD` under
+`simulation.cash_quantity_capability.stock_price_basis_policy`.
+Choose a completed date on or after the last scoring date. A later cutoff
+can affect restored share prices through splits without extending the backtest.
+Keep Yahoo's exclusive `data.end_date` separate. In the sealed manifest,
+check `tables.stock_basis_action_evidence.stock_price_basis_policy` for
+`basis_asof`, `basis_tail.score_end`, `basis_tail.retrieved_at_utc` and
+the response hashes in `source_cache_units`. The cutoff limits today's
+response and cannot prove what Yahoo published on the historical date.
+See the [policy and audit fields](../backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff).
+
+### Periodic rebalancing with a matched cash control
+
+Use the [native comparison request](../../rust/lo2cin4bt_core/src/composition/README.md#按交易日收市再平衡及零息現金對照)
+for compatible saved daily strategies in one currency. Supply exact source
+IDs, positive weights totaling 10,000 basis points and a common exchange
+calendar. Each source needs NAV at every scheduled close, including early closes.
+
+```powershell
+.\engine_service_cli.exe periodic-comparison . workspace/compositions/paired.json outputs/paired-receipt.json
+```
+
+Both portfolios rebalance at the first session close of each new quarter
+or year, or on the same explicit session dates. The control replaces
+`cash_replacements` with zero-interest cash (NAV 1), retaining at least one
+security and the same starting capital and target weights. Initial allocation
+is free. Rebalance fees apply to securities only. Check `report.sessions`
+and `receipt_sha256` in the new local file. This command leaves desktop
+result history unchanged.
 
 ### Strategy Correlation Matrix
 
@@ -71,12 +104,28 @@ fragment, then validate the entire `strategy_run` in Run Center or through
 `lo2cin4bt_validate_config`. The [catalog guide](../rust-fast-path-coverage.md#composable-strategy-building-blocks)
 distinguishes config fields, the optional graph and saved-result diagnostics.
 
-For strategy creation, load
-`skills/lo2cin4bt/references/strategy-authoring-template.md` before
-writing a runnable config. The AI must first decide whether current Strategy
-Building Blocks cover the idea. If they do not, report
-`unsupported_needs_new_building_block` and stop before producing a runnable
-config.
+Follow the [authoring template](../../skills/lo2cin4bt/references/strategy-authoring-template.md)
+and review the request in five stages.
+
+1. **Data 數據積木** (`BLK-DATA-*`) — source, universe, sessions and availability.
+2. **Factors 因子積木** (`BLK-FAC-*`) — computed fields, entry and exit signals, ranking and selection.
+3. **Risk 風控積木** (`BLK-RISK-*`) — exposure limits, drawdown gates and required actions.
+4. **Position sizing 倉位積木** (`BLK-SIZE-*`) — target weights and rebalance triggers.
+5. **Backtesting 回測積木** (`BLK-BT-*`) — account, fills, costs, benchmark and validation workflow.
+
+Use these prefixes only in reports. For technical mapping preserve `block_kind`
+and the operation names in `app/contracts/generated/op-registry-v1.json`.
+Ask for unclear requirements with `needs_clarification`. For a confirmed
+gap, give the drawer prefix and a proposed block ID for each missing behavior,
+then stop before writing a runnable config. For example,
+
+```yaml
+capability_verdict: unsupported_needs_new_building_block
+missing_drawer: BLK-FAC
+missing_block_id: BLK-FAC-ROLLING-KENDALL-TAU
+reason: The registered rolling correlation does not offer Kendall's tau.
+config_status: no_runnable_config_until_new_building_block_exists
+```
 
 When the strategy is supported, the AI must apply
 `skills/lo2cin4bt/references/strategy-identity-and-summary.md`. It writes the
@@ -269,7 +318,7 @@ measures the largest peak-to-trough decline inside sessions.
 Use the [Windows portable ZIP](../INSTALL.md#windows-portable-zip-path-a).
 Extract it to a writable folder, run `.\lo2cin4bt.exe` and check
 `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`. Expect version
-`2.5.0`, status `ok` and runtime `rust`. Verify that Run Center lists
+`2.5.1`, status `ok` and runtime `rust`. Verify that Run Center lists
 11 bundled strategies and 11 WFA wrappers before diagnosing a missing custom file.
 
 For a source checkout, use [Rust 1.96.0 and Node.js](../INSTALL.md#building-from-source-path-b).

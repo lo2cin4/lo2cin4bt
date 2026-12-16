@@ -1,10 +1,14 @@
 ﻿[CmdletBinding()]
-param([switch]$SkipBuild)
+param([switch]$SkipBuild, [string]$ReleaseDirectory)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cache = Join-Path (Split-Path -Parent $repo) '.cache'
-$release = Join-Path $cache 'release'
+$release = if ($ReleaseDirectory) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleaseDirectory)
+} else {
+    Join-Path $cache 'release'
+}
 $coreTarget = Join-Path $cache 'rust-target'
 $desktopTarget = Join-Path $cache 'tauri-target'
 $engine = Join-Path $coreTarget 'release/engine_service_cli.exe'
