@@ -226,6 +226,11 @@ fn main() {
 fn market_data_command(args: &[String]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["periodic-comparison", repo, request, receipt] => {
+            lo2cin4bt_core::composition_files::run_periodic_files(
+                repo.as_ref(), request.as_ref(), receipt.as_ref(), &|| false,
+            )?
+        }
         ["plan-wfa", root, wrapper, timeline] => {
             let data = std::fs::read(timeline).map_err(|error| error.to_string())?;
             let timeline = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
@@ -295,6 +300,7 @@ fn market_data_command(args: &[String]) -> Result<(), String> {
 
 const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_service.v1 JSON Lines server.\n\
     plan-wfa <repository-root> <wrapper.json> <evaluation-timeline.json>\n\
+    periodic-comparison <repository-root> <request.json> <receipt.json>\n\
     static-calendar <calendar-id> <first-date> <last-date-inclusive>\n\
     yahoo-ingress <symbol> <interval> <start-rfc3339> <end-exclusive-rfc3339> \
     <source-identity> <output.parquet> [--skip-all-null-placeholders]";

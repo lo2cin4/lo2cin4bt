@@ -100,7 +100,7 @@ pub(super) fn market_clock(
                 .insert(symbol.to_owned(), event)
                 .is_some_and(|p| event <= p)
         {
-            return Err("invalid execution time, symbol or ordering evidence".into());
+            return Err(format!("invalid execution time, symbol or ordering evidence for {symbol} on {label}"));
         }
         let (bar, seen) = grouped.entry(event).or_insert_with(|| {
             (
@@ -161,6 +161,16 @@ pub(super) fn market_clock(
         }
     }
     if expected.len() != grouped.len() || expected.iter().ne(grouped.keys()) {
+        if let Some(time) = expected.iter().find(|t| !grouped.contains_key(*t)) {
+            let session = windows.iter()
+                .find(|(_, (open, close))| open < time && time <= close)
+                .map(|(label, _)| label.as_str())
+                .unwrap_or("unknown session");
+            return Err(format!(
+                "missing scheduled execution bar for {} on {session} at {time}; cannot extend NAV coverage",
+                d.symbols.join(",")
+            ));
+        }
         return Err("missing scheduled execution bar; cannot extend NAV coverage".into());
     }
     let mut previous_available = None;
@@ -170,7 +180,7 @@ pub(super) fn market_clock(
             if seen.iter().map(String::as_str).collect::<BTreeSet<_>>() != symbols
                 || previous_available.is_some_and(|t| bar.available <= t)
             {
-                return Err("incomplete market symbols or unordered availability".into());
+                return Err(format!("incomplete market symbols or unordered availability on {}", bar.session));
             }
             previous_available = Some(bar.available);
             Ok(bar)
@@ -238,17 +248,20 @@ pub(super) fn load(
         }
     };
     let curve = &tables["execution_equity_curve"];
-    if curve.len() != bars.len() {
-        return Err("NAV does not cover the complete execution clock".into());
+    if curve.len() > bars.len() {
+        return Err("NAV exceeds the complete execution clock".into());
     }
     let mut observations = Vec::with_capacity(bars.len());
-    for (i, row) in curve.iter().enumerate() {
+    for (i, bar) in bars.iter().enumerate() {
         if cancelled() {
             return Err("composition cancelled".into());
         }
-        if key_index(io::text(row, "Time")?)? != i
-            || io::text(row, "Observation_basis")? != "post_execution_drifted_weights.v1"
-        {
+        let row = curve.get(i).ok_or_else(|| format!("missing NAV for {}", bar.session))?;
+        let key = io::text(row, "Time")?;
+        if key_index(key) != Ok(i) {
+            return Err(format!("expected NAV for {}, found {key}", bar.session));
+        }
+        if io::text(row, "Observation_basis")? != "post_execution_drifted_weights.v1" {
             return Err("NAV requires explicit post-execution actual weight evidence".into());
         }
         let asset_weights: BTreeMap<String, f64> = d

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub(crate) mod selection;
+pub(super) mod periodic;
 mod sources;
 
 const METADATA: u64 = 128 * 1024;
@@ -1434,6 +1435,51 @@ pub(crate) mod tests {
         confirmation["confirm"] = json!(true);
         assert_eq!(admit(confirmation).unwrap()["confirmed"],true);
         assert_eq!(run(call, &||false,&|_|{}).unwrap()["status"],"completed");
+    }
+
+    #[test]
+    fn periodic_receipt_uses_verified_committed_candidates_and_is_immutable() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        fixture_call(repo);
+        let request = repo.join("request.json");
+        let receipt = repo.join("receipt.json");
+        let candidate = "example:single_backtest:fixed";
+        let mut input = json!({
+            "run_id":"pair",
+            "config":{
+                "calendar_id":"CRYPTO_24_7","start_date":"2026-01-01","end_date":"2026-01-04",
+                "schedule":{"kind":"explicit","dates":["2026-01-02"]},
+                "initial_capital":10000.0,"rebalance_fee_bps":5.0,"risk_free_rate_annual":0.0,
+                "cash_replacements":[{"run_id":"one","candidate_id":candidate}]
+            },
+            "sources":[{"run_id":"one","candidate_id":candidate,"weight_bps":5000},
+                       {"run_id":"two","candidate_id":candidate,"weight_bps":5000}]
+        });
+        let run = |input: &Value| {
+            fs::write(&request, input.to_string()).unwrap();
+            periodic::run_periodic_files(repo, &request, &receipt, &|| false)
+        };
+        input["sources"][1]["run_id"] = json!("missing_leg");
+        assert!(run(&input).unwrap_err().contains("missing_leg"));
+        assert!(!receipt.exists());
+        input["sources"][1]["run_id"] = json!("two");
+        let result = run(&input).unwrap();
+        let bytes = fs::read(&receipt).unwrap();
+        let document: Value = serde_json::from_slice(&bytes).unwrap();
+        let report = &document["report"];
+        assert_eq!(result["receipt_sha256"], document["receipt_sha256"]);
+        assert_eq!(result["session_count"], 4);
+        assert_eq!(report["sessions"][1]["strategy"]["fee"], 1.0);
+        assert_eq!(report["sessions"][1]["cash_control"]["sleeves"][0]["fee"], 0.0);
+        assert_eq!(report["sessions"][3]["date"], "2026-01-04");
+        assert!(run(&input).is_err());
+        assert_eq!(fs::read(&receipt).unwrap(), bytes);
+        fs::write(repo.join("outputs/app/run_snapshots/two/managed_artifacts/canonical.json"),
+            b"corrupt").unwrap();
+        let other = repo.join("other.json");
+        let error = periodic::run_periodic_files(repo, &request, &other, &|| false).unwrap_err();
+        assert!(error.contains("two") && !other.exists());
     }
 
     pub(crate) fn verify_relocated(root:&Path) {

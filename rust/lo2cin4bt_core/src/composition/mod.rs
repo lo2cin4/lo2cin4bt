@@ -14,6 +14,7 @@ mod correlation;
 mod diagnostics;
 mod metric_catalog;
 mod metrics_v2;
+pub mod periodic;
 mod source_ledger;
 
 pub use accounting::compose;

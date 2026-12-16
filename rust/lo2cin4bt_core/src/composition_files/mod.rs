@@ -4,6 +4,7 @@ mod benchmark;
 pub(crate) mod benchmark_import;
 mod cash;
 pub(crate) mod desktop;
+pub use desktop::periodic::run_periodic_files;
 mod perpetual;
 mod io;
 mod publish;

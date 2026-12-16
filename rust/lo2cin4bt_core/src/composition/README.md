@@ -21,6 +21,54 @@ v2.4.0 的 `/compositions` 頁已接通來源／參數選擇、兩種配置及�
 不可把 `CompositionInput` 的完整資料序列直接做成前端請求或大型跨程序 JSON。
 公開的 `compose` 是記憶體內計算函式；HTTP 入口必須經既有 FIFO、檔案服務與正式發布，不直接傳入巨大資料陣列。
 
+## 按交易日收市再平衡及零息現金對照
+
+`composition::periodic::compare` 使用兩個或以上同幣別的日線策略結果。下列獨立指令從
+`outputs/app/` 核對已提交的原生結果及交易帳本。請把示意身份換成正式的
+`run_id` 和 `candidate_id`，把請求放在 `workspace/compositions/`。
+
+```json
+{
+  "run_id": "paired-study",
+  "config": {
+    "calendar_id": "XNYS",
+    "start_date": "2025-12-30",
+    "end_date": "2026-12-11",
+    "schedule": {"kind": "quarterly"},
+    "initial_capital": 10000.0,
+    "rebalance_fee_bps": 5.0,
+    "risk_free_rate_annual": 0.0,
+    "cash_replacements": [
+      {"run_id": "alpha-run", "candidate_id": "alpha:single_backtest:fixed"}
+    ]
+  },
+  "sources": [
+    {"run_id": "alpha-run", "candidate_id": "alpha:single_backtest:fixed", "weight_bps": 5000},
+    {"run_id": "spy-run", "candidate_id": "spy:single_backtest:fixed", "weight_bps": 5000}
+  ]
+}
+```
+
+```powershell
+.\engine_service_cli.exe periodic-comparison . workspace/compositions/paired.json outputs/paired-receipt.json
+```
+
+- 日期範圍含首尾。每個來源必須在指定日曆的每個實際收市時點各有一筆可用 NAV，提早收市也一樣。
+  不補價、不延用前值、不縮短期間。首個收市按正整數基點配置，合計須為 10000，免初始配置費。
+- `quarterly` 和 `yearly` 在新一季或新一年首個交易日收市時計入當日盈虧後再平衡。
+  亦可指定 `{"kind":"explicit","dates":["2026-03-31","2026-06-30"]}`。
+  日期必須嚴格遞增、晚於起點且為期間內的交易日。終點如有排程，照常執行。
+- 對照組按來源順序把指定的每一項換成 NAV 固定為 1 的零息現金，保留至少一項證券。
+  兩組按相同權重及排程操作。只有零息現金的移動免收費，其餘每一項買入或賣出均按實際金額收費。
+  扣費後資金滿足 `net + Σ rate_i × |weight_i × net − before_i| = gross`，零周轉免收費。
+- 結果寫入新的本機檔案，不覆蓋已有檔案，也不加入桌面版結果清單。
+  `report.sessions` 列出兩組每個收市的 NAV、持倉、交易及費用，`inputs` 按來源順序保存身份及資料雜湊。
+  `periods` 由上次配置後至本次再平衡後，包含最後未滿一期的部分，`summary` 為全期。
+  差額均為策略組減對照組。按日線績效口徑每年 252 期（`CRYPTO_24_7` 為 365 期），未定義的比率為 `null`。
+  `receipt_sha256` 核對原檔中 `report` 物件的緊湊 UTF-8 JSON 位元組，保留欄位順序。
+
+下列 `strategy_composition.v1` 的 UTC 格點、起始指數及終點規則維持不變。
+
 ## 已確認的數學口徑
 
 初始配置：`q_i = 100 × w_i / NAV_i(t0)`，各策略值為 `q_i × NAV_i(t)`；權重可隨盈虧漂移。
