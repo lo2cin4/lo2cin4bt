@@ -1,21 +1,22 @@
 # Native Rust coverage · 原生 Rust 覆蓋範圍
 
-In v2.5.1 the engine and desktop gateway are 100% pure Rust. The
+In v3.0.0 the engine and desktop gateway are 100% pure Rust. The
 [Windows x64 ZIP](INSTALL.md#windows-portable-zip-path-a) includes the
 compiled TypeScript/React UI. The app runs without Python or Node.js.
 Unsupported requests return an error.
 
-v2.5.1 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版內含編譯好的 TypeScript 與 React 介面，毋須安裝 Python 或 Node.js。無法執行的要求會直接回報錯誤。
+v3.0.0 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版內含編譯好的 TypeScript 與 React 介面，毋須安裝 Python 或 Node.js。無法執行的要求會直接回報錯誤。
 
 ## Desktop and engine
 
-| Surface | Native support in v2.5.1 |
+| Surface | Native support in v3.0.0 |
 | --- | --- |
 | [Desktop gateway](../desktop/src-tauri/src/gateway.rs) | Local HTTP API, capability discovery, job scheduling and result reads. |
 | [Bundled catalogue](../backtester/contracts/strategy/examples/) | Run Center reads 11 `strategy_run` examples and 11 `wfa_run` wrappers. Each run requires access to its declared data sources. |
 | [Backtest](../rust/lo2cin4bt_core/src/desktop_runner/backtest.rs) | Single runs and parameter matrices share signal, ranking, allocation, calendar, accounting, validation, metric and chart logic. |
 | [WFA](../rust/lo2cin4bt_core/src/desktop_runner/wfa.rs) | Grid selection in training windows with paired out-of-sample testing, or fixed-rule rolling validation. |
 | [Compositions](../desktop/src-tauri/src/scheduler/composition.rs) and [selected replay](../rust/lo2cin4bt_core/src/desktop_runner/selected_replay.rs) | Combine compatible saved candidates or replay an eligible summary from its sealed inputs. |
+| [Periodic comparison](../rust/lo2cin4bt_core/src/composition/README.md#按交易日收市再平衡及零息現金對照) | The standalone `periodic-comparison` command rebalances daily strategies at exchange closes. The control replaces selected strategies with zero-interest cash at the same target weights and frequency. Only cash movements are fee-exempt during rebalancing. |
 | [Benchmark Catalog](../desktop/src-tauri/src/benchmark_catalog.rs) | Native catalogue queries and [certified import](../desktop/src-tauri/src/benchmark_catalog/import.rs). |
 | [AI Copilot](../desktop/src-tauri/src/copilot.rs) | Bring your own key, discover models from the selected endpoint and save keys locally with Windows DPAPI encryption. |
 | [Screenshots](../desktop/src-tauri/src/screenshots/) | Rust controls Edge over CDP, with Chrome fallback and `LO2CIN4BT_BROWSER_EXE` override. |
@@ -32,24 +33,31 @@ with `lo2cin4bt_validate_config`. The [native preflight](../rust/lo2cin4bt_core/
 checks the account, workflow, timing and permitted use of each operation.
 Execution also checks the data and its availability.
 
-Use five stages to describe a strategy. The [technical mapping](../skills/lo2cin4bt/references/strategy-config-fields.md#five-stages-of-strategy-building-blocks)
-connects each stage to config fields and the registry's `block_kind` values.
-Keep the original JSON and operation names. The prefixes are for authoring
-reports only.
+Use five stages to describe the strategy. The ID families below group
+requirements for review. Map them to schema fields or registry operations
+before validation. The registry's `block_kind` is technical metadata.
 
-| Stage | ID pattern | Examples and limits |
+| Stage | ID family | Example of native coverage |
 | --- | --- | --- |
-| Data 數據積木 | `BLK-DATA-*` | [`panel_pit.v1`](backtest-config-and-contracts.md#point-in-time-panels-and-historical-universe-constituents) checks revision timing and Historical Universe Constituents from supplied data. The [B3 calendar](backtest-config-and-contracts.md#b3-regular-cash-equities) covers regular equity sessions for 2016–2026 in `America/Sao_Paulo` under `XBSP`. |
-| Factors 因子積木 | `BLK-FAC-*` | [Stateful entry and exit](backtest-config-and-contracts.md#single-asset-cash-signals-at-the-next-open) can use completed weekly signals on daily sessions and count holding time from the actual fill. On [daily portfolio weights](backtest-config-and-contracts.md#daily-portfolio-weight-accounts), `FirstBreakout` observes a reference close or named formula and `FixedExpiry` schedules entry and exit. |
-| Risk 風控積木 | `BLK-RISK-*` | Check short permission, exposure limits and the action on a drawdown breach under [`risk`](../skills/lo2cin4bt/references/strategy-config-fields.md#risk-gates). Confirm that the selected account and workflow admit the rule. |
-| Position sizing 倉位積木 | `BLK-SIZE-*` | [Daily cross-sectional portfolios](backtest-config-and-contracts.md#scheduled-cross-sectional-portfolios) support two-sided ranks, reference-subset breakpoints, overlapping rankings, market-cap and score weights, capped inverse volatility, long-only Ledoit–Wolf maximum-Sharpe sizing and forced quarter-start rebalancing. Check the sizing audit for fallback or cap adjustments. |
-| Backtesting 回測積木 | `BLK-BT-*` | [Overlapping directional tranches](backtest-config-and-contracts.md#independent-event-lots) use a daily stock margin account. [Liquidity price impact and partial rebalancing](backtest-config-and-contracts.md#liquidity-costs-and-gradual-rebalancing) use prior completed trading sessions and actual holdings respectively. A compatible ACT/360 yield proxy supplies synthetic prices. |
+| Data 數據積木 | `BLK-DATA-*` | [Yahoo daily stock basis](backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff) records the historical cutoff separately from retrieval time. |
+| Factors 因子積木 | `BLK-FAC-*` | `indicator.calendar_return` computes a score from completed months. `cross_section.rank` ranks assets on the same date. |
+| Risk 風控積木 | `BLK-RISK-*` | Short positions require compatible permissions, exposure limits and an eligible account. |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | Capped inverse volatility determines target weights. Partial adjustment determines how far positions move toward them. |
+| Backtesting 回測積木 | `BLK-BT-*` | The schedule, execution price, cost model and workflow determine when orders fill and how results are evaluated. |
 
-For a confirmed gap, report `unsupported_needs_new_building_block` with
-`missing_drawer` (prefix without `-*`), `missing_block_id` (proposed ID with
-that prefix) and the missing behavior. Follow the [unsupported example](../skills/lo2cin4bt/references/strategy-authoring-template.md#safe-unsupported-flow)
-and stop before writing a runnable config. Saved-result diagnostics such as
-the correlation matrix cannot be used as strategy operations.
+When a defined requirement is unsupported, report
+`unsupported_needs_new_building_block` without a runnable config. Identify
+each gap with `missing_drawer` (`DATA`, `FAC`, `RISK`, `SIZE` or `BT`) and
+a matching `missing_block_id` (`BLK-<drawer>-<specific-rule>`). Mark proposed
+IDs explicitly and cite the unsupported field or usage site.
+
+| Research question | Blocks and limits |
+| --- | --- |
+| Which signal applies while invested? | [Stateful entry and exit](backtest-config-and-contracts.md#single-asset-cash-signals-at-the-next-open) supports minimum holding time from the fill, fractional target exposure, completed weekly signals on daily sessions and timed hold extensions without pyramiding. |
+| Can a separate reference trigger a timed position? | On [daily portfolio weights](backtest-config-and-contracts.md#daily-portfolio-weight-accounts), `FirstBreakout` observes a reference close or named formula. `FixedExpiry` schedules entry and exit. The ACT/360 yield proxy provides a synthetic price series on compatible inputs. |
+| How should a portfolio select and weight assets? | [Daily cross-sectional ranks](backtest-config-and-contracts.md#scheduled-cross-sectional-portfolios) support two-sided percentages, reference-subset breakpoints, two overlapping rankings, market-cap and score weights, capped inverse volatility, long-only Ledoit–Wolf maximum-Sharpe sizing and forced quarter-start rebalancing. Check the sizing audit for any fallback or cap adjustment. |
+| What information was available at the decision close? | [`panel_pit.v1`](backtest-config-and-contracts.md#point-in-time-panels-and-historical-universe-constituents) checks revision timing and Historical Universe Constituents from supplied data. The [B3 calendar](backtest-config-and-contracts.md#b3-regular-cash-equities) covers regular equity sessions for 2016–2026 in `America/Sao_Paulo` under `XBSP`. |
+| How are entries, fills and changes in weights modeled? | [Overlapping directional tranches](backtest-config-and-contracts.md#independent-event-lots) use a daily stock margin account. [Liquidity price impact and partial rebalancing](backtest-config-and-contracts.md#liquidity-costs-and-gradual-rebalancing) use prior completed trading sessions and actual holdings respectively. |
 
 The optional [`strategy_blocks` v1 graph](../rust/lo2cin4bt_core/src/strategy_compiler/blocks.rs)
 accepts only `bar.close`, `indicator.sma`, `indicator.volatility`,

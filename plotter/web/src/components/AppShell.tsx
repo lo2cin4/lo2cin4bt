@@ -22,6 +22,7 @@ const NAV_ITEMS = [
   { to: '/metrics', labelKey: 'nav.metrics' },
   { to: '/wfa', labelKey: 'nav.walkForward', compactLabelKey: 'nav.walkForwardCompact' },
   { to: '/compositions', labelKey: 'nav.compositions', compactLabelKey: 'nav.compositionsCompact', modules: ['composition', 'composition_analysis'] },
+  { to: '/factors', labelKey: 'nav.factorResearch', compactLabelKey: 'nav.factorResearchCompact', modules: ['factor_research', 'ml_alpha'] },
 ] as const
 
 // The scheduler also lists queued batches. Run Center owns modules without a dedicated page.
@@ -31,7 +32,7 @@ function runningNavItems({ active_batches }: { active_batches: { module: string;
 }
 
 // These query families are driven by scheduled polling, even when first mounted.
-const pollingQuery = /^(live-status|composition-batch|selected-replay-batch)$/
+const pollingQuery = /^(live-status|composition-batch|factor-batch|selected-replay-batch)$/
 const LEFT_SIDEBAR_KEY = 'lo2cin4bt.sidebar.open'
 
 function AppLoadingProgress() {

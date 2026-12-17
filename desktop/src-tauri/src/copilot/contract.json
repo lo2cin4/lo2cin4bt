@@ -134,6 +134,25 @@
       }
     },
     {
+      "name": "lo2cin4bt_list_factor_studies",
+      "description": "Read the local factor_table.v1 and alpha_signal.v1 inventory and saved Factor & ML Research study IDs. Presets use synthetic data.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "offset": { "type": "integer", "minimum": 0 } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lo2cin4bt_get_factor_study",
+      "description": "Read a saved study's factor_eval, IC/ICIR, model, OOS, MDI/MDA/SFI, PSR/DSR/PBO/FDR, one-shot receipt and continuous cash account summary. Does not open a holdout.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "study_id": { "type": "string", "pattern": "^[a-f0-9]{32}$" } },
+        "required": ["study_id"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "lo2cin4bt_list_runs",
       "description": "List saved completed runs (backtests, WFA, or saved-strategy compositions).",
       "inputSchema": {
@@ -237,6 +256,7 @@
             "enum": [
               "/",
               "/compositions",
+              "/factors",
               "/metrics",
               "/metrics/backtests",
               "/metrics/parameter-matrix",
@@ -246,7 +266,7 @@
           },
           "search": {
             "type": "object",
-            "description": "Optional query params from ['backtestId', 'candidateId', 'runId', 'tab'].",
+            "description": "Optional query params from ['backtestId', 'candidateId', 'runId', 'tab', 'studyId'].",
             "additionalProperties": {
               "type": "string"
             }

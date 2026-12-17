@@ -23,6 +23,18 @@ is helping with this repository.
 - If the user writes in Chinese or asks for Chinese, answer in Traditional Chinese.
 - In Traditional Chinese responses, translate all non-specialist wording. Keep code identifiers, file paths, commands, schema keys, agent/skill names, ticker symbols, provider names, and standard finance/quant abbreviations exact; use Chinese first with English in parentheses when helpful.
 
+## Factor & ML Research in v3.0.0
+
+- Open **Factor & ML Research** at `/factors` for offline synthetic BTC or
+  US ETF demos. For custom JSON follow the [research guide](docs/ai/AI_MANUAL_SKILL.md#factor--ml-research).
+  Check `pit_data.v1` availability and the sealed `factor_table.v1` inputs.
+- Inspect `alpha_signal.v1` and the exact study ID. Keep the same vault for
+  retries. A receipt means the holdout has been consumed. Separate development
+  diagnostics from frozen holdout scores and full-period cash performance.
+- MDI, MDA and SFI measure tree gain, permutation loss and single-factor
+  performance. DSR adjusts for trials, PBO checks selection reversals and
+  FDR adjusts for multiple tests. Report missing evidence as unavailable.
+
 ## Useful Entry Points
 
 - For Windows research from the extracted ZIP, read its own `AGENTS.md` and
@@ -31,7 +43,7 @@ is helping with this repository.
   For Yahoo daily bars add `--through YYYY-MM-DD` with the requested inclusive last day.
   Set `data.end_date` to the following calendar day. Verify actual dates before submitting WFA.
 
-- Launch the extracted v2.5.1 Windows x64 ZIP with `.\lo2cin4bt.exe`.
+- Launch the extracted v3.0.0 Windows x64 ZIP with `.\lo2cin4bt.exe`.
   Keep `engine_service_cli.exe` beside it. Both the gateway and the engine
   are pure Rust. The interface uses TypeScript and React.
 - For a Windows source checkout, follow [the build guide](docs/INSTALL.md#building-from-source-path-b).

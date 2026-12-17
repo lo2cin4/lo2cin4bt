@@ -147,6 +147,17 @@ test('each running page gets one ring and idle navigation has none', () => {
   assert.deepEqual([ring.width, ring.height, ring['border-top-color']], ['14px', '14px', 'var(--gold-soft)'])
 })
 
+test('both factor module names share one running indicator and a bilingual route', () => {
+  for (const module of ['factor_research', 'ml_alpha']) {
+    const { html, running } = sidebarActivity([runningBatch(module)], 'en')
+    assert.deepEqual(running, ['/factors'])
+    assert.match(html, /Factor &amp; ML Research/)
+    assert.match(sidebarActivity([runningBatch(module)]).html, /因子與 ML 研究/)
+  }
+  assert.deepEqual(sidebarActivity(['factor_research', 'ml_alpha'].map(runningBatch)).running, ['/factors'])
+  assert.deepEqual(sidebarActivity([{ module: 'factor_research', status: 'queued' }]).running, [])
+})
+
 test('a pathname change resets main and document scroll before paint without resetting query changes', () => {
   let location = { pathname: '/metrics', search: { runId: 'first' } }
   let previous
@@ -217,12 +228,12 @@ test('Quick Start shows only running and completed with the first successful run
 
 test('zh-Hant translates every bundled strategy and WFA note without rewriting source or custom notes', () => {
   const { localizeExampleNote } = load('i18n/exampleNotes.ts')
-  const roots = ['backtester/contracts/strategy/examples/', 'validation_workflow/']
-  const examples = roots.flatMap(root => {
-    const directory = new URL('../../../' + root, import.meta.url)
-    return readdirSync(directory, { recursive: true }).filter(name => name.endsWith('.json'))
-      .map(name => JSON.parse(readFileSync(new URL(name.replaceAll('\\', '/'), directory), 'utf8')))
-  })
+  const directory = new URL('../../../backtester/contracts/strategy/examples/', import.meta.url)
+  const examples = readdirSync(directory, { recursive: true }).filter(name => name.endsWith('.json'))
+    .map(name => JSON.parse(readFileSync(new URL(name.replaceAll('\\', '/'), directory), 'utf8')))
+  for (const schema of ['strategy_run', 'wfa_run']) {
+    assert.ok(examples.some(example => example.schema_version === schema), schema)
+  }
   const notes = new Set(examples.flatMap(example => example.metadata?.notes ?? []))
   assert.ok(notes.size >= 76)
   const sentences = new Intl.Segmenter('en', { granularity: 'sentence' })

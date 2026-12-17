@@ -226,6 +226,19 @@ fn main() {
 fn market_data_command(args: &[String]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["ml-alpha", "--demo", preset, root] => {
+            let study = lo2cin4bt_core::ml_alpha::run_demo(preset, std::path::Path::new(root))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(study).map_err(|e| e.to_string())?
+        }
+        ["ml-alpha", request, output] => {
+            let data = std::fs::read(request).map_err(|e| e.to_string())?;
+            let study = lo2cin4bt_core::ml_alpha::discover_and_backtest(
+                &serde_json::from_slice(&data).map_err(|e| e.to_string())?,
+                std::path::Path::new(output),
+            ).map_err(|e| e.to_string())?;
+            serde_json::to_value(study).map_err(|e| e.to_string())?
+        }
         ["periodic-comparison", repo, request, receipt] => {
             lo2cin4bt_core::composition_files::run_periodic_files(
                 repo.as_ref(), request.as_ref(), receipt.as_ref(), &|| false,
@@ -299,6 +312,8 @@ fn market_data_command(args: &[String]) -> Result<(), String> {
 }
 
 const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_service.v1 JSON Lines server.\n\
+    ml-alpha --demo <btc|etfs> <fresh-study-directory>\n\
+    ml-alpha <research.json> <signal-directory>\n\
     plan-wfa <repository-root> <wrapper.json> <evaluation-timeline.json>\n\
     periodic-comparison <repository-root> <request.json> <receipt.json>\n\
     static-calendar <calendar-id> <first-date> <last-date-inclusive>\n\

@@ -29,7 +29,8 @@ function Test-PortableAi([string]$Package) {
         }
     }
     $manual = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Package 'docs/ai/AI_MANUAL_SKILL.md')
-    foreach ($token in '--research','--through','--headless','-AsHashtable','/dashboard','end_date','stitched_oos') {
+    foreach ($token in '--research','--through','--headless','-AsHashtable','/dashboard','end_date','stitched_oos',
+            'pit_data.v1','factor_table.v1','alpha_signal.v1','/api/factor-research/overview','DSR','PBO','FDR','MDI','MDA','SFI') {
         if (!$manual.Contains($token)) { throw "Missing portable research instruction: $token" }
     }
     $base = (Resolve-Path -LiteralPath $Package).Path

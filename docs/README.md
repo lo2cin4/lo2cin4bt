@@ -1,6 +1,6 @@
 # 文件導覽 · Documentation
 
-lo2cin4bt v2.5.1 使用純 Rust 核心及桌面閘道，介面以 TypeScript 與 React 建立。Windows x64 用戶完整解壓縮後雙擊 `lo2cin4bt.exe` 即可使用。
+lo2cin4bt v3.0.0 使用純 Rust 核心及桌面閘道，介面以 TypeScript 與 React 建立。Windows x64 用戶完整解壓縮後雙擊 `lo2cin4bt.exe` 即可使用。
 
 Start with the Windows x64 ZIP to run the app. Choose the source build for development.
 
@@ -9,7 +9,7 @@ Start with the Windows x64 ZIP to run the app. Choose the source build for devel
 - [Windows 免安裝版 · Portable ZIP](INSTALL.md#windows-portable-zip-path-a)
 - [疑難排解 · Startup, WebView2, screenshots and AI Copilot](../Troubleshooting.md)
 - [本機券商行情 · Futu OpenD and IBKR](../Troubleshooting.md#broker-connections)
-- [v2.5.1 中英文更新紀錄 · Changelog](CHANGELOG.md#251---2026-12-17)
+- [v3.0.0 中英文更新紀錄 · Changelog](CHANGELOG.md#300)
 
 ## 策略與研究 · Strategy research
 

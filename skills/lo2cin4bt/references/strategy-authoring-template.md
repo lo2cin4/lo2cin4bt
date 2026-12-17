@@ -2,10 +2,21 @@
 
 Use this reference when a user describes a strategy in plain language and asks lo2cin4bt or `lo2cin4` to build it.
 
-## Five stages of strategy building blocks
+## Five stages of Strategy Building Blocks
 
-Walk through the five drawers in order. For a moving average crossover, ask
-the following questions before choosing a template.
+Work through the five stages in order. The example below separates a
+monthly momentum rule into decisions that can be checked independently.
+
+| Stage | ID family | Example question |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Which assets and closing prices were available at month end? |
+| Factors 因子積木 | `BLK-FAC-*` | Which completed months enter the momentum score and how are assets ranked? |
+| Risk 風控積木 | `BLK-RISK-*` | Are short positions permitted and what exposure limits apply? |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | What weight does each selected asset receive? |
+| Backtesting 回測積木 | `BLK-BT-*` | When can the orders fill, what costs apply and how will the strategy be validated? |
+
+Use `BLK-*` IDs for discussion and capability reports only. Keep the
+actual field names and operation IDs in the config.
 
 | Drawer | ID pattern | What to establish |
 | --- | --- | --- |
@@ -44,11 +55,10 @@ strategy behavior must remain in executable structured fields. Before calling
 the config runnable, derive both the result-selector preview and the complete
 strategy-logic preview from the config itself.
 
-For technical mapping, check `block_kind` and `usage_sites` in
-`app/contracts/generated/op-registry-v1.json`. For example, both
-`indicator.sma` (`indicator`) and `cross_up` (`cross_condition`) belong to
-Factors. Keep the original operation names in JSON. Validate schema fields
-such as `risk.max_drawdown` directly even when they have no registry entry.
+For the [technical mapping](strategy-config-fields.md#technical-mapping),
+look up each operation in `app/contracts/generated/op-registry-v1.json`.
+Check its `block_kind` and permitted usage sites. Check config-only
+fields such as risk limits against the schema and native preflight.
 
 ## Capability Verdicts
 
@@ -56,7 +66,7 @@ Return exactly one of these verdicts before writing any runnable config:
 
 - `supported`: Current Strategy Building Blocks and schema contracts cover the request. Required data, fill timing, cost/slippage, benchmark, and validation workflow are known.
 - `needs_clarification`: The request may be supportable, but at least one required item is missing or ambiguous. Ask targeted questions before writing a config.
-- `unsupported_needs_new_building_block`: The requested behavior is defined and cannot be expressed with supported fields and operations. Do not write a runnable config.
+- `unsupported_needs_new_building_block` applies when a clearly defined rule cannot be expressed with the supported blocks at the required usage site. Do not write a runnable config.
 
 ## First Pass Checklist
 
@@ -105,7 +115,7 @@ Do not skip the observable definition. A pattern name alone is not a Strategy Bu
 
 When the verdict is `unsupported_needs_new_building_block`:
 
-1. Identify each gap with its drawer prefix in `missing_drawer` and a proposed, specific `missing_block_id` starting with the same prefix. Explain what the current fields and operations cannot express.
+1. For each gap, set `missing_drawer` to `DATA`, `FAC`, `RISK`, `SIZE` or `BT`. Give a specific `missing_block_id` in the matching `BLK-<drawer>-<specific-rule>` family. Mark a new ID as proposed. Describe the missing behavior and the evidence checked.
 2. State that no runnable config will be written.
 3. Ask only for the missing observable definition or implementation constraints needed to design the new block.
 4. Create a bounded implementation plan only when asked.
@@ -147,13 +157,18 @@ capability_verdict: supported | needs_clarification | unsupported_needs_new_buil
 building_blocks_checked:
 - ...
 missing_or_ambiguous_items:
-- ...
+- missing_drawer: BT
+  missing_block_id: BLK-BT-OPTUNA
+  reason: Proposed ID for an unsupported Optuna search in WFA.
 next_step:
 - ...
 config_status: runnable_config_written | waiting_for_answers | no_runnable_config_until_new_building_block_exists
 evidence_paths:
 - ...
 ```
+
+The Optuna gap illustrates an unsupported request. Replace it with the
+actual gaps. Omit the two ID fields for clarification questions.
 
 For `supported`, `config_status` can be `runnable_config_written` only after the config is actually created or updated.
 

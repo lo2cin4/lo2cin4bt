@@ -1,9 +1,9 @@
-# Troubleshooting lo2cin4bt v2.5.1
+# Troubleshooting lo2cin4bt v3.0.0
 
 Start with the [desktop troubleshooting guide](../../../Troubleshooting.md).
 Verify the ZIP, both executables, frontend assets, WebView2, and local port.
 In PowerShell, check `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`
-for version `2.5.1`, status `ok` and runtime `rust`. Use the actual configured
+for version `3.0.0`, status `ok` and runtime `rust`. Use the actual configured
 port. For source builds, follow [Path B](../../../docs/INSTALL.md#building-from-source-path-b).
 
 ## No Configs In Run Center

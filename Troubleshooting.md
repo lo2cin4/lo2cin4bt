@@ -1,4 +1,4 @@
-# Troubleshooting lo2cin4bt v2.5.1 · 疑難排解
+# Troubleshooting lo2cin4bt v3.0.0 · 疑難排解
 
 Start with the [portable ZIP or source build instructions](docs/INSTALL.md).
 Run the PowerShell commands below from the folder named in each step.
@@ -11,7 +11,7 @@ Download the archive and companion checksum from [GitHub Releases](https://githu
 From the download folder, compare the hash before opening the app.
 
 ```powershell
-$zip = 'lo2cin4bt-v2.5.1-windows-x64.zip'
+$zip = 'lo2cin4bt-v3.0.0-windows-x64.zip'
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $expected
 ```
@@ -38,7 +38,7 @@ Invoke-RestMethod http://127.0.0.1:2424/api/app/health
 Get-NetTCPConnection -LocalPort 2424 -State Listen
 ```
 
-Expect `version` = `2.5.1`, `status` = `ok` and `runtime` = `rust`. If another
+Expect `version` = `3.0.0`, `status` = `ok` and `runtime` = `rust`. If another
 application owns port 2424, set `$env:LO2CIN4BT_PORT = '2425'` to an available
 port and start `.\lo2cin4bt.exe` from that same shell. Use that port for the
 health check. Check old `LO2CIN4BT_REPO_ROOT` and `LO2CIN4BT_RUST_ENGINE_BIN`

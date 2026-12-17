@@ -359,13 +359,16 @@ async function readApiError(response: Response): Promise<{ code: string; detail:
   }
 }
 
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, { signal })
+export async function readJsonResponse<T>(response: Response, path: string): Promise<T> {
   if (!response.ok) {
     const error = await readApiError(response)
     throw new AppApiError(path, response.status, error.code, error.detail)
   }
   return response.json() as Promise<T>
+}
+
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return readJsonResponse<T>(await fetch(`${API_BASE}${path}`, { signal }), path)
 }
 
 async function postJson<T>(path: string, payload: unknown): Promise<T> {
@@ -379,11 +382,7 @@ async function requestJson<T>(path: string, method: string, payload?: unknown, h
     headers: { 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   })
-  if (!response.ok) {
-    const error = await readApiError(response)
-    throw new AppApiError(path, response.status, error.code, error.detail)
-  }
-  return response.json() as Promise<T>
+  return readJsonResponse<T>(response, path)
 }
 
 const enc = encodeURIComponent

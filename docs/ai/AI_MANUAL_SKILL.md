@@ -6,7 +6,46 @@
 
 For a task, follow the named entrypoints and load relevant references rather
 than scanning generated outputs, caches or unrelated private workspace data.
-The current repository version is 2.5.1.
+The current repository version is 3.0.0.
+
+## Factor & ML Research
+
+Open **Factor & ML Research** (`/factors`) and choose the offline BTC 24/7 or
+US ETF demo. Both generate synthetic `pit_data.v1` observations and seal
+`factor_table.v1` inputs locally. For a new study, paste a complete
+[`ResearchRequest`](../../rust/lo2cin4bt_core/src/ml_alpha/README.md) in the
+custom JSON editor. A demo's `research.json` illustrates the format.
+Use paths relative to the app folder under `workspace/`. Check the PIT release
+and availability times, session grid and factor order across symbols. Keep
+one persistent `vault_dir` per study, including retries and parameter changes.
+Once `holdout_receipt.json` exists, the reserved sample has been opened.
+
+With the gateway running, read `GET /api/factor-research/overview`. To run a
+requested demo, POST `{"preset":"btc"}` or `{"preset":"etfs"}` to
+`/api/factor-research/run`. The same route accepts the custom JSON directly.
+Poll `GET /api/app/batches/{batch_id}` until completion. Use `jobs[0].run_id`
+as the exact study ID for `GET /api/factor-research/studies/{study_id}`.
+Under `workspace/outputs/factor-research/{study_id}/`, inspect `study.json`
+and `signal/signal_manifest.json` with its `alpha_signal.v1` Parquet file.
+Copilot can read the saved evidence using `lo2cin4bt_list_factor_studies`
+and `lo2cin4bt_get_factor_study` without launching a run.
+
+- Start with training-only `factor_eval`. IC measures association with forward
+  returns. ICIR divides mean IC by its dispersion across blocks or sessions.
+  Inspect sample counts, quantiles, HRP clusters, VIF and stationarity.
+  Granger measures predictive association. It cannot establish causality.
+- Compare primary prediction IC, MSE and direction hit rate across development
+  and frozen holdout. MDI reports tree split gain, MDA measures the score drop
+  after shuffling a feature and SFI scores a one-feature refit. Higher negative
+  mean squared error is better. Linear models have no MDI.
+- PSR compares Sharpe with zero. DSR adjusts for trial count using estimated
+  trial Sharpe dispersion. PBO checks how often an in-sample winner ranks
+  poorly out of sample. FDR shows the primary test's adjusted p-value.
+  These comparisons use gross development returns and can share correlated
+  features. Treat them as diagnostics. A null estimate is unavailable.
+- The continuous cash-weight curve includes warm-up, development and holdout
+  after costs. Report the holdout separately. Synthetic data cannot establish
+  investment performance.
 
 ## Windows portable research
 
@@ -83,6 +122,15 @@ The research index starts at 100. Initial-only weights drift. The index does
 not model a shared cash account or joint fills. Underlying backtest account
 policies are unchanged. A checked example does not certify every default config.
 
+For a matched-frequency zero-interest cash control, use the standalone
+[`periodic-comparison` command](../../rust/lo2cin4bt_core/src/composition/README.md#按交易日收市再平衡及零息現金對照).
+Choose at least two same-currency daily results with NAV at every required
+exchange close. Specify which strategies the control replaces with cash
+and retain at least one invested strategy. Both groups use the same target
+weights and schedule. Cash transfers incur no rebalance fees. Read the
+local receipt for both groups and their differences. The command does
+not add a result to the desktop list.
+
 ## Current Public Contracts
 
 User-facing runnable configs use:
@@ -96,6 +144,22 @@ schema names in beginner or public-facing material.
 
 ## Strategy Building Blocks
 
+Review a strategy in five stages. In the capability report, identify each
+rule by its purpose and name the field or operation that implements it.
+
+| Stage | ID family | What to verify |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Provider, universe, session calendar and when each input was available |
+| Factors 因子積木 | `BLK-FAC-*` | Calculations, signals, eligibility and rankings |
+| Risk 風控積木 | `BLK-RISK-*` | Short permission, exposure limits and gates that can stop orders |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | Target weights, quantity increments and partial adjustments |
+| Backtesting 回測積木 | `BLK-BT-*` | Rebalance schedule, fills, costs, slippage, benchmark and validation workflow |
+
+Keep `BLK-*` IDs in the report. For technical mapping, look up the
+canonical operation, `block_kind` and allowed usage sites in
+[`op-registry-v1.json`](../../app/contracts/generated/op-registry-v1.json).
+Use the schema for settings such as exposure limits.
+
 When the desktop is running, consult
 `GET /api/app/run-center/strategy-capabilities` or use Copilot's
 `lo2cin4bt_strategy_capabilities` tool. Check the intended usage site and
@@ -104,28 +168,14 @@ fragment, then validate the entire `strategy_run` in Run Center or through
 `lo2cin4bt_validate_config`. The [catalog guide](../rust-fast-path-coverage.md#composable-strategy-building-blocks)
 distinguishes config fields, the optional graph and saved-result diagnostics.
 
-Follow the [authoring template](../../skills/lo2cin4bt/references/strategy-authoring-template.md)
-and review the request in five stages.
-
-1. **Data 數據積木** (`BLK-DATA-*`) — source, universe, sessions and availability.
-2. **Factors 因子積木** (`BLK-FAC-*`) — computed fields, entry and exit signals, ranking and selection.
-3. **Risk 風控積木** (`BLK-RISK-*`) — exposure limits, drawdown gates and required actions.
-4. **Position sizing 倉位積木** (`BLK-SIZE-*`) — target weights and rebalance triggers.
-5. **Backtesting 回測積木** (`BLK-BT-*`) — account, fills, costs, benchmark and validation workflow.
-
-Use these prefixes only in reports. For technical mapping preserve `block_kind`
-and the operation names in `app/contracts/generated/op-registry-v1.json`.
-Ask for unclear requirements with `needs_clarification`. For a confirmed
-gap, give the drawer prefix and a proposed block ID for each missing behavior,
-then stop before writing a runnable config. For example,
-
-```yaml
-capability_verdict: unsupported_needs_new_building_block
-missing_drawer: BLK-FAC
-missing_block_id: BLK-FAC-ROLLING-KENDALL-TAU
-reason: The registered rolling correlation does not offer Kendall's tau.
-config_status: no_runnable_config_until_new_building_block_exists
-```
+For strategy creation, load
+`skills/lo2cin4bt/references/strategy-authoring-template.md` before
+writing a runnable config. If a rule is ambiguous, return `needs_clarification`
+and ask for the missing detail. If a defined rule lacks support, return
+`unsupported_needs_new_building_block` and produce no runnable config.
+For each gap, give `missing_drawer` (`DATA`, `FAC`, `RISK`, `SIZE` or `BT`),
+a matching `missing_block_id` and the reason. For example, an unsupported
+Optuna search in WFA would use `BT` and the proposed ID `BLK-BT-OPTUNA`.
 
 When the strategy is supported, the AI must apply
 `skills/lo2cin4bt/references/strategy-identity-and-summary.md`. It writes the
@@ -173,6 +223,12 @@ The current mental model is simple:
    file in `workspace/indicators/custom/`. See [formula examples](../../Troubleshooting.md#formula-indicators).
 
 ## Time And Data Contract
+
+For [Yahoo daily stock restoration](../backtest-config-and-contracts.md#pin-a-yahoo-daily-stock-cutoff),
+use `basis_asof_policy: historical_cutoff` with an inclusive `basis_asof_date`.
+Verify the last scoring date, the basis cutoff and `retrieved_at_utc` separately
+in the sealed evidence. A cutoff limits which observations and actions enter
+validation. It cannot prove what Yahoo published on that date.
 
 - Runnable configs express timestamp and bar semantics through typed
   `data.bar_time` plus execution/decision stream bindings. Do not teach the
@@ -318,7 +374,7 @@ measures the largest peak-to-trough decline inside sessions.
 Use the [Windows portable ZIP](../INSTALL.md#windows-portable-zip-path-a).
 Extract it to a writable folder, run `.\lo2cin4bt.exe` and check
 `Invoke-RestMethod http://127.0.0.1:2424/api/app/health`. Expect version
-`2.5.1`, status `ok` and runtime `rust`. Verify that Run Center lists
+`3.0.0`, status `ok` and runtime `rust`. Verify that Run Center lists
 11 bundled strategies and 11 WFA wrappers before diagnosing a missing custom file.
 
 For a source checkout, use [Rust 1.96.0 and Node.js](../INSTALL.md#building-from-source-path-b).

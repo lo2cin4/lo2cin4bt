@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lo2cin4bt/contracts/pit-data-v1.schema.json",
+  "title": "pit_data.v1 point-in-time ZSTD Parquet series and panels",
+  "description": "P1/P2/P8/P9 snapshot manifest. Validate normalized Parquet records separately at #row. A single-series file may omit series_id and use its filename stem. A panel uses one nonempty entity_id per row. Each series and entity has its own revision chain and cleaning state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "source_sha256", "series"],
+  "properties": {
+    "schema_version": { "const": "pit_data.v1" },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the exact file bytes. For a directory hash the concatenation of each immediate .parquet filename's big-endian u64 UTF-8 byte length, UTF-8 bytes, and raw 32-byte file digest, sorted by UTF-8 filename."
+    },
+    "series": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/policy" }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^\\S(?:.*\\S)?$" },
+    "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "clock": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:[0-5]\\d(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$",
+      "description": "An explicit known offset is mandatory. Physical Arrow timestamps are timezone-aware seconds, milliseconds, microseconds or nanoseconds. Comparisons use signed UTC nanoseconds."
+    },
+    "optionalClock": { "oneOf": [{ "$ref": "#/$defs/clock" }, { "type": "null" }] },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ffill_limit", "allow_zero_streak", "breakpoints"],
+      "properties": {
+        "ffill_limit": {
+          "type": "integer", "minimum": 0, "maximum": 4294967295,
+          "description": "Maximum UTC calendar days since visibility of the last usable update. Expired values remain null with is_missing and is_stale set."
+        },
+        "lag_days": {
+          "type": "integer", "minimum": 1, "maximum": 4294967295,
+          "description": "Explicit conservative release floor from obs_date at UTC midnight, used only when released_at is null. Without a release or first_seen_at, this declaration is required."
+        },
+        "allow_zero_streak": {
+          "type": "boolean",
+          "description": "False flags the second and subsequent consecutive observed zeros as is_zero_anomaly. Carry and revisions do not add periods."
+        },
+        "breakpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start", "end", "action"],
+            "properties": {
+              "start": { "$ref": "#/$defs/date" },
+              "end": { "$ref": "#/$defs/date" },
+              "action": { "enum": ["flag", "cut"] }
+            },
+            "description": "Inclusive observation or UTC decision date interval. A cut also blocks pre-break carry until a post-break observation becomes visible."
+          }
+        }
+      }
+    },
+    "row": {
+      "$anchor": "row",
+      "type": "object",
+      "description": "Normalized projection of a Parquet row. Input clocks are nullable columns. is_final may be stored as a boolean or integer 0/1. Date32 and ISO dates are accepted. Additional physical columns are ignored.",
+      "additionalProperties": false,
+      "required": ["series_id", "obs_date", "released_at", "first_seen_at", "available_at", "visible_ts", "is_final", "revision_seq", "value"],
+      "properties": {
+        "series_id": { "$ref": "#/$defs/id" },
+        "entity_id": { "$ref": "#/$defs/id" },
+        "obs_date": { "$ref": "#/$defs/date", "description": "Observation period, never a decision-time join key." },
+        "released_at": { "$ref": "#/$defs/optionalClock" },
+        "first_seen_at": { "$ref": "#/$defs/optionalClock" },
+        "available_at": { "$ref": "#/$defs/optionalClock" },
+        "visible_ts": {
+          "$ref": "#/$defs/clock",
+          "description": "Computed maximum of released_at (or declared lag floor), first_seen_at and available_at. A supplied Parquet value must agree. Only final rows with visible_ts <= decision_ts are eligible."
+        },
+        "is_final": { "type": "boolean" },
+        "revision_seq": {
+          "type": "integer", "minimum": 0, "maximum": 18446744073709551615,
+          "description": "Unique within a final series/entity/observation period. Use the largest eligible sequence for that period."
+        },
+        "value": { "type": ["number", "null"], "description": "Finite floating-point or losslessly representable integer. A null revision withdraws the earlier value for the same period." }
+      }
+    }
+  }
+}

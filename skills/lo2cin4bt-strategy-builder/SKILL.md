@@ -1,7 +1,7 @@
 ---
 name: lo2cin4bt-strategy-builder
 description: Repo-local strategy builder skill for lo2cin4bt. Use when converting plain-language strategy ideas into supported, needs-clarification, or unsupported verdicts, and when drafting strategy run or WFA configs from Strategy Building Blocks.
-version: 2.5.1
+version: 3.0.0
 status: active
 category: workflow
 use_when:
@@ -57,26 +57,29 @@ Return one verdict before writing any runnable config:
 - `needs_clarification`
 - `unsupported_needs_new_building_block`
 
-## Check the five stages of strategy building blocks
+## Map the strategy to five stages
 
-Record the checks in this order. Use the [field mapping](../lo2cin4bt/references/strategy-config-fields.md#five-stages-of-strategy-building-blocks)
-to find the corresponding JSON fields.
+Record the blocks checked in each stage. For a rule that spans stages,
+separate the calculation, the constraint and the action it triggers.
 
-1. **Data 數據積木** (`BLK-DATA-*`) — Confirm assets, provider, availability, typed execution and decision `BarSpec`, calendar and timezone in `data.bar_time.session_model`.
-2. **Factors 因子積木** (`BLK-FAC-*`) — Define the inputs, computed fields, signals, ranking and selection rules.
-3. **Risk 風控積木** (`BLK-RISK-*`) — Check exposure limits, short permission and what happens when a gate fires.
-4. **Position sizing 倉位積木** (`BLK-SIZE-*`) — Specify target weights, sizing and rebalance triggers.
-5. **Backtesting 回測積木** (`BLK-BT-*`) — Check strategy mode, account, fills, costs, slippage, benchmark, workflow, parameter domains and outputs.
+| Stage | ID family | What to establish |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | Universe, provider, typed execution and decision `BarSpec`, calendar and timezone in `data.bar_time.session_model`, availability |
+| Factors 因子積木 | `BLK-FAC-*` | Named calculations, entry and exit conditions, eligibility and ranking |
+| Risk 風控積木 | `BLK-RISK-*` | Risk gates, short permission and exposure limits |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | Target weights, quantity increments and the fraction of each weight change to apply |
+| Backtesting 回測積木 | `BLK-BT-*` | Strategy mode, rebalance schedule, fills, costs, slippage, benchmark, parameter domains, workflow and outputs |
 
-Summarize the strategy concept in `platform.display_label`. Keep the drawer
-and block IDs in the report. Preserve the technical `block_kind`, `op` and
-usage requirements from `app/contracts/generated/op-registry-v1.json`.
+Use these IDs in the capability report only. Map each rule to actual schema
+fields and check the operation and usage site in `op-registry-v1.json`.
+Keep `block_kind` as technical metadata. Derive a short
+`platform.display_label` from the strategy concept.
 
 ## Rules
 1. Define calculations in `computed_fields[]` before using them.
 2. Read the generated operation registry and computed-field catalog. Use canonical operation names; do not infer support from memory.
 3. Do not use inline feature nodes.
-4. Check each condition, comparison, crossing, calendar rule and fill at its actual usage site. Expand templates before checking the five stages.
+4. Check each condition, comparator, crossing, calendar and fill rule at its actual usage site. Validate the expanded config when starting from a template.
 5. For any named pattern, custom signal, or undefined setup, ask for observable OHLCV conditions first.
 6. For same-session fills, prove the signal is known before the fill or reject it.
 7. Do not write a runnable config for unsupported behavior.
@@ -108,8 +111,7 @@ usage requirements from `app/contracts/generated/op-registry-v1.json`.
     `history_start` as separate provenance. Do not let comparison-only
     references narrow a strategy window, and do not treat shared required-raw
     coverage as indicator readiness.
-
-## 2.5.1 authoring and admission
+## 3.0.0 authoring and admission
 
 - Use the product `backtester/contracts/strategy/` schemas and `skills/lo2cin4bt/references/strategy-config-fields.md` as the canonical field contract. Define typed execution and decision `BarSpec` in `data.bar_time`, bind streams with `data.stream_binding`, and specify exchange session calendar/timezone in `data.bar_time.session_model`. Check provider interval support; use 1m only when required and supported, not as a universal default.
 - For a concrete daily QQQ matrix, see `backtester/contracts/strategy/examples/strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`; its `wfa_run` wrapper is `backtester/contracts/strategy/examples/wfa-run-qqq-yfinance-daily-sma-cross-example.json`. The strategy declares 1,000,000 initial capital, a QQQ benchmark and whole-share sizing floored to the quantity increment. The wrapper references the strategy via repo-relative `strategy_run_path`; each window selects parameters in-sample (IS), then evaluates the selected result out-of-sample (OOS). These examples are daily, not 1m, and loading them does not establish strategy validity.
@@ -122,7 +124,7 @@ usage requirements from `app/contracts/generated/op-registry-v1.json`.
 When an idea needs a missing OP, unsupported pattern/setup, order model, or calendar rule:
 
 1. Return `needs_clarification` if the observable definition, data timing, entry, exit, invalidation, or fill timing is unclear.
-2. Return `unsupported_needs_new_building_block` for a defined requirement that existing fields and operations cannot express. Give one `missing_drawer` and `missing_block_id` pair per gap, plus the required behavior. Use the drawer prefix without `-*` and a proposed ID that begins with that prefix. For example, report `BLK-FAC` and `BLK-FAC-ROLLING-KENDALL-TAU` for a missing rolling Kendall rank correlation. Never use a proposed ID as an executable operation.
+2. For a defined rule that lacks support, return `unsupported_needs_new_building_block`. Report each gap with `missing_drawer` (`DATA`, `FAC`, `RISK`, `SIZE` or `BT`) and a matching `missing_block_id` (`BLK-<drawer>-<specific-rule>`). Mark any proposed ID as proposed and explain the missing behavior or usage site.
 3. Do not write a runnable config until the missing block is implemented and reviewed.
 4. Required implementation deliverables are:
    - registry entry and public op name
@@ -145,8 +147,9 @@ capability_verdict:
 parsed_strategy_intent:
 building_blocks_checked:
 missing_or_ambiguous_items:
-missing_drawer:
-missing_block_id:
+  - missing_drawer:
+    missing_block_id:
+    reason:
 config_status:
 config_paths:
 result_selector_preview:
@@ -171,7 +174,7 @@ not_trading_advice_notice:
 
 ## Validation
 
-Follow [the v2.5.1 quality gates](../../docs/QUALITY_GATES.md) and
+Follow [the v3.0.0 quality gates](../../docs/QUALITY_GATES.md) and
 [backtest testing guide](../../docs/BACKTEST_TESTING.md) for the affected components.
 
 Pass criteria: schema and support checks pass, previews derive from executable config, and the config compiles toward the shared EngineRequest.

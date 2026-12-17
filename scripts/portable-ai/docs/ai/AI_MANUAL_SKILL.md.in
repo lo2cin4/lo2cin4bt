@@ -10,11 +10,20 @@
 
 範例在 [examples](../../backtester/contracts/strategy/examples/)，策略檔為 `strategy-run-qqq-yfinance-daily-sma-cross-matrix-example.json`，向前分析範例為 `wfa-run-qqq-yfinance-daily-sma-cross-example.json`。
 
+## v3.0.0 因子與 ML 研究
+
+在「因子與 ML 研究」選擇 BTC 或美國 ETF，按一下即可使用模擬數據離線試跑。新研究可參考 `workspace/outputs/factor-research/<study_id>/research.json`，貼上完整的 `ResearchRequest`。使用相對於解壓根目錄的 `workspace/` 路徑，核對 `pit_data.v1` 的可用時間及各標的 `factor_table.v1` 欄位順序。同一研究重試或調參時須沿用原來的 `vault_dir`。已有收據代表已開啟保留期。
+
+桌面運行時，以 `GET /api/factor-research/overview` 找出研究，再以 `GET /api/factor-research/studies/{study_id}` 核對 `study.json` 及 `signal/signal_manifest.json` 內的 `alpha_signal.v1`。Copilot 可用 `lo2cin4bt_list_factor_studies` 及 `lo2cin4bt_get_factor_study` 唯讀查詢。
+
+- IC 量度因子與未來回報的關聯，ICIR 反映這種關聯的穩定程度。MDI 看樹模型分裂增益，MDA 看打亂特徵後評分下降多少，SFI 看單一特徵重新訓練後的評分。缺漏值不能當零。
+- PSR 檢驗夏普比率是否高於零，DSR 考慮多次嘗試，PBO 反映選出的模型在樣本外排名倒退的風險，FDR 顯示多重檢驗後的調整 p 值。這些診斷使用開發期的成本前回報。請分開報告凍結模型的保留期預測，以及包含暖機期、開發期與保留期的扣費後連續回測。
+
 ## 探索策略積木
 
-依次核對數據積木（`BLK-DATA-*`）、因子積木（`BLK-FAC-*`）、風控積木（`BLK-RISK-*`）、倉位積木（`BLK-SIZE-*`）及回測積木（`BLK-BT-*`）。按[欄位對照](../../skills/lo2cin4bt/references/strategy-config-fields.md)保留 JSON 運算名稱及登記表中的 `block_kind`。分類代號只用於報告。
+依次核對數據積木（`BLK-DATA-*`）、因子積木（`BLK-FAC-*`）、風控積木（`BLK-RISK-*`）、倉位積木（`BLK-SIZE-*`）及回測積木（`BLK-BT-*`）。[欄位說明](../../skills/lo2cin4bt/references/strategy-config-fields.md)列出各階段對應的設定。運算清單的 `block_kind` 只供核對技術對應，設定檔沿用原有欄位與運算名稱。
 
-若定義不清，回報 `needs_clarification` 並先釐清。若確認缺少能力，回報 `unsupported_needs_new_building_block`，逐項列出 `missing_drawer`（例如 `BLK-FAC`）、`missing_block_id`（例如 `BLK-FAC-ROLLING-KENDALL-TAU`）及原因，停止編寫可執行設定。
+若規則未明，先回覆 `needs_clarification` 並詢問缺少的條件。若規則明確但無法支援，回覆 `unsupported_needs_new_building_block`，逐項列出 `missing_drawer`（`DATA`、`FAC`、`RISK`、`SIZE` 或 `BT`）、相符的 `missing_block_id` 與原因。註明哪些識別碼屬新增建議，暫停產生可執行設定。
 
 在「執行中心」開啟「策略積木」，按名稱或設定欄位搜尋，可複製 JSON 片段。桌面程式運行時，亦可讀取 `GET /api/app/run-center/strategy-capabilities`。AI Copilot 可呼叫 `lo2cin4bt_strategy_capabilities` 取得目錄，再傳入 `id` 查看詳細規格。只可在列明的位置使用積木，請先驗證完整設定。
 

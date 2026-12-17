@@ -44,8 +44,9 @@ const ALLOWED_UI_ROUTES: &[&str] = &[
     "/metrics/backtests",
     "/wfa",
     "/compositions",
+    "/factors",
 ];
-const ALLOWED_SEARCH_KEYS: &[&str] = &["runId", "backtestId", "tab", "candidateId"];
+const ALLOWED_SEARCH_KEYS: &[&str] = &["runId", "backtestId", "tab", "candidateId", "studyId"];
 
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, io::Error>;
@@ -257,6 +258,12 @@ impl Gateway {
         let method = request.method();
         let path = request.uri().path();
         match (method, path) {
+            (&Method::POST, "/api/factor-research/run") => {
+                return self.scheduler.factor_route(request, &self.root).await;
+            }
+            (&Method::GET, path) if path.starts_with("/api/factor-research/") => {
+                return read_side::factors::get(&self.root, path).await;
+            }
             (&Method::POST, "/api/app/compositions" | "/api/app/compositions/analysis") => {
                 return self.scheduler.composition_route(request, &self.root).await;
             }
@@ -733,6 +740,37 @@ mod tests {
     async fn payload(response: GatewayResponse) -> Value {
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn factor_routes_respect_workspace_and_fifo_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = gateway(tmp.path());
+        let overview = "/api/factor-research/overview";
+        let run = "/api/factor-research/run";
+        let empty = payload(app.handle(request(Method::GET, overview, "")).await).await;
+        assert_eq!(empty["presets"][0]["id"], "btc");
+        assert_eq!(empty["presets"][1]["symbols"], json!(["QQQ","SPY","TLT","GLD"]));
+        for key in ["studies", "signals", "factors"] {
+            assert_eq!(empty[key], json!([]));
+        }
+        for input in [json!({"preset":"other"}), json!({"preset":"btc","vault_dir":"bad"}),
+            json!({"signal_id":"x","market":{},"execution":{},"fold_policy":{},"model":{},
+                "factors":{"BTC":["workspace/store"]},"trial_count":1,"vault_dir":"workspace/../vault"})] {
+            reject(&app, run, input, StatusCode::BAD_REQUEST, "invalid_request").await;
+        }
+        assert!(app.scheduler().live_status(false)["active_batches"].as_array().unwrap().is_empty());
+        for id in ["..", "a/b", "%2e%2e", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+            let path = format!("/api/factor-research/studies/{id}");
+            assert_eq!(app.handle(request(Method::GET, &path, "")).await.status(), StatusCode::NOT_FOUND);
+        }
+        let queued = payload(app.handle(request(Method::POST, run, r#"{"preset":"btc"}"#)).await).await;
+        assert_eq!(queued["module"], "factor_research");
+        assert_eq!(queued["jobs"][0]["module"], "factor_research");
+        let path = format!("/api/app/batches/{}/cancel", queued["batch_id"].as_str().unwrap());
+        let canceled = payload(app.handle(request(Method::POST, &path, "")).await).await;
+        assert_eq!(canceled["status"], "canceled");
+        assert!(!tmp.path().join("workspace").exists());
     }
 
     async fn reject(gateway: &Gateway, path: &str, input: Value, status: StatusCode, code: &str) -> String {

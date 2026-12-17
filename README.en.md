@@ -6,7 +6,7 @@
 
 https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
-[Download the portable Windows x64 ZIP · v2.5.1](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.1/lo2cin4bt-v2.5.1-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
+[Download the portable Windows x64 ZIP · v3.0.0](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-windows-x64.zip) · [Quick start](#quick-start) · [繁體中文](README.md)
 
 # lo2cin4bt
 
@@ -14,7 +14,17 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy to AI, compare parameters on your desktop, test the strategy on later data and combine strategies into a portfolio.
 
-**The v2.5.1 backtest engine and desktop gateway are 100% pure Rust.** The zero-install Windows x64 ZIP includes the compiled React interface. Extract it and run the app without Python or Node.js.
+**The v3.0.0 research engine and desktop gateway are 100% pure Rust.** The portable Windows x64 ZIP includes the compiled React interface. Extract it and run the app without Python or Node.js.
+
+## Factor & ML Research
+
+Open **Factor & ML Research** in the sidebar and choose BTC 24/7 or US ETFs (QQQ, SPY, TLT, GLD). Both one-click demos run offline on synthetic data so you can explore the workflow.
+
+- **Check the data and factors.** The point-in-time (PIT) pipeline uses revisions available at each decision. The Factor Store seals `factor_table.v1` as ZSTD-compressed Parquet. Use IC, ICIR, quantile returns and clustering to assess predictive association, stability and overlap.
+- **Compare predictions.** Fit GBDT, Ridge or Lasso and optionally add Logistic or binary GBDT for Meta-Labeling. The core provides Purged K-fold and CPCV diagnostics. Desktop studies train forward in time and report out-of-sample development and one-shot holdout results separately.
+- **Review the evidence.** Compare MDI, MDA and SFI feature importance with PSR, DSR, PBO and FDR diagnostics. Open a saved study to inspect its `alpha_signal.v1` signal and continuous cash-weight backtest after costs. Press **Ctrl+L** to ask AI Copilot about the results.
+
+Paste your own `ResearchRequest` JSON on the same page. The [research guide](docs/ai/AI_MANUAL_SKILL.md#factor--ml-research) explains paths, holdout limits and how to interpret the metrics.
 
 ## Composable strategy building blocks
 
@@ -111,7 +121,7 @@ With [`data.sealed_bundle_reuse`](docs/backtest-config-and-contracts.md#reuse-se
 
 **Windows 10 or 11 on x64** · No installation required · No macOS build yet
 
-1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v2.5.1/lo2cin4bt-v2.5.1-windows-x64.zip), right-click it and choose **Extract All**.
+1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-windows-x64.zip), right-click it and choose **Extract All**.
 2. Open the extracted folder and double-click **`lo2cin4bt.exe`** at the top level. Keep the other files in place.
 3. In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**. When it finishes, click **Open Metrics**.
 

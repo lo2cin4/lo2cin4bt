@@ -50,7 +50,7 @@ The runtime model is vector-hybrid:
 - This is the base for future multi-factor / multi-predictor / cross-dataset strategy logic
 - Future contract evolution should extend feature binding clarity without reintroducing preset strategy composition
 
-## Native runtime in v2.5.1
+## Native runtime in v3.0.0
 
 - The [Rust preflight checks](../rust/lo2cin4bt_core/src/preflight/) and
   [gateway compiler](../desktop/src-tauri/src/strategy_compiler.rs) reject

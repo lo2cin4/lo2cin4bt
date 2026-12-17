@@ -8,19 +8,23 @@ Version policy follows `MAJOR.MINOR.PATCH`:
 - MINOR: meaningful user-facing feature changes.
 - MAJOR: large compatibility-breaking changes.
 
-## [2.5.1] - 2026-12-17
+## [3.0.0] - 2026-12-16
 
 ### 繁體中文
 
-- **可核對的歷史快照**　Yahoo 股票日線支援 `historical_cutoff`。可指定核對價格、拆股及股息的截止日。封存紀錄分開保存評分末日、截止日、擷取時間及來源雜湊，方便追溯本次取得的資料。
-- **跨策略定期再平衡**　原生 `periodic-comparison` 指令按交易所實際收市時間對齊已儲存的日線策略。兩組按相同目標權重及排程再平衡，可選每季、每年或指定交易日。對照組將指定策略換成零息現金，現金調撥免手續費。
-- **五類策略積木**　AI 手冊與策略編寫指引統一使用數據、因子、風控、倉位和回測五類積木。缺少能力時用 `missing_drawer` 和 `missing_block_id` 回報。現有 JSON 設定毋須修改。
+- **因子與 ML 研究**　新增中英文桌面頁面、BTC 與美國 ETF 離線模擬範例、自訂研究 JSON 及 AI Copilot 唯讀查詢。
+- **時點資料與因子評估**　純 Rust 流程由 `pit_data.v1` 建立 ZSTD Parquet 因子庫（`factor_table.v1`），提供 IC、ICIR、分位數、HRP、VIF、平穩性及 Granger 檢驗。
+- **機器學習與驗證**　支援 Ridge、Lasso、GBDT、Logistic 與二次標記。分開檢視向前預測、特徵重要性、過度擬合風險與一次性保留期收據。驗證封存的 `alpha_signal.v1` 後，以連續現金權重回測顯示資金曲線及成本影響。
+- **可稽核的歷史截止日**　Yahoo Finance 股票日線可用 `historical_cutoff` 指定還原歷史股數的價格基準截止日。封存紀錄分別保留評分結束日、基準截止日及實際擷取時間。
+- **跨策略定期再平衡**　Rust 原生指令 `periodic-comparison` 可按季、按年或在指定交易日收市時再平衡。對照組以零息現金取代指定策略，沿用相同目標權重及再平衡頻率。再平衡時只有現金調動免收費。
 
 ### English
 
-- **Auditable historical snapshots** — Yahoo daily stock runs can pin price, split and dividend checks with `historical_cutoff`. The seal records the scoring end, cutoff, acquisition time and response hashes separately.
-- **Periodic rebalancing across strategies** — The native `periodic-comparison` command aligns saved daily strategies to actual exchange closes. A zero-interest cash control replaces selected strategies at the same target weights and rebalances on the same quarterly, yearly or explicit schedule. Cash transfers are fee-exempt.
-- **Five categories of strategy building blocks** — The AI manual and strategy guides use Data, Factors, Risk, Position sizing and Backtesting. Reports identify gaps with `missing_drawer` and `missing_block_id`. Existing JSON configs and operation names remain valid.
+- **Factor & ML Research** adds a bilingual desktop view, offline synthetic BTC and US ETF demos, custom research JSON and read-only AI Copilot tools.
+- **Point-in-time data and factor evaluation** connect `pit_data.v1` to the ZSTD Parquet Factor Store (`factor_table.v1`) in Rust. Inspect IC, ICIR, quantiles, HRP, VIF, stationarity and Granger tests.
+- **ML and validation** support Ridge, Lasso, GBDT, Logistic and Meta-Labeling. Review forward predictions, MDI/MDA/SFI, PSR/DSR/PBO/FDR and the one-shot holdout receipt. The continuous cash-weight backtest reads verified `alpha_signal.v1` signals and shows equity after costs.
+- **Auditable historical cutoff** for Yahoo Finance daily stocks lets you pin the price basis for restoring historical share units. In `historical_cutoff` mode the seal records the scoring end, basis cutoff and actual retrieval time separately.
+- **Native cross-strategy periodic rebalancing** via `periodic-comparison` runs at exchange closes quarterly, yearly or on specified dates. A zero-interest cash control replaces selected strategies at the same target weights and rebalance frequency. Only cash movements are exempt from rebalance fees.
 
 ## [2.5.0] - 2026-12-16
 

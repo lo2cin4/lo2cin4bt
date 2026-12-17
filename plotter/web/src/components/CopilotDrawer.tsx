@@ -116,7 +116,8 @@ export function CopilotDrawer({
   onClose,
 }: CopilotDrawerProps) {
   const language = useAppStore((state) => state.language)
-  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const { pathname, search } = useRouterState({ select: (state) => state.location })
+  const studyId = pathname === '/factors' && search.studyId
   const zh = language === 'zh-Hant'
   const [dragging, setDragging] = useState(false)
 
@@ -265,7 +266,7 @@ export function CopilotDrawer({
           method: 'POST',
           body: JSON.stringify({
             messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-            active_route: pathname,
+            active_route: studyId ? `/factors?studyId=${encodeURIComponent(studyId)}` : pathname,
             language,
           }),
         },
@@ -281,7 +282,11 @@ export function CopilotDrawer({
     }
   }
 
-  const quickPrompts = zh
+  const quickPrompts = pathname === '/factors'
+    ? zh
+      ? ['列出已儲存的因子研究', '解讀因子的 IC、ICIR 和特徵重要性', '解釋過度擬合風險和留出集使用紀錄']
+      : ['List saved factor studies', 'Explain IC, ICIR and feature importance', 'Explain overfitting risk and the holdout receipt']
+    : zh
     ? [
         '列出本機可用的策略設定檔',
         '檢視最新一次回測的真實績效 KPI',

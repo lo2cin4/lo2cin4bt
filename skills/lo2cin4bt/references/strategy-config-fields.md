@@ -50,19 +50,46 @@ executable fields and never from the label or `metadata.notes`.
 | `metricstracker` | annualization and risk-free-rate assumptions for performance metrics | comparing Sharpe/CAGR from different assumptions as if they were the same |
 | `outputs` | requested artifacts | expecting pages without required artifacts |
 
-## Five stages of strategy building blocks
+## Five stages of Strategy Building Blocks
 
-Classify each requirement by what it does. Use the five drawers below in
-authoring notes and capability reports. The last column maps them to technical
-`block_kind` values in `app/contracts/generated/op-registry-v1.json`.
+Classify each requirement by what it does. A single section can serve
+several stages. For instance, a rebalance rule can specify both the
+fraction of the position to change and the date to change it.
 
-| Drawer and ID pattern | Question | Config fields | Technical reference |
-| --- | --- | --- | --- |
-| Data 數據積木 `BLK-DATA-*` | Which observations are available and when? | `data`, `universe`, session calendar, Historical Universe Constituents | `data`, `calendar` |
-| Factors 因子積木 `BLK-FAC-*` | Which values, signals or ranks determine eligibility? | `computed_fields`, `signals`, `selection` | `indicator`, `math`, `transform`, `rolling`, `cross_section`, `condition_logic`, `condition_comparator`, `cross_condition`, `selection` |
-| Risk 風控積木 `BLK-RISK-*` | Which limits can veto or reduce exposure? | `risk.max_drawdown`, `risk.gate_action`, `risk.allow_short` | Schema fields under `risk` |
-| Position sizing 倉位積木 `BLK-SIZE-*` | How much should each asset hold and when should weights change? | `allocation`, `rebalance` | `allocation`, `rebalance`, `rebalance_trigger`, `calendar` |
-| Backtesting 回測積木 `BLK-BT-*` | How are orders filled, costs applied and results tested? | `fill_model`, `simulation`, `platform.workflow_id`, `metricstracker`, `wfa_run` | `execution`, `cost_model` and workflow schemas |
+| Stage | ID family | Fields to check |
+| --- | --- | --- |
+| Data 數據積木 | `BLK-DATA-*` | `data`, `universe`, session and availability rules, stock price basis |
+| Factors 因子積木 | `BLK-FAC-*` | `computed_fields`, `signals`, eligibility and ranking in `selection` |
+| Risk 風控積木 | `BLK-RISK-*` | `risk`, including gates, short permission and exposure limits |
+| Position sizing 倉位積木 | `BLK-SIZE-*` | `allocation`, quantity increments and `rebalance.adjustment_fraction` |
+| Backtesting 回測積木 | `BLK-BT-*` | `rebalance.trigger`, `fill_model`, account, benchmark, metrics, parameter domains, workflow and outputs |
+
+If a defined rule lacks support, return `unsupported_needs_new_building_block`
+and omit the runnable config. For each gap report `missing_drawer` (`DATA`,
+`FAC`, `RISK`, `SIZE` or `BT`) and a matching `missing_block_id` such as
+`BLK-BT-OPTUNA` for a proposed WFA optimizer. Explain the gap. Keep these
+report fields and IDs out of strategy JSON.
+
+## Technical mapping
+
+Use `block_kind` in `app/contracts/generated/op-registry-v1.json` to
+check how a registered operation maps to the DSL. Check the allowed usage
+site separately. Some settings, including risk limits, are schema fields.
+
+| Example `block_kind` | DSL use | Examples |
+| --- | --- | --- |
+| `data` | load a point-in-time panel | `data.panel_pit` |
+| `indicator` | computed values in `computed_fields` | SMA, EMA, momentum, volatility, ATR, RSI, MACD line/signal/histogram, z-score, percentile, Bollinger |
+| `math`, `transform`, `rolling`, `cross_section` | compose and compare named values | `math.add`, `transform.lag`, `rolling.max`, `cross_section.rank` |
+| `condition_logic` | combine boolean rules in `signals` or `selection` | all, any, not |
+| `condition_comparator` | compare fields, constants, or computed values | greater than, less than, equal |
+| `cross_condition` | detect crossing between two operands | cross up, cross down |
+| `calendar` | create date/session masks or rebalance/event triggers | nth weekday, month start, year end |
+| `selection`, `allocation` | rank candidates and assign weights | `selection.second_rank`, `allocation.market_cap` |
+| `rebalance_trigger`, `rebalance` | specify trigger or adjustment | `target.change`, `rebalance.partial_adjustment_rate` |
+| `execution` | mark fill timing or accounting semantics | timeline actions, same-session close |
+| `cost_model` | estimate the price impact of an order | `cost_model.liquidity_impact` |
+| `strategy_template` | expand a common strategy shape into config | MA cross, fixed allocation rebalance, momentum rotation |
 
 An exchange calendar defines available sessions under Data. Using
 `calendar.quarter_start` to reset weights belongs under Position sizing.
