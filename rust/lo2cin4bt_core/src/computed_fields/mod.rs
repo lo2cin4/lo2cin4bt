@@ -1,6 +1,7 @@
 pub(crate) mod availability;
 mod history_storage;
 pub(crate) use history_storage::{NumericHistory, RowHistory, StoredField};
+pub(crate) mod cross_asset;
 mod cross_section;
 pub(crate) mod dependency_plan;
 pub(crate) mod indicators;
@@ -33,6 +34,8 @@ impl ComputedFieldEvaluationDomain {
 pub struct ComputedFieldSpec {
     pub name: String,
     pub op: String,
+    #[serde(flatten)]
+    pub cross_asset: cross_asset::Inputs,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -118,6 +121,7 @@ impl ComputedFieldSpec {
 pub(crate) fn materialize_computed_field_specs(
     values: &[Value],
     parameters: &BTreeMap<String, Value>,
+    symbols: &[String],
 ) -> Result<Vec<ComputedFieldSpec>, ComputedFieldError> {
     values
         .iter()
@@ -161,6 +165,8 @@ pub(crate) fn materialize_computed_field_specs(
             let mut spec = ComputedFieldSpec {
                 name,
                 op,
+                cross_asset: cross_asset::Inputs::parse(value, symbols)
+                    .map_err(ComputedFieldError::InvalidParameter)?,
                 source: string_field(value, "source")?,
                 right_source: string_field(value, "right_source")?,
                 value: resolved_f64_field(value, "value", parameters)?,
@@ -453,6 +459,8 @@ pub(crate) fn prepare_computed_fields_backed_with_calendars<F: FieldStorage>(
             math::compute(&op, spec, &fields, expected_len)?
         } else if op.starts_with("transform.") {
             transforms::compute(&op, spec, &fields, rows, cols)?
+        } else if cross_asset::is_cross_asset(&op) {
+            cross_asset::compute(&op, &spec.cross_asset, &fields, rows, cols)?
         } else if op.starts_with("cross_section.") {
             cross_section::compute(&op, spec, &fields, rows, cols)?
         } else {
@@ -590,6 +598,37 @@ pub(crate) fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cross_asset_uses_both_clocks_and_never_returns_an_infinite_ratio() {
+        let symbols = ["XLP", "SPY", "XLY"].map(str::to_owned);
+        let specs = materialize_computed_field_specs(
+            &[serde_json::json!({
+                "name":"ratio", "op":"cross_asset.ratio",
+                "numerator_symbol":"XLY", "denominator_symbol":"XLP"
+            })],
+            &BTreeMap::new(),
+            &symbols,
+        ).unwrap();
+        let dates = ["2026-12-03", "2026-12-04", "2026-12-07"].map(str::to_owned);
+        for (denominator, numerator) in [
+            (0., 108.), (-1., 108.), (60., f64::INFINITY), (f64::NAN, 108.),
+            (f64::MIN_POSITIVE, f64::MAX),
+        ] {
+            let prices = [60., 90., 108., denominator, 91., numerator, 60., 92., 114.];
+            let fields = compute_fields(&prices, &BTreeMap::new(), &dates, 3, 3, &specs).unwrap();
+            assert_eq!(&fields["ratio"][..3], &[1.8; 3]);
+            assert!(fields["ratio"][3..6].iter().all(|v| v.is_nan()));
+            assert_eq!(&fields["ratio"][6..], &[1.9; 3]);
+            let raw = vec![Some(9), Some(2), Some(7), Some(10), Some(11), Some(12),
+                           Some(13), Some(14), None];
+            let clocks = availability::derived_clocks(
+                BTreeMap::from([("close".into(), raw)]), &dates, &specs, &fields, 3, None,
+            ).unwrap();
+            assert_eq!(&clocks["ratio"][..3], &[Some(9); 3]);
+            assert_eq!(&clocks["ratio"][3..], &[None; 6]);
+        }
+    }
+
     #[test]
     fn period_clock_includes_delayed_base_even_when_current_price_is_already_available() {
         use super::{availability::derived_clocks, ComputedFieldSpec};

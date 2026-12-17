@@ -5,6 +5,16 @@ pub(super) fn admit_signal<F: AsRef<[f64]>>(
     fields: &BTreeMap<String, F>,
     row: usize,
 ) -> Result<(), EngineRuntimeError> {
+    admit_signal_at(request, fields, row, 1, 0)
+}
+
+pub(super) fn admit_signal_at<F: AsRef<[f64]>>(
+    request: &EngineRequestV2,
+    fields: &BTreeMap<String, F>,
+    row: usize,
+    cols: usize,
+    col: usize,
+) -> Result<(), EngineRuntimeError> {
     if !strict_prehistory(request) {
         return Ok(());
     }
@@ -18,7 +28,7 @@ pub(super) fn admit_signal<F: AsRef<[f64]>>(
             continue;
         }
         let rule = condition_from_value(value);
-        if let Some(field) = unknown_condition_field(&rule, fields, row, 1, 0)
+        if let Some(field) = unknown_condition_field(&rule, fields, row, cols, col)
             .map_err(|error| EngineRuntimeError::UnsupportedProfile(error.to_string()))?
         {
             return Err(not_ready(key, &field, row));

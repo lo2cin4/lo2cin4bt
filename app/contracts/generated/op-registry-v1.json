@@ -36,6 +36,8 @@
     "calendar.year_end": "calendar.year_end",
     "calendar.year_start": "calendar.year_start",
     "calendar_same_session": "template.monthly_nth_weekday_same_session",
+    "cross_asset.ratio": "cross_asset.ratio",
+    "cross_asset.spread": "cross_asset.spread",
     "cross_down": "cross_down",
     "cross_market_reference_signed_target": "template.cross_market_reference_signed_target",
     "cross_market_signed_target": "template.cross_market_reference_signed_target",
@@ -224,13 +226,13 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/panel_pit.rs",
-        "source_hash": "cec3d58277ff0802cc929074cbf0f5bda816309994271fff71d63f17b6f2f558",
+        "source_hash": "5dfc92f4d4c24ad3c855c534ec605143dc10a1b381e15306424b97f60fac191a",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/panel_pit.rs": "8a7c398e90169e84c4dd50e9d2d060dd2210369e14d865d5f0b2dd28f5aafe86",
-          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "1d7f076c947319a08b6b8b2ad6eacbc9f52a18bbc0407b425aa6ff7d920b5b14",
+          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "3a87108cf8cbffcc960ce0c0122afb849cd8bdaba2824cb8b7e163403a419f5f",
           "rust/lo2cin4bt_core/src/strategy_compiler/mod.rs": "3ed4e5a1d502a5913c883a91824601e37201c369dd4db5442040f93329aa23cf"
         },
         "symbols": [
@@ -377,9 +379,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/execution_policy/tranches.rs",
-        "source_hash": "d9ad91afe30ee808cf7f62dedcbdae55963c19a9badab5994ab8319659b56f25",
+        "source_hash": "648dfd626076e5e771f17c9a8f00630332b84f0febcad0c8b85991dce4f7c82b",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs": "1b3bfa58bf91fb00786f1b482ea9666f8d1b68fd1d49f1ef4b8c114b1ae5236c",
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs": "b09cb422e64bce368c2d51e4512143e93aa3176ef1fee2ab92fa73a8f97c4f43",
           "rust/lo2cin4bt_core/src/engine_runtime/workflow_window.rs": "cd4317c6558c901701d5e70a78c7ad4e7ebf86875ec6c10866e041deb874212d",
           "rust/lo2cin4bt_core/src/execution_policy.rs": "1fb733083421dfb6d50e860c4abcdcc451035884ea3699b7964b12e810e5f4f6",
           "rust/lo2cin4bt_core/src/execution_policy/tranches.rs": "b196f59d29164aea64430681c8499ac6e3fc3f774395fb6fa74a2a49de7d8ea6",
@@ -504,10 +506,10 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/execution_policy.rs",
-        "source_hash": "ec70951e652f591381a560042b4f7bb42d0fb5a818c03b7543972b9e15d8023c",
+        "source_hash": "40a1493c1be4ee65eb725d2606fb735ffd6e80186d452f267cd5c103a1e1d16d",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cash_execution_matcher.rs": "853d188bcbdcbaa734f5db5fb69377044a2c93ff45b10abf9adfdcf46fbccd83",
-          "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs": "1b3bfa58bf91fb00786f1b482ea9666f8d1b68fd1d49f1ef4b8c114b1ae5236c",
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs": "b09cb422e64bce368c2d51e4512143e93aa3176ef1fee2ab92fa73a8f97c4f43",
           "rust/lo2cin4bt_core/src/execution_policy.rs": "1fb733083421dfb6d50e860c4abcdcc451035884ea3699b7964b12e810e5f4f6",
           "rust/lo2cin4bt_core/src/result_validator.rs": "e24c5cce2727002032b7331eda7701eb34c99b09b6a1ae64a29b99a51a738362"
         },
@@ -607,11 +609,11 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/rebalance_policy.rs",
-        "source_hash": "5cd44af2024046d88d62292e13d75e97dc07074376af07101673f6e093fb6961",
+        "source_hash": "c0c8502d684b72c49e36ce86031ab8e8670958c0b929723e6c7a065fab682bbb",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cash_execution_matcher.rs": "853d188bcbdcbaa734f5db5fb69377044a2c93ff45b10abf9adfdcf46fbccd83",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
-          "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs": "1b3bfa58bf91fb00786f1b482ea9666f8d1b68fd1d49f1ef4b8c114b1ae5236c",
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_portfolio_runtime.rs": "b09cb422e64bce368c2d51e4512143e93aa3176ef1fee2ab92fa73a8f97c4f43",
           "rust/lo2cin4bt_core/src/rebalance_policy.rs": "42d9496fe5eb117abe2b404b14dca6fc144c421a838b900cbbf7d76adb3ab597"
         },
         "symbols": [
@@ -752,12 +754,12 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
-        "source_hash": "2e185ed3b7974150d41ee082857693ee185a80652e4b09bbceecebc4dd8a31ca",
+        "source_hash": "6fc7a7824c999e2fc9ce756b123d304d8027998391132836138f43ba44b009d3",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
         },
         "symbols": [
@@ -881,12 +883,12 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
-        "source_hash": "2e185ed3b7974150d41ee082857693ee185a80652e4b09bbceecebc4dd8a31ca",
+        "source_hash": "6fc7a7824c999e2fc9ce756b123d304d8027998391132836138f43ba44b009d3",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
         },
         "symbols": [
@@ -1087,12 +1089,12 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
-        "source_hash": "2e185ed3b7974150d41ee082857693ee185a80652e4b09bbceecebc4dd8a31ca",
+        "source_hash": "6fc7a7824c999e2fc9ce756b123d304d8027998391132836138f43ba44b009d3",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
         },
         "symbols": [
@@ -1293,12 +1295,12 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs",
-        "source_hash": "2e185ed3b7974150d41ee082857693ee185a80652e4b09bbceecebc4dd8a31ca",
+        "source_hash": "6fc7a7824c999e2fc9ce756b123d304d8027998391132836138f43ba44b009d3",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
         },
         "symbols": [
@@ -1493,13 +1495,13 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs",
-        "source_hash": "5d03b936931abec4b6f9d308720f13a2b4774f130bc7db0347d6f7f4b04f88e4",
+        "source_hash": "d60382d37c549adf7492c29d9739b50924ef3fd523dc41164053bafc86bcb627",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
           "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs": "c223de82165eb0506e6ef4ffc5ed2ee55a97d62bc372a3cc9129e03928f6ba19",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
         },
         "symbols": [
@@ -1678,13 +1680,13 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs",
-        "source_hash": "5d03b936931abec4b6f9d308720f13a2b4774f130bc7db0347d6f7f4b04f88e4",
+        "source_hash": "d60382d37c549adf7492c29d9739b50924ef3fd523dc41164053bafc86bcb627",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
           "rust/lo2cin4bt_core/src/cross_sectional/mod.rs": "566c956bf92c05a15622b75bd0c6b989e7e1696faaceeca0b5bad04f11ceda76",
           "rust/lo2cin4bt_core/src/cross_sectional/optimization.rs": "c223de82165eb0506e6ef4ffc5ed2ee55a97d62bc372a3cc9129e03928f6ba19",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/selection.rs": "d722818c2040271d0d81cec37bb8f974ddd1f5d2624e39653d8458e6aca2691a"
         },
         "symbols": [
@@ -1732,10 +1734,10 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime/cash_signal.rs",
-        "source_hash": "75a4a9bbe5b7fdea0d66a72dc933772f861abd0d84d1d1a0046533264edc4ea1",
+        "source_hash": "2847c9e732cf9b52518429c31d03072e8e67a5d6b4bda8d174d370a24a961514",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_runtime/cash_runtime_v230.rs": "650a6600ec7ecff1b9f08480b6e1f16459055489e9902384f7e8f19de68e63a0",
-          "rust/lo2cin4bt_core/src/engine_runtime/cash_signal.rs": "4c2e1faaff322a9edcd27fd0352c0576c61aca220ec0618dba1128d8bcfb9f0b"
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_runtime_v230.rs": "d9310897327b4aeb44091ade6078bc942ec0fe40c7e09f889dbb1d579e46c244",
+          "rust/lo2cin4bt_core/src/engine_runtime/cash_signal.rs": "77757ea6ad709830ff8ca47d1ea12b11c186a7bae179bb8ba31ddce2a9af42a7"
         },
         "symbols": ["Policy", "Conditions", "Holding"]
       }
@@ -1780,9 +1782,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -1907,12 +1909,12 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs",
-        "source_hash": "2f22325b7d2212aa3fbc5ed7a28037daa4f0943b0aa363877251f2ad3a390eee",
+        "source_hash": "284524a85a228f55f23178de593fc59a184108dde64cc0f1782b2fb39135f606",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce",
-          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7d4d9df1664098a0788f906afdc71a64343af2b6a125912609218294f2278312",
+          "rust/lo2cin4bt_core/src/engine_runtime/target_compiler/cash.rs": "7fa29f8b153d81356daa8f18644426d3f6564ea09808779f623bbf72ebe15881",
           "rust/lo2cin4bt_core/src/preflight.rs": "aeb4ba1822fda406966faf7c7bbc54cff1c7e667ad0bf8dcfbe7febdea5307ed",
-          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "1d7f076c947319a08b6b8b2ad6eacbc9f52a18bbc0407b425aa6ff7d920b5b14"
+          "rust/lo2cin4bt_core/src/runtime_input_roles.rs": "3a87108cf8cbffcc960ce0c0122afb849cd8bdaba2824cb8b7e163403a419f5f"
         },
         "symbols": [
           "explicit_session_targets",
@@ -2280,9 +2282,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_request.rs",
-        "source_hash": "a2e94be3036396c83f493143ba21cfdd01358de5c5136ed4a9185cf2b18e665f",
+        "source_hash": "f20bf03f035b36e04fbb712cab17adbe6b56ef60c590ae50c6a2a7f9c19815e7",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_request.rs": "8e9aa2f4ec2e063bd64af16bfab24df37ffa2c0912451df2f339fab26be513d8"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "7449fc4b855714d72b16d88d7d149e5302135ee514f91111c15610548484994d"
         },
         "symbols": [
           "OperationId"
@@ -2608,9 +2610,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_request.rs",
-        "source_hash": "a2e94be3036396c83f493143ba21cfdd01358de5c5136ed4a9185cf2b18e665f",
+        "source_hash": "f20bf03f035b36e04fbb712cab17adbe6b56ef60c590ae50c6a2a7f9c19815e7",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_request.rs": "8e9aa2f4ec2e063bd64af16bfab24df37ffa2c0912451df2f339fab26be513d8"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "7449fc4b855714d72b16d88d7d149e5302135ee514f91111c15610548484994d"
         },
         "symbols": [
           "OperationId"
@@ -3363,11 +3365,11 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/calendar_schedule.rs",
-        "source_hash": "5a92dedf4246081e62dbcbf19ac01779b18b4100cc4e94809746104cd1b09e86",
+        "source_hash": "126c668005c1fccd6528d03f2926ea215a6535535ea5a1bb8e4a552a83caebe3",
         "source_hashes": {
           "rust/lo2cin4bt_core/src/calendar_schedule.rs": "3e2c6c666f08628f126a513bb8066818e6ccb44d76ad0a1fe5fdabfe2526bdce",
           "rust/lo2cin4bt_core/src/cross_sectional/decisions.rs": "706753d891d08dfda0468bd8018daee8060786958def39f6abecf6001993c1e9",
-          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "777a842bf5561398534ba68bda7bfe6d0faac1abed2e0fbca92e7c4020287069"
+          "rust/lo2cin4bt_core/src/engine_runtime/rank_signal_execution.rs": "f0d330cc9f31bbefdcf57a225c6d0ef06dd7b4c55cf1d16490af346dd998a62c"
         },
         "symbols": [
           "boundary_flags"
@@ -3796,9 +3798,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/engine_request.rs",
-        "source_hash": "a2e94be3036396c83f493143ba21cfdd01358de5c5136ed4a9185cf2b18e665f",
+        "source_hash": "f20bf03f035b36e04fbb712cab17adbe6b56ef60c590ae50c6a2a7f9c19815e7",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/engine_request.rs": "8e9aa2f4ec2e063bd64af16bfab24df37ffa2c0912451df2f339fab26be513d8"
+          "rust/lo2cin4bt_core/src/engine_request.rs": "7449fc4b855714d72b16d88d7d149e5302135ee514f91111c15610548484994d"
         },
         "symbols": [
           "OperationId"
@@ -4250,9 +4252,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -4322,6 +4324,278 @@
           "notes": "Event-driven entry/exit comparator.",
           "site": "event_driven.condition",
           "support": "supported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "block_kind": "cross_asset",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "canonical_id": "cross_asset.ratio",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill or carry",
+        "join_mode": "same_bar",
+        "missing_data_policy": "Missing for absent or non-finite inputs, a nonpositive denominator or a non-finite result.",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Cross-asset ratio"
+      },
+      "evidence_paths": [
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/tests/golden_v25_v251.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/computed_fields/cross_asset.rs",
+        "source_hash": "329bc9622b51409015a4547e7ab94b88f3b2d8ab55e72520c7efce8e1fc08f6f",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/computed_fields/cross_asset.rs": "56be69965d798fa121e7aad4eeb14d8a2416d2dc7ef16ca055694905b0a2fe81"
+        },
+        "symbols": [
+          "compute"
+        ]
+      },
+      "input_shape": "numeric_frame",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "numeric_frame",
+      "output_type": "numeric_frame",
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "numerator_symbol": {
+            "type": "string",
+            "minLength": 1
+          },
+          "denominator_symbol": {
+            "type": "string",
+            "minLength": 1
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "open",
+              "high",
+              "low",
+              "close",
+              "volume"
+            ],
+            "default": "close"
+          }
+        },
+        "required": [
+          "numerator_symbol",
+          "denominator_symbol"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [
+        "Both symbols must be in universe.symbols. Each symbol receives the same value for the bar.",
+        "Missing for absent or non-finite inputs, a nonpositive denominator or a non-finite result."
+      ],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "after both source observations are available",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "at the next open for close signals with offset_bars 1 and price open",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "Do not use a derived field before all of its source fields are available."
+        ],
+        "lookback_bars": {
+          "description": "current bar only",
+          "kind": "operation"
+        },
+        "observation_time": "same bar for both symbols",
+        "stateful": false,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "cross_asset.ratio is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "cross_asset.ratio"
+          ],
+          "notes": "Top-level strategy_run computed_fields[] building block.",
+          "site": "multi_asset.indicators",
+          "support": "supported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented as an inline multi-asset condition feature.",
+          "site": "multi_asset.inline_condition_feature",
+          "support": "unsupported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented by event-driven feature computation.",
+          "site": "event_driven.feature_dag",
+          "support": "unsupported"
+        }
+      ],
+      "wfa_safety": {
+        "oos_must_not_refit": true,
+        "train_only_selection_required": true,
+        "window_local_cache_required": true
+      }
+    },
+    {
+      "aliases": [],
+      "audit": {
+        "calendar_event_rows_required": false,
+        "source_time_required": true
+      },
+      "block_kind": "cross_asset",
+      "cache": {
+        "cache_key_must_include": [
+          "canonical_id",
+          "params",
+          "input identity",
+          "implementation source_hash"
+        ]
+      },
+      "canonical_id": "cross_asset.spread",
+      "category": "Strategy Building Blocks",
+      "data_alignment": {
+        "fill_policy": "no backfill or carry",
+        "join_mode": "same_bar",
+        "missing_data_policy": "Missing for absent or non-finite inputs or a non-finite result.",
+        "source_calendar": "caller-provided data index",
+        "source_timezone": "caller-provided data timezone"
+      },
+      "deprecation": {
+        "replacement": null,
+        "status": "active"
+      },
+      "docs": {
+        "beginner_term": "Strategy Building Blocks",
+        "display_name": "Cross-asset spread"
+      },
+      "evidence_paths": [
+        "skills/lo2cin4bt/references/computed-field-building-blocks.md",
+        "rust/lo2cin4bt_core/tests/golden_v25_v251.rs"
+      ],
+      "implementation": {
+        "path": "rust/lo2cin4bt_core/src/computed_fields/cross_asset.rs",
+        "source_hash": "329bc9622b51409015a4547e7ab94b88f3b2d8ab55e72520c7efce8e1fc08f6f",
+        "source_hashes": {
+          "rust/lo2cin4bt_core/src/computed_fields/cross_asset.rs": "56be69965d798fa121e7aad4eeb14d8a2416d2dc7ef16ca055694905b0a2fe81"
+        },
+        "symbols": [
+          "compute"
+        ]
+      },
+      "input_shape": "numeric_frame",
+      "leakage_flags": {
+        "allows_tradable_bfill": false,
+        "requires_point_in_time_source": true,
+        "uses_future": false
+      },
+      "optimizable_params": [],
+      "output_shape": "numeric_frame",
+      "output_type": "numeric_frame",
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "left_symbol": {
+            "type": "string",
+            "minLength": 1
+          },
+          "right_symbol": {
+            "type": "string",
+            "minLength": 1
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "open",
+              "high",
+              "low",
+              "close",
+              "volume"
+            ],
+            "default": "close"
+          }
+        },
+        "required": [
+          "left_symbol",
+          "right_symbol"
+        ],
+        "type": "object"
+      },
+      "safety_warnings": [
+        "Both symbols must be in universe.symbols. Each symbol receives the same value for the bar.",
+        "Missing for absent or non-finite inputs or a non-finite result."
+      ],
+      "spec_version": "1.0",
+      "stability": "core",
+      "status": "supported",
+      "temporal_metadata": {
+        "availability_time": "after both source observations are available",
+        "calendar": "caller-provided data index",
+        "earliest_trade_time": "at the next open for close signals with offset_bars 1 and price open",
+        "lag_bars": 0,
+        "leakage_warnings": [
+          "Do not use a derived field before all of its source fields are available."
+        ],
+        "lookback_bars": {
+          "description": "current bar only",
+          "kind": "operation"
+        },
+        "observation_time": "same bar for both symbols",
+        "stateful": false,
+        "timezone": "caller-provided data timezone"
+      },
+      "unsupported_message": "cross_asset.spread is not supported at the requested usage site. Ask for clarification or create a reviewed Strategy Building Block with code, tests, and quant safety metadata first.",
+      "usage_sites": [
+        {
+          "accepted_names": [
+            "cross_asset.spread"
+          ],
+          "notes": "Top-level strategy_run computed_fields[] building block.",
+          "site": "multi_asset.indicators",
+          "support": "supported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented as an inline multi-asset condition feature.",
+          "site": "multi_asset.inline_condition_feature",
+          "support": "unsupported"
+        },
+        {
+          "accepted_names": [],
+          "notes": "Not implemented by event-driven feature computation.",
+          "site": "event_driven.feature_dag",
+          "support": "unsupported"
         }
       ],
       "wfa_safety": {
@@ -4895,9 +5169,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -5015,9 +5289,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -5135,9 +5409,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -5255,9 +5529,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -7117,9 +7391,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -7237,9 +7511,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -8291,9 +8565,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -8409,9 +8683,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -8525,9 +8799,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "evaluate_condition"
@@ -9644,9 +9918,9 @@
       ],
       "implementation": {
         "path": "rust/lo2cin4bt_core/src/daily_rank.rs",
-        "source_hash": "7db5210e30355f274c3b37f3eb225338a97c5442a68ed553e1c1f0316a82eeb0",
+        "source_hash": "7db89f6066219b8ca6b3d773db8f5166b7354d2eeab6bf0367be9803b7176bad",
         "source_hashes": {
-          "rust/lo2cin4bt_core/src/daily_rank.rs": "7d439afe37bf2633f241932a20cee75d0408b87457fc585226a50bf35272ca81"
+          "rust/lo2cin4bt_core/src/daily_rank.rs": "c309812ab5874831ff3b73167b3ad9ac7cc868a8a6872cb161d30425b7a1abac"
         },
         "symbols": [
           "target_change_flags"

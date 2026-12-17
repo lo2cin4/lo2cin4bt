@@ -27,6 +27,8 @@ pub(super) fn blocks() -> Vec<Value> {
             "warnings":op["safety_warnings"]
         });
         match id {
+            "cross_asset.ratio" => block["description"] = json!("Divide the numerator by the denominator on each bar. Both symbols must be in the universe. All symbols receive the same ratio. A nonpositive denominator yields a missing value."),
+            "cross_asset.spread" => block["description"] = json!("Subtract the right symbol's value from the left on each bar. Both symbols must be in the universe. All symbols receive the same spread."),
             "indicator.formula" => {
                 block["description"] = json!("Use one inline expression or a definition under workspace/indicators/custom/. Bind the name in signals or allocation.signal_field.");
             }
@@ -122,6 +124,14 @@ fn contract(
 // Fragments are examples at the indicated JSON path, never complete configs.
 fn sample(id: &str, props: &Value) -> (&'static str, Value) {
     match id {
+        "cross_asset.ratio" => (
+            "computed_fields[]",
+            json!({"name":"xly_xlp_ratio","op":id,"numerator_symbol":"XLY","denominator_symbol":"XLP","field":"close"}),
+        ),
+        "cross_asset.spread" => (
+            "computed_fields[]",
+            json!({"name":"xly_xlp_spread","op":id,"left_symbol":"XLY","right_symbol":"XLP","field":"close"}),
+        ),
         "data.panel_pit" => (
             "data.panel_pit",
             json!({"path":"workspace/datasets/panel.json","sha256":"<sha256>","fields":{"pit_eps":"eps"}}),

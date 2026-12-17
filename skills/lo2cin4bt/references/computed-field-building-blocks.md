@@ -73,6 +73,27 @@
 | `rolling.median` | 過去窗口中位數 | `source`, `period` |
 | `rolling.correlation` | 兩個欄位的過去窗口相關係數 | `source`, `right_source`, `period` |
 
+## 跨資產因子積木（`BLK-FAC-*`）
+
+| 報告識別碼 | 設定檔運算 | 計算方式 |
+| --- | --- | --- |
+| `BLK-FAC-CROSS-ASSET-RATIO` | `cross_asset.ratio` | `numerator_symbol` 的數值除以 `denominator_symbol` 的數值 |
+| `BLK-FAC-CROSS-ASSET-SPREAD` | `cross_asset.spread` | `left_symbol` 的數值減去 `right_symbol` 的數值 |
+
+例如把 `universe.symbols` 設為 `["SPY", "XLY", "XLP"]`，在 `computed_fields` 直接使用兩隻 ETF 的同期行情，毋須外部特徵 CSV。
+
+```json
+[
+  {"name": "xly_xlp_ratio", "op": "cross_asset.ratio", "numerator_symbol": "XLY", "denominator_symbol": "XLP", "field": "close"},
+  {"name": "xly_xlp_spread", "op": "cross_asset.spread", "left_symbol": "XLY", "right_symbol": "XLP"},
+  {"name": "ratio_sma", "op": "indicator.sma", "source": "xly_xlp_ratio", "period": 20}
+]
+```
+
+兩個代號都必須在投資池內。`field` 可選 `open`、`high`、`low`、`close`（預設）或 `volume`。任一輸入或結果為非有限值時輸出缺值。分母小於或等於零時，比率亦為缺值。兩筆行情都可用後，同一列的所有標的均取得相同結果。
+
+在[日線範例](../../../docs/ai/AI_MANUAL_SKILL.md#cross-asset-factors)中，XLY / XLP 收市價比率達 1.8 或以上時，以 100% SPY 為目標，低於 1.8 時全部轉為現金。兩個動作均設 `offset_bars: 1` 及 `price: "open"`，於下一個交易日開市成交。改用均線門檻時，以 `right_field` 引用 `ratio_sma`。若在多標的 `rebalance.event_window` 的 `when` 條件引用比率，須指定欄位及標的，例如 `{"field":"xly_xlp_ratio","symbol":"SPY"}`。
+
 ## 同期資產比較
 
 橫截面（cross-section）代表「只比較同一日期的不同資產」，不會將不同日期混在一起。

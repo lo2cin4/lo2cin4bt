@@ -29,6 +29,38 @@
 
 例如在 `fixed_expiry_breakout` 中，`allocation.signal_field` 可引用一個以參考資產計算的公式指標。日線資料須符合帳戶、交易日曆及價格基準。
 
+### 跨資產因子積木（`BLK-FAC-*`）
+
+用 XLY / XLP 收市價比率決定是否持有 SPY。以下為日線 `strategy_run` 片段，使用 `selection_timing_portfolio` 及 `cash_quantity_execution.v4`。在 `simulation.instrument_terms` 列明三個標的的條款，只買賣 SPY，毋須外部特徵 CSV。
+
+```json
+{
+  "universe": {"symbols": ["SPY", "XLY", "XLP"]},
+  "computed_fields": [
+    {"name": "xly_xlp_ratio", "op": "cross_asset.ratio", "numerator_symbol": "XLY", "denominator_symbol": "XLP", "field": "close"},
+    {"name": "xly_xlp_spread", "op": "cross_asset.spread", "left_symbol": "XLY", "right_symbol": "XLP"}
+  ],
+  "signals": {
+    "entry": {"field": "xly_xlp_ratio", "op": "ge", "value": 1.8},
+    "exit": {"field": "xly_xlp_ratio", "op": "lt", "value": 1.8}
+  },
+  "selection": {},
+  "allocation": {"method": "position_state", "symbol": "SPY", "target_weight": 1.0},
+  "rebalance": {},
+  "fill_model": {
+    "timing": "timeline",
+    "actions": [
+      {"signal": "entry", "action": "enter", "offset_bars": 1, "price": "open"},
+      {"signal": "exit", "action": "exit", "offset_bars": 1, "price": "open"}
+    ]
+  }
+}
+```
+
+兩個來源都必須在投資池內。`field` 預設為 `close`。同一交易日的比率與價差（XLY − XLP）在兩筆行情都可用後，供所有標的引用。分母小於或等於零或任一輸入為非有限值時，比率為缺值。收市比率達 1.8 時目標為全數持有 SPY，低於 1.8 時則全數持有現金，均於下一個交易日開市成交。
+
+若改用 20 日均線作門檻，在 `computed_fields` 末尾加入 `{"name":"ratio_sma","op":"indicator.sma","source":"xly_xlp_ratio","period":20}`，並把兩項條件的 `"value": 1.8` 改為 `"right_field": "ratio_sma"`。
+
 ## 執行及比較
 
 請 IDE 助手在解壓根目錄執行命令。免安裝版可直接在前景工作，毋須預先開啟視窗。手動操作則雙擊 `lo2cin4bt.exe`，在「執行中心」選取工作區設定。

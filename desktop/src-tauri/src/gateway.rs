@@ -984,9 +984,9 @@ mod tests {
         assert_eq!(catalog["schema_version"], "strategy_capabilities.v1");
         assert_eq!(catalog["admission_intent"], "new_run");
         assert_eq!(catalog["version"], env!("CARGO_PKG_VERSION"));
-        assert!(catalog["registered_operation_count"].as_u64().unwrap() >= 79);
+        assert!(catalog["registered_operation_count"].as_u64().unwrap() >= 81);
         let blocks = catalog["building_blocks"].as_array().unwrap();
-        for id in ["FirstBreakout", "FixedExpiry", "ACT/360", "XBSP", "data.panel_pit", "composition_correlation_matrix.v1"] {
+        for id in ["cross_asset.ratio", "cross_asset.spread", "FirstBreakout", "FixedExpiry", "ACT/360", "XBSP", "data.panel_pit", "composition_correlation_matrix.v1"] {
             assert!(blocks.iter().any(|block| block["id"] == id));
         }
         assert_eq!(catalog["connectors"]["ibkr"]["connector_id"], "ibkr_rust_v1");

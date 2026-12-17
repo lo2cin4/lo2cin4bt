@@ -270,6 +270,8 @@
         "session.same_session_close"
       ],
       "multi_asset.indicators": [
+        "cross_asset.ratio",
+        "cross_asset.spread",
         "cross_section.percentile",
         "cross_section.rank",
         "cross_section.winsorize",

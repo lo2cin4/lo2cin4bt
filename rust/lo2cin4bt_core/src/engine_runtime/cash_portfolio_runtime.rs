@@ -512,6 +512,8 @@ fn freeze_plan_in_session_units(fraction: Option<&crate::cash_execution_matcher:
                     "sealed_preopen_reset_timer"
                 } else if intent.phase == Phase::Open && intent.schedule.reason == "calendar.first_session" {
                     "first_eligible_open_prior_completed_close_sizing"
+                } else if intent.phase == Phase::Open {
+                    "conditional_opening_auction_proxy"
                 } else if intent.schedule.previous_reference {
                     "conditional_closing_auction_proxy"
                 } else {
@@ -553,7 +555,7 @@ pub(super) fn execute_with_callbacks(
     }
     let timing_assumption=match route {
         _ if request.simulation.execution.is_some()=>"event_first_eligible_open_fixed_session_close",
-        RuntimeRoute::DailyRank => "prior_completed_close_decision_next_session_open_proxy",
+        RuntimeRoute::DailyRank | RuntimeRoute::SingleAssetSignal => "prior_completed_close_decision_next_session_open_proxy",
         RuntimeRoute::ResetTimer => "sealed_preopen_reset_timer",
         RuntimeRoute::FixedAllocation if request.simulation.fill_model["actions"][0]["price"] == "open" =>
             "first_eligible_open_prior_completed_close_sizing",
@@ -947,7 +949,13 @@ pub(super) fn execute_with_callbacks(
                     }
                 }
             }
-            let open_intent = intents.iter().find(|intent| intent.phase == Phase::Open);
+            let mut open_intent = intents.iter().find(|intent| intent.phase == Phase::Open);
+            if route == RuntimeRoute::SingleAssetSignal {
+                // Only actual fills change position state. A repeated entry cannot
+                // top up a holding, and an unfilled order can retry on a new signal.
+                let invested = has_position(&matchers)?;
+                open_intent = open_intent.filter(|intent| (intent.schedule.reason == "exit") == invested);
+            }
             let close_intent = intents.iter().find(|intent| intent.phase == Phase::Close);
             if intents.iter().filter(|intent| intent.phase == Phase::Open).count() > 1
                 || intents.iter().filter(|intent| intent.phase == Phase::Close).count() > 1 {

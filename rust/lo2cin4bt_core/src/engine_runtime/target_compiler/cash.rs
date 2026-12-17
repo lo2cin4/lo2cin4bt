@@ -51,6 +51,9 @@ pub(super) fn prepare(
     let mut result = vec![Vec::new(); labels.len()];
     let signed=request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|c["schema_version"]=="cash_quantity_execution.v5");
     match classify_runtime_route(request)? {
+        RuntimeRoute::SingleAssetSignal => {
+            return portfolio_signals(request, bundle, labels);
+        }
         RuntimeRoute::FixedAllocation => {
             let actions = request.simulation.fill_model["actions"]
                 .as_array()
@@ -387,10 +390,16 @@ fn rank_weight(weight: f64) -> Value {
     }
 }
 
-fn rank_decision_clocks(
+struct DailyFields {
+    labels: Vec<String>,
+    fields: BTreeMap<String, crate::computed_fields::StoredField>,
+    clocks: BTreeMap<String, Vec<Option<i64>>>,
+}
+
+fn daily_fields(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
-) -> Result<BTreeMap<String, i64>, EngineRuntimeError> {
+) -> Result<DailyFields, EngineRuntimeError> {
     let frame = read_bundle_table(bundle, "close")?;
     let dates = bundle_time_strings(bundle, &frame)?;
     let timeline = read_bundle_table(bundle, &bundle.execution_stream.timeline_table)?;
@@ -407,23 +416,13 @@ fn rank_decision_clocks(
     let mut clocks = crate::computed_fields::availability::decision_clocks(
         &timeline, &bundle.symbols, &labels, &specs, &fields, &calendars,
     ).map_err(error)?;
-    let selection = &request.strategy.decision_plan.selection;
-    let mut keys = std::collections::BTreeSet::from(["close".to_owned()]);
     let plan = &request.strategy.decision_plan;
-    let mut lags = std::collections::BTreeSet::new();
-    for (path, field) in crate::cross_sectional::roots(plan) {
-        let lag = if path.starts_with("allocation.market_cap") {
-            plan.allocation["lag_sessions"].as_u64().unwrap_or(0) as usize
-        } else { 0 };
-        lags.insert((field.to_owned(), lag));
-    }
     if let Some(panel)=&request.data_requirements.panel_pit {
         let times=super::super::super::rank_signal_execution::panel_cutoffs(bundle,&labels)?;
         let cutoffs:Vec<_>=times.into_iter().flat_map(|t|std::iter::repeat_n(Some(t),width)).collect();
         for key in panel.fields.keys().map(String::as_str).chain(["pit_active"]) {
             clocks.insert(key.into(),cutoffs.clone());
         }
-        keys.insert("pit_active".into());
     }
     if crate::cross_sectional::active(plan) {
         for name in market.keys() {
@@ -439,6 +438,86 @@ fn rank_decision_clocks(
         }
         clocks = crate::computed_fields::availability::derived_clocks(clocks, &labels, &specs,
             &fields, width, Some(&calendars)).map_err(error)?;
+    }
+    Ok(DailyFields { labels, fields, clocks })
+}
+
+fn portfolio_signals(
+    request: &EngineRequestV2,
+    bundle: &RuntimeMarketDataBundle,
+    sessions: &[String],
+) -> Result<Vec<Vec<CashSessionIntent>>, EngineRuntimeError> {
+    use crate::daily_rank::{evaluate_condition_at, ConditionTruth};
+    let DailyFields { labels, fields, clocks } = daily_fields(request, bundle)?;
+    let plan = &request.strategy.decision_plan;
+    let symbol = plan.allocation["symbol"].as_str().ok_or_else(|| error("missing signal instrument"))?;
+    let width = bundle.symbols.len();
+    let col = bundle.symbols.iter().position(|s| s == symbol)
+        .ok_or_else(|| error("unknown signal instrument"))?;
+    let entry = cash_signal::portfolio_rule(request, "entry").map_err(error)?;
+    let exit = cash_signal::portfolio_rule(request, "exit").map_err(error)?;
+    let mut keys = BTreeSet::new();
+    for key in ["entry", "exit"] {
+        collect_condition_field_names(&plan.signals[key], &mut keys);
+    }
+    let mut result = vec![Vec::new(); sessions.len()];
+    // A history row can seed a rolling field but cannot submit a trade.
+    for (i, pair) in sessions.windows(2).enumerate() {
+        let row = labels.binary_search(&pair[0]).map_err(|_| error("signal session missing"))?;
+        if labels.get(row + 1) != Some(&pair[1]) {
+            return Err(error("next-open signal requires adjacent execution sessions"));
+        }
+        if i == 0 {
+            dependency_readiness::admit_signal_at(request, &fields, row, width, col)?;
+        }
+        let test = |rule| evaluate_condition_at(rule, &fields, row, width, col)
+            .map(|truth| truth == ConditionTruth::True).map_err(error);
+        let (reason, weight) = match (test(&entry)?, test(&exit)?) {
+            (false, false) => continue,
+            (true, true) => return unsupported("simultaneous portfolio entry and exit"),
+            (true, false) => ("entry", plan.allocation["target_weight"].clone()),
+            (false, true) => ("exit", json!(0)),
+        };
+        let index = row * width + col;
+        let mut inputs = BTreeMap::new();
+        let mut available = i64::MIN;
+        for key in &keys {
+            let value = fields.get(key).ok_or_else(|| error("unknown signal field"))?[index];
+            if value.is_finite() {
+                let ready = clocks.get(key).and_then(|times| times[index])
+                    .ok_or_else(|| error(format!("missing signal clock: {key}")))?;
+                available = available.max(ready);
+            }
+            inputs.insert(key, value);
+        }
+        let weights = bundle.symbols.iter().map(|s| {
+            (s.clone(), if s == symbol { weight.clone() } else { json!(0) })
+        }).collect();
+        let selection = json!({"decision_session":pair[0], "decision_available_ns":available,
+            "symbol":symbol, "inputs":inputs});
+        result[i + 1].push(cash_intent(Phase::Open, true, weights, reason, selection));
+    }
+    Ok(result)
+}
+
+fn rank_decision_clocks(
+    request: &EngineRequestV2,
+    bundle: &RuntimeMarketDataBundle,
+) -> Result<BTreeMap<String, i64>, EngineRuntimeError> {
+    let DailyFields { labels, fields, clocks } = daily_fields(request, bundle)?;
+    let width = bundle.symbols.len();
+    let plan = &request.strategy.decision_plan;
+    let selection = &plan.selection;
+    let mut keys = std::collections::BTreeSet::from(["close".to_owned()]);
+    if request.data_requirements.panel_pit.is_some() {
+        keys.insert("pit_active".into());
+    }
+    let mut lags = std::collections::BTreeSet::new();
+    for (path, field) in crate::cross_sectional::roots(plan) {
+        let lag = if path.starts_with("allocation.market_cap") {
+            plan.allocation["lag_sessions"].as_u64().unwrap_or(0) as usize
+        } else { 0 };
+        lags.insert((field.to_owned(), lag));
     }
     if let Some(rank) = selection.get("rank_by").and_then(Value::as_str) {
         keys.insert(rank.trim().to_ascii_lowercase());

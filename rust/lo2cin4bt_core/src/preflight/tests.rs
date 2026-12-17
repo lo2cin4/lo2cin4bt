@@ -1004,7 +1004,22 @@ fn building_block_catalog_keeps_registration_separate_from_execution() {
     let mut ids = std::collections::BTreeSet::new();
     let registered = OPS["ops"].as_array().unwrap();
     assert_eq!(catalog["registered_operation_count"], registered.len());
-    assert!(registered.len() >= 79);
+    assert!(registered.len() >= 81);
+    for (id, left, right) in [
+        ("cross_asset.ratio", "numerator_symbol", "denominator_symbol"),
+        ("cross_asset.spread", "left_symbol", "right_symbol"),
+    ] {
+        let block = blocks.iter().find(|b| b["id"] == id).unwrap();
+        assert_eq!(block["usage_sites"], json!(["multi_asset.indicators"]));
+        assert_eq!(block["path"], "computed_fields[]");
+        assert_eq!(block["params_schema"]["required"], json!([left, right]));
+        assert_eq!(block["params_schema"]["properties"]["field"]["default"], "close");
+        let fragment = &block["fragment"];
+        assert_eq!(fragment["op"], id);
+        assert_eq!(fragment[left], "XLY");
+        assert_eq!(fragment[right], "XLP");
+        assert_eq!(fragment["field"], "close");
+    }
     for block in blocks {
         assert!(ids.insert(block["id"].as_str().unwrap()));
         assert!(!block["path"].as_str().unwrap().is_empty());

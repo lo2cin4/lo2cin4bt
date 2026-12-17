@@ -304,8 +304,11 @@ impl<'a> RoleAnalysis<'a> {
         if let Some(eligible) = decision.selection.get("eligible") {
             self.collect_condition("selection.eligible", eligible);
         }
-        if let Some(trigger) = decision.rebalance.get("trigger") {
+        if let Some(trigger) = decision.rebalance.get("trigger").filter(|v| v["op"] != "target.change") {
             self.collect_condition("rebalance.trigger", trigger);
+        }
+        if let Some(predicate) = decision.rebalance.pointer("/event_window/target/when") {
+            self.collect_condition("rebalance.event_window.target.when", predicate);
         }
         if let Some(signals) = decision.signals.as_object() {
             for key in ["entry", "exit", "rebalance"] {
@@ -491,6 +494,7 @@ fn analyze_structure<'a>(
     match materialize_computed_field_specs(
         &request.strategy.decision_plan.computed_fields,
         parameters,
+        &request.data_requirements.symbols,
     ) {
         Ok(specs) => {
             analysis.domains = specs

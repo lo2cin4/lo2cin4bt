@@ -164,6 +164,25 @@ pub(super) fn execute(
     config: &Value,
     chart: Option<Chart<'_>>,
 ) -> Result<Value, String> {
+    execute_with(
+        root,
+        id,
+        config,
+        || {
+            let fixture = chart.as_ref().expect("unexpected provider access");
+            Chart { ..*fixture }
+        },
+        chart.is_some(),
+    )
+}
+
+pub(super) fn execute_with<T: YahooChartTransport>(
+    root: &Path,
+    id: &str,
+    config: &Value,
+    transport: impl Fn() -> T,
+    expect_early_error: bool,
+) -> Result<Value, String> {
     let path = root.join(format!("{id}.json"));
     let content = config.to_string();
     fs::write(&path, &content).unwrap();
@@ -180,12 +199,9 @@ pub(super) fn execute(
                 sealed.set(true);
             }
         },
-        || {
-            let fixture = chart.as_ref().expect("unexpected provider access");
-            Chart { ..*fixture }
-        },
+        transport,
     );
-    if result.is_err() && chart.is_some() {
+    if result.is_err() && expect_early_error {
         assert!(!sealed.get(), "provider rejection was too late: {result:?}");
         assert!(!snapshot(root, id).join("market_data_bundle").exists());
     }
@@ -213,7 +229,7 @@ pub(super) fn pin(root: &Path, id: &str, c: &mut Value) {
         json!({"source_run_id":id,"bundle_id":r["bundle_id"],"content_hash":r["content_hash"]});
 }
 
-fn account_table(root: &Path, id: &str, kind: &str) -> SerializedFileReader<fs::File> {
+pub(super) fn account_table(root: &Path, id: &str, kind: &str) -> SerializedFileReader<fs::File> {
     let app = root.join("outputs/app");
     let package = read(app.join(format!("result_packages/{id}.json")));
     let record = package["artifacts"]
@@ -227,6 +243,21 @@ fn account_table(root: &Path, id: &str, kind: &str) -> SerializedFileReader<fs::
 }
 
 pub(super) fn fills(root: &Path, id: &str) -> Vec<Value> {
+    fill_records(root, id)
+        .into_iter()
+        .map(|f| {
+            json!([
+                f["side"],
+                f["price_atoms"],
+                f["quantity_atoms"],
+                f["fee_atoms"],
+                f["cash_atoms"]
+            ])
+        })
+        .collect()
+}
+
+pub(super) fn fill_records(root: &Path, id: &str) -> Vec<Value> {
     let reader = account_table(root, id, "cash_execution_projection.v1");
     reader
         .get_row_iter(None)
@@ -246,14 +277,7 @@ pub(super) fn fills(root: &Path, id: &str) -> Vec<Value> {
             if text("record_kind") != "fill" {
                 return None;
             }
-            let f: Value = serde_json::from_str(text("projection_json")).unwrap();
-            Some(json!([
-                f["side"],
-                f["price_atoms"],
-                f["quantity_atoms"],
-                f["fee_atoms"],
-                f["cash_atoms"]
-            ]))
+            Some(serde_json::from_str(text("projection_json")).unwrap())
         })
         .collect()
 }

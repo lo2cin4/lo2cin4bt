@@ -325,6 +325,9 @@ pub(super) fn validate_runtime_request_for_bundle(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
 ) -> Result<(), EngineRuntimeError> {
+    if request.data_requirements.symbols != bundle.symbols {
+        return Err(EngineRuntimeError::InvalidBundle("bundle symbols do not match EngineRequest".into()));
+    }
     if crate::engine_request::v3_deferred_reference_dependency_fields(request).is_empty() {
         request.validate().map_err(runtime_request_error)
     } else {

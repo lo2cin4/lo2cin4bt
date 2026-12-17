@@ -1377,6 +1377,7 @@ fn materialized_source_domain_specs(
     materialize_computed_field_specs(
         &request.strategy.decision_plan.computed_fields,
         &request.workflow.resolved_parameters,
+        &request.data_requirements.symbols,
     )
     .map(|specs| {
         specs

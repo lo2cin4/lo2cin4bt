@@ -100,6 +100,12 @@ impl EngineRequestV2 {
             }
         }
         let decision = &self.strategy.decision_plan;
+        if decision.computed_fields.iter().any(|field| {
+            field["op"].as_str().is_some_and(crate::computed_fields::cross_asset::is_cross_asset)
+        }) {
+            crate::computed_fields::cross_asset::validate(self)
+                .map_err(ConfigError::InvalidEngineRequest)?;
+        }
         if let Some(capability) = self.simulation.cash_quantity_capability.as_ref().filter(|capability| {
             matches!(capability["schema_version"].as_str(), Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5"))
                 && matches!(crate::runtime_route::classify_runtime_route(self), Ok(crate::runtime_route::RuntimeRoute::DailyRank))
@@ -2912,6 +2918,10 @@ pub enum OperationId {
     TransformLag,
     #[serde(rename = "transform.where")]
     TransformWhere,
+    #[serde(rename = "cross_asset.ratio")]
+    CrossAssetRatio,
+    #[serde(rename = "cross_asset.spread")]
+    CrossAssetSpread,
     #[serde(rename = "cross_section.percentile")]
     CrossSectionPercentile,
     #[serde(rename = "cross_section.rank")]

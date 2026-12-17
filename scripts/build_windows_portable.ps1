@@ -4,7 +4,7 @@ param([switch]$SkipBuild, [string]$ReleaseDirectory)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cache = Join-Path (Split-Path -Parent $repo) '.cache'
-$release = Join-Path $cache 'release'
+$release = if ($ReleaseDirectory) { [IO.Path]::GetFullPath($ReleaseDirectory) } else { Join-Path $cache 'release' }
 $coreTarget = if ($env:LO2CIN4BT_RUST_TARGET_DIR) { $env:LO2CIN4BT_RUST_TARGET_DIR } else { Join-Path $cache 'rust-target' }
 $desktopTarget = if ($env:LO2CIN4BT_TAURI_TARGET_DIR) { $env:LO2CIN4BT_TAURI_TARGET_DIR } else { Join-Path $cache 'tauri-target' }
 $engine = Join-Path $coreTarget 'release/engine_service_cli.exe'

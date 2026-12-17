@@ -26,7 +26,7 @@ v3.0.0 的引擎與桌面閘道均以純 Rust 實作。Windows x64 免安裝版�
 **Run Center → Strategy building blocks** and the AI Copilot tool
 `lo2cin4bt_strategy_capabilities` use the same Rust catalog as
 `GET /api/app/run-center/strategy-capabilities`. Search the
-[79 registered operations](../app/contracts/generated/op-registry-v1.json)
+[81 registered operations](../app/contracts/generated/op-registry-v1.json)
 and related capabilities, then put each fragment in its designated
 `strategy_run` section. Check the complete strategy in the custom editor or
 with `lo2cin4bt_validate_config`. The [native preflight](../rust/lo2cin4bt_core/src/preflight/)
@@ -53,6 +53,7 @@ IDs explicitly and cite the unsupported field or usage site.
 
 | Research question | Blocks and limits |
 | --- | --- |
+| Can two assets control a third? | [Cross-asset factors](ai/AI_MANUAL_SKILL.md#cross-asset-factors) compute a ratio or spread from two universe symbols and share the value across the same bar. The SPY example uses the XLY / XLP close ratio to trade at the next open. |
 | Which signal applies while invested? | [Stateful entry and exit](backtest-config-and-contracts.md#single-asset-cash-signals-at-the-next-open) supports minimum holding time from the fill, fractional target exposure, completed weekly signals on daily sessions and timed hold extensions without pyramiding. |
 | Can a separate reference trigger a timed position? | On [daily portfolio weights](backtest-config-and-contracts.md#daily-portfolio-weight-accounts), `FirstBreakout` observes a reference close or named formula. `FixedExpiry` schedules entry and exit. The ACT/360 yield proxy provides a synthetic price series on compatible inputs. |
 | How should a portfolio select and weight assets? | [Daily cross-sectional ranks](backtest-config-and-contracts.md#scheduled-cross-sectional-portfolios) support two-sided percentages, reference-subset breakpoints, two overlapping rankings, market-cap and score weights, capped inverse volatility, long-only Ledoit–Wolf maximum-Sharpe sizing and forced quarter-start rebalancing. Check the sizing audit for any fallback or cap adjustment. |

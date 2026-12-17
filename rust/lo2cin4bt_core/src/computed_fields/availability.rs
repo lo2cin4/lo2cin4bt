@@ -55,6 +55,23 @@ pub(crate) fn derived_clocks(
         .map(|s| parse_strict_iso_date(s))
         .collect::<Result<Vec<_>, _>>()?;
     for spec in specs {
+        if super::cross_asset::is_cross_asset(&spec.op) {
+            let (a, b) = spec.cross_asset.columns(cols)?;
+            let source = clocks.get(spec.cross_asset.source()).ok_or("missing cross-asset input clock")?;
+            let name = spec.name.trim().to_lowercase();
+            let values = fields.get(&name).ok_or("missing cross-asset field")?.as_slice();
+            if values.len() != cols * dates.len() || source.len() != values.len() {
+                return Err("cross-asset clock shape mismatch".into());
+            }
+            let mut result = Vec::with_capacity(values.len());
+            for (row, times) in source.chunks_exact(cols).enumerate() {
+                let ready = times[a].zip(times[b]).map(|(l, r)| l.max(r))
+                    .filter(|_| values[row * cols].is_finite());
+                result.extend(std::iter::repeat_n(ready, cols));
+            }
+            clocks.insert(name, result);
+            continue;
+        }
         if spec.op == "indicator.formula" {
             let inputs = spec.formula_inputs().map_err(|error| error.to_string())?;
             let values = fields.get(&spec.name.to_ascii_lowercase()).ok_or("Missing formula field")?;

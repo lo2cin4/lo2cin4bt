@@ -621,6 +621,7 @@ pub(super) fn feature_specs(
     materialize_computed_field_specs(
         &request.strategy.decision_plan.computed_fields,
         &request.workflow.resolved_parameters,
+        &request.data_requirements.symbols,
     )
     .map(|specs| {
         specs
@@ -648,6 +649,9 @@ pub(super) fn required_market_field_names<'a>(
             .map(|name| name.trim().to_lowercase())
             .collect::<BTreeSet<_>>();
         for field in &decision.computed_fields {
+            if field["op"].as_str().is_some_and(crate::computed_fields::cross_asset::is_cross_asset) {
+                names.insert(field["field"].as_str().unwrap_or("close").to_owned());
+            }
             for key in [
                 "source",
                 "right_source",

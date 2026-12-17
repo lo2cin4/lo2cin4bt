@@ -1,4 +1,6 @@
 //! v2.5.0–v2.5.1 goldens against public core entry points and published evidence.
+#[path = "common/cross_asset.rs"]
+mod cross_asset;
 #[path = "common/historical_cutoff.rs"]
 mod historical_cutoff;
 
@@ -44,6 +46,127 @@ fn source(id: &str, weight_bps: u32, times: &[i64], nav: &[f64]) -> StrategySour
 
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
+}
+
+#[test]
+fn g43_cross_asset_ratio_xly_xlp_filter_golden() {
+    use cross_asset::*;
+    use historical_cutoff::{execute, execute_with, fill_records};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = strategy();
+    let fields = &config["computed_fields"];
+    for (name, expected) in [
+        ("xly_xlp_ratio", XLY.map(|v| v as f64 / 60.0)),
+        ("xly_xlp_spread", XLY.map(|v| v as f64 - 60.0)),
+    ] {
+        let result = rank(fields, name).unwrap();
+        let scores = &result.result_tables.holdings;
+        assert_eq!(scores.len(), 3 * expected.len());
+        for (row, value) in scores.chunks_exact(3).zip(expected) {
+            for cell in row {
+                close(cell["Score"].as_f64().unwrap(), value);
+            }
+        }
+    }
+
+    // Actual cash ledger and fill lineage from a fully synthetic, sealed run.
+    // The first signal hits the threshold exactly. The last has no next open.
+    execute_with(root, "g43", &config, || Bars, false).unwrap();
+    let fills = fill_records(root, "g43");
+    let timing = fill_timing(root);
+    assert_eq!(fills.len(), 3);
+    assert_eq!(timing.len(), 3);
+    let sessions = sessions();
+    for (i, (t, reason, side, shares, held)) in [
+        (0, "entry", "Buy", 10_000_i64, 10_000_i64),
+        (2, "exit", "Sell", 10_000, 0),
+        (4, "entry", "Buy", 9_727, 9_727),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fill = &fills[i];
+        let link = &timing[i];
+        let signal = &link["selection"];
+        let next_open = sessions[t + 1]
+            .open_utc
+            .timestamp_nanos_opt()
+            .unwrap()
+            .to_string();
+        assert_eq!(signal["decision_session"], sessions[t].session_label);
+        assert_eq!(
+            signal["decision_available_ns"],
+            sessions[t].close_utc.timestamp_nanos_opt().unwrap()
+        );
+        close(
+            signal["inputs"]["xly_xlp_ratio"].as_f64().unwrap(),
+            XLY[t] as f64 / 60.0,
+        );
+        assert_eq!(link["reason"], reason);
+        assert_eq!(link["fill_price_field"], "open");
+        assert_eq!(link["activation_at"], next_open);
+        assert_eq!(
+            link["target_weights"]["SPY"].as_f64(),
+            Some(if held == 0 { 0.0 } else { 1.0 })
+        );
+        assert_eq!(link["target_weights"]["XLY"], 0);
+        assert_eq!(link["target_weights"]["XLP"], 0);
+        assert_eq!(fill["event_time_ns"], next_open);
+        assert_eq!(fill["instrument"], "SPY");
+        assert_eq!(fill["side"], side);
+        assert_eq!(fill["price_atoms"], (SPY_OPEN[t + 1] * 1000).to_string());
+        assert_eq!(fill["quantity_atoms"], (shares * 1_000_000).to_string());
+        assert_eq!(
+            fill["position_quantity_atoms"],
+            (held * 1_000_000).to_string()
+        );
+    }
+
+    for (index, key) in [(0, "denominator_symbol"), (1, "left_symbol")] {
+        let mut invalid = config.clone();
+        invalid["computed_fields"][index][key] = json!("UNKNOWN");
+        // No transport may be constructed during admission. The raw rank
+        // producer independently binds symbols even without service preflight.
+        let preflight = execute(root, &format!("unknown-{index}"), &invalid, None).unwrap_err();
+        let runtime = rank(&invalid["computed_fields"], "xly_xlp_ratio").unwrap_err();
+        for error in [preflight, runtime.to_string()] {
+            assert!(error.contains("UNKNOWN"), "{error}");
+        }
+    }
+
+    for action in [0, 1] {
+        let mut same_bar = config.clone();
+        same_bar["fill_model"]["actions"][action]["offset_bars"] = json!(0);
+        let error = execute(root, &format!("same-bar-{action}"), &same_bar, None).unwrap_err();
+        assert!(
+            error.contains("offset_bars=0 action lacks one sealed reference proof")
+                || error.contains("cash signals require one entry and one exit at the next open"),
+            "{error}"
+        );
+    }
+    let mut late_sizing = config.clone();
+    late_sizing["simulation"]["cash_quantity_capability"]["execution_timing"]["reference_policy"] =
+        json!("decision_completed_close");
+    let error = execute(root, "late-sizing", &late_sizing, None).unwrap_err();
+    assert!(error.contains("previous_completed_close"), "{error}");
+
+    // Zero volume is a legal raw observation. Zero prices are rejected at ingress.
+    let mut volume = fields.clone();
+    volume[0]["field"] = json!("volume");
+    let result = rank(&volume, "xly_xlp_ratio").unwrap();
+    assert!(result.events[1].ranked_indices.is_empty());
+    let exits: Vec<_> = result
+        .result_tables
+        .rebalance_trades
+        .iter()
+        .filter(|r| r["Time"] == result.events[1].date)
+        .collect();
+    assert_eq!(exits.len(), 3);
+    assert!(exits.iter().all(|r| r["Score"].is_null()));
+    assert_eq!(result.events[2].ranked_indices.len(), 3);
 }
 
 #[test]

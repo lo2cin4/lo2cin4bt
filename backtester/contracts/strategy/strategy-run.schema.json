@@ -601,6 +601,26 @@
         "dependentSchemas": {"smoothing": {"required": ["op"], "properties": {"op": {"const": "indicator.rsi"}}}},
         "type": "object",
         "allOf": [{
+          "if": {"required":["op"],"properties":{"op":{"const":"cross_asset.ratio"}}},
+          "then": {
+            "required":["name","numerator_symbol","denominator_symbol"],"additionalProperties":false,
+            "properties":{
+              "name":{"type":"string","minLength":1},"op":{"const":"cross_asset.ratio"},
+              "numerator_symbol":{"type":"string","minLength":1},"denominator_symbol":{"type":"string","minLength":1},
+              "field":{"enum":["open","high","low","close","volume"],"default":"close"}
+            }
+          }
+        }, {
+          "if": {"required":["op"],"properties":{"op":{"const":"cross_asset.spread"}}},
+          "then": {
+            "required":["name","left_symbol","right_symbol"],"additionalProperties":false,
+            "properties":{
+              "name":{"type":"string","minLength":1},"op":{"const":"cross_asset.spread"},
+              "left_symbol":{"type":"string","minLength":1},"right_symbol":{"type":"string","minLength":1},
+              "field":{"enum":["open","high","low","close","volume"],"default":"close"}
+            }
+          }
+        }, {
           "if": {"properties": {"op": {"const": "return.period_to_date"}}, "required": ["op"]},
           "then": {"required": ["period", "source"], "properties": {"period": {"enum": ["month", "quarter", "year"]}, "source": {"const": "close"}}}
         }],
@@ -846,6 +866,7 @@
         "min_observations": {"type":"integer","minimum":2},
         "risk_free_field": {"type":"string","minLength":1},
         "annualization_days": {"type":"integer","minimum":1},
+        "symbol": {"type":"string","minLength":1,"description":"Traded instrument for position_state signals in a multi-symbol cash universe."},
         "target_exposure": {"type":"number","exclusiveMinimum":0,"maximum":1,"description":"Exact fraction of cash equity at the completed reference close. Floor to the quantity increment. Replaces target_weight."},
         "method": {
           "enum": [

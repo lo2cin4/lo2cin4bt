@@ -17,6 +17,8 @@ export type StrategyBlock = {
 }
 
 const terms: Record<string, string> = {
+  'cross_asset.ratio': '跨資產比率',
+  'cross_asset.spread': '跨資產價差',
   'indicator.formula': '公式指標',
   'position.hold_sessions': '持有交易日數',
   'data.panel_pit': '時點基本面資料與歷史成分股',

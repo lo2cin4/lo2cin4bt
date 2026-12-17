@@ -1169,6 +1169,11 @@ fn materialize_rust_producer_fields(
     if input.close.len() != expected_len {
         return Ok(());
     }
+    for spec in &mut input.feature_specs {
+        spec.cross_asset
+            .bind(&spec.op, &input.symbols)
+            .map_err(ComputedFieldError::InvalidParameter)?;
+    }
     if input.eligible.len() == expected_len && input.score.len() == expected_len {
         return Ok(());
     }

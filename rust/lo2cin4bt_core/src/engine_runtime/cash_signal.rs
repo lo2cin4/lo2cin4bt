@@ -76,6 +76,46 @@ fn validate_predicate(rule: &DailyRankConditionInput, plan: &DecisionPlanV1) -> 
     Ok(())
 }
 
+// Resolve thresholds from the same domain used by matrix and WFA expansion.
+// Templates validate every choice before a provider is opened.
+pub(super) fn portfolio_rule(request: &EngineRequestV2, key: &str) -> Result<DailyRankConditionInput, String> {
+    fn resolve(node: &mut Value, request: &EngineRequestV2) -> Result<(), String> {
+        match node {
+            Value::Object(map) if map.contains_key("param_ref") => {
+                let name = map["param_ref"].as_str().filter(|_| map.len() == 1)
+                    .ok_or("invalid signal parameter reference")?;
+                let workflow = &request.workflow;
+                let domain = workflow.parameter_domains.get(name)
+                    .ok_or_else(|| format!("unknown signal parameter {name}"))?;
+                let (_, values) = crate::strategy_compiler::axis(domain).map_err(|e| e.to_string())?;
+                if values.is_empty() || !values.iter().all(Value::is_number) {
+                    return Err(format!("signal threshold {name} requires numeric values"));
+                }
+                *node = match workflow.resolved_parameters.get(name) {
+                    Some(v) if v.is_number() => v.clone(),
+                    None if workflow.resolved_parameters.is_empty()
+                        && workflow.run_scope != crate::engine_request::RunScopeId::Single => values[0].clone(),
+                    _ => return Err(format!("missing numeric signal parameter {name}")),
+                };
+            }
+            Value::Object(map) => {
+                for child in map.values_mut() { resolve(child, request)?; }
+            }
+            Value::Array(items) => {
+                for child in items { resolve(child, request)?; }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let plan = &request.strategy.decision_plan;
+    let mut node = plan.signals[key].clone();
+    resolve(&mut node, request)?;
+    let condition = condition_from_value(&node);
+    validate_predicate(&condition, plan)?;
+    Ok(condition)
+}
+
 fn sessions(value: &Value, name: &str) -> Result<NonZeroU32, String> {
     serde_json::from_value(value.clone())
         .map_err(|_| format!("{name} requires a positive integer session count"))
@@ -108,6 +148,8 @@ impl Policy {
             c["schema_version"] == "cash_quantity_execution.v3"
                 && c["execution_timing"]["mode"] == "next_bar_open_proxy"
         });
+        let portfolio = is_single_asset_signal_request(request)
+            && cap.is_some_and(|c| c["schema_version"] == "cash_quantity_execution.v4");
         let binding = &request.strategy.stream_binding;
         let clock = &request.data_requirements.bar_time;
         let decision = clock
@@ -133,7 +175,25 @@ impl Policy {
         {
             return Err("position.hold_sessions must be a direct exit".into());
         }
-        if !weekly
+        if portfolio {
+            if !cap.is_some_and(|c| c["execution_timing"]["reference_policy"] == "previous_completed_close") {
+                return Err("cash portfolio signals require previous_completed_close sizing".into());
+            }
+            let symbol = plan.allocation["symbol"].as_str().ok_or("cash portfolio signals require allocation.symbol")?;
+            if !request.data_requirements.symbols.iter().any(|s| s == symbol)
+                || plan.selection != json!({}) || plan.rebalance != json!({})
+                || plan.allocation["target_weight"] != signals["target_weight"]
+                || signals["target_weight"].as_f64() != Some(1.0)
+                || timer || extend || explicit.is_some() || min_hold.is_some()
+                || signals.get("conflict_policy").is_some()
+                || policy.get("simultaneous_signal_policy").is_some()
+            {
+                return Err("cash portfolio signals require a universe allocation.symbol, target_weight 1 and plain entry/exit predicates".into());
+            }
+        } else if plan.allocation.get("symbol").is_some() && plan.allocation["method"] == "position_state" {
+            return Err("allocation.symbol requires cash v4 position_state entry and exit".into());
+        }
+        if !portfolio && !weekly
             && !timer
             && !extend
             && explicit.is_none()
@@ -144,16 +204,15 @@ impl Policy {
         {
             return Ok(Self::default());
         }
-        if !v3
+        if !(portfolio || v3 && request.data_requirements.symbols.len() == 1)
             || request.simulation.account.account_type != AccountType::Cash
             || request.simulation.account.balance_mode != BalanceMode::Cash
-            || request.data_requirements.symbols.len() != 1
             || classify_route(request) != Ok(RuntimeRoute::SingleAssetSignal)
             || request.strategy.strategy_profile_id
                 != crate::config::StrategyProfileId::SelectionTimingPortfolio
         {
             return Err(
-                "cash next-open policy requires a single cash v3 position_state signal".into(),
+                "cash next-open policy requires a cash v3 single instrument or v4 portfolio position_state signal".into(),
             );
         }
         if signals.get("conflict_policy").is_some() && !stateful
@@ -212,9 +271,14 @@ impl Policy {
                     .into(),
             );
         }
-        validate_predicate(&condition_from_value(&signals["entry"]), plan)?;
-        if !timer {
-            validate_predicate(&condition_from_value(&signals["exit"]), plan)?;
+        if portfolio {
+            portfolio_rule(request, "entry")?;
+            portfolio_rule(request, "exit")?;
+        } else {
+            validate_predicate(&condition_from_value(&signals["entry"]), plan)?;
+            if !timer {
+                validate_predicate(&condition_from_value(&signals["exit"]), plan)?;
+            }
         }
         let min_hold = min_hold
             .map(|v| sessions(v, "min_hold_sessions"))

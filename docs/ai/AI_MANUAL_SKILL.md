@@ -185,6 +185,51 @@ and Strategy Logic panel from the config before calling it runnable. Completed
 run pages deterministically read the saved strategy snapshot; they do not ask
 AI to reinterpret the user's original sentence.
 
+### Cross-asset factors
+
+Use `BLK-FAC-CROSS-ASSET-RATIO` and `BLK-FAC-CROSS-ASSET-SPREAD` in the
+factor review. This daily `strategy_run` fragment uses `selection_timing_portfolio`
+with `cash_quantity_execution.v4`. Include all three symbols in
+`simulation.instrument_terms`. Only SPY is traded. XLY and XLP supply the
+signal directly from the same market data, without an external feature CSV.
+
+```json
+{
+  "universe": {"symbols": ["SPY", "XLY", "XLP"]},
+  "computed_fields": [
+    {"name": "xly_xlp_ratio", "op": "cross_asset.ratio", "numerator_symbol": "XLY", "denominator_symbol": "XLP", "field": "close"},
+    {"name": "xly_xlp_spread", "op": "cross_asset.spread", "left_symbol": "XLY", "right_symbol": "XLP"}
+  ],
+  "signals": {
+    "entry": {"field": "xly_xlp_ratio", "op": "ge", "value": 1.8},
+    "exit": {"field": "xly_xlp_ratio", "op": "lt", "value": 1.8}
+  },
+  "selection": {},
+  "allocation": {"method": "position_state", "symbol": "SPY", "target_weight": 1.0},
+  "rebalance": {},
+  "fill_model": {
+    "timing": "timeline",
+    "actions": [
+      {"signal": "entry", "action": "enter", "offset_bars": 1, "price": "open"},
+      {"signal": "exit", "action": "exit", "offset_bars": 1, "price": "open"}
+    ]
+  }
+}
+```
+
+The two operations compute XLY / XLP and XLY − XLP for each bar. Both
+inputs must belong to `universe.symbols`. The selected `field` defaults to
+`close` and can also be `open`, `high`, `low` or `volume`. A nonpositive
+denominator or a non-finite input yields a missing ratio. Each symbol gets
+the same value once both observations are available. Here a close ratio of
+1.8 or higher targets 100% SPY and a lower ratio targets 100% cash.
+Both actions fill at the next session open.
+
+For a moving threshold, append
+`{"name":"ratio_sma","op":"indicator.sma","source":"xly_xlp_ratio","period":20}`
+and replace `"value": 1.8` in both comparisons with `"right_field": "ratio_sma"`.
+For a rolling z-score use `indicator.zscore` with the same source and period.
+
 ## Current Execution Model
 
 New strategy timing should be explained as:

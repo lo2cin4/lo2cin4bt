@@ -297,6 +297,7 @@ fn references_for_spec(
         || operation.starts_with("rolling.")
         || operation.starts_with("math.")
         || operation.starts_with("transform.")
+        || super::cross_asset::is_cross_asset(operation)
         || operation.starts_with("cross_section.");
     if !supported {
         return Err(ComputedFieldError::UnsupportedOperation(
@@ -308,6 +309,9 @@ fn references_for_spec(
         references.names.insert(normalize(source));
     }
     match operation {
+        op if super::cross_asset::is_cross_asset(op) => {
+            references.names.insert(spec.cross_asset.source().to_owned());
+        }
         "indicator.formula" => {
             references.names.extend(spec.formula_inputs()?.into_iter().map(str::to_owned));
         }
@@ -404,8 +408,8 @@ fn collect_condition_references(
             }
         }
     }
-    for key in ["not", "node"] {
-        if let Some(child) = value.get(key) {
+    for key in ["not", "node", "left", "right"] {
+        if let Some(child) = value.get(key).filter(|v| v.is_object()) {
             collect_condition_references(child, fields, previous_fields);
         }
     }

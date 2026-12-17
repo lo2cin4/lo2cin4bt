@@ -28,7 +28,7 @@ Paste your own `ResearchRequest` JSON on the same page. The [research guide](doc
 
 ## Composable strategy building blocks
 
-**Run Center → Strategy building blocks** and AI Copilot share a searchable catalog of 94 entries, including 79 operations. Copy JSON fragments into a custom strategy and check that the data, account and fill timing work together before running a backtest.
+**Run Center → Strategy building blocks** and AI Copilot share a searchable catalog of 96 entries, including 81 operations. Copy JSON fragments into a custom strategy and check that the data, account and fill timing work together before running a backtest.
 
 - **Stateful entry and exit** — Set a target fraction of equity and count minimum holding time from the entry fill. Test entry rules when flat and exit rules when invested. Use completed weekly signals with daily fills or extend a holding period without adding to the position.
 - **Cross-sectional selection and sizing** — Select both tails of a ranking or combine two rankings. Size positions by market cap, score, capped inverse volatility or a maximum-Sharpe portfolio using Ledoit–Wolf covariance estimation.

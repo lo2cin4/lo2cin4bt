@@ -497,14 +497,14 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
     let blocks = capabilities["building_blocks"].as_array().unwrap();
     let registry = read(&root.join("app/contracts/generated/op-registry-v1.json"));
     let ops = registry["ops"].as_array().unwrap();
-    assert!(ops.len() >= 79);
+    assert!(ops.len() >= 81);
     assert_eq!(capabilities["registered_operation_count"], ops.len());
     let ids: HashSet<_> = blocks.iter().map(|b| b["id"].as_str().unwrap()).collect();
     assert_eq!(ids.len(), blocks.len());
     for op in ops {
         assert!(ids.contains(op["canonical_id"].as_str().unwrap()));
     }
-    for id in ["FirstBreakout", "FixedExpiry", "ACT/360", "portfolio_weights_v1", "XBSP",
+    for id in ["cross_asset.ratio", "cross_asset.spread", "FirstBreakout", "FixedExpiry", "ACT/360", "portfolio_weights_v1", "XBSP",
         "stateful", "weekly_to_daily", "two_sided_percentage", "composition_correlation_matrix.v1"] {
         assert!(ids.contains(id), "Missing {id}");
     }
