@@ -88,8 +88,18 @@ impl StockPlanning {
  }
 }
 
+pub(crate) const MISSING_OPEN_REFERENCE: &str = concat!(
+    "initial_nonzero_target_requires_completed_reference: no completed session exists before start_date ",
+    "(possible IPO boundary). Move start_date at least one trading session after the IPO, ",
+    "use offset_bars=1, or use close execution that does not require previous_completed_close."
+);
+
 pub fn initial_reference_session(previous:Option<&str>,first:&str,first_nonzero_intent:bool)->Result<(String,bool),ReducerError> {
-    match previous {Some(label)=>Ok((label.to_owned(),false)),None if !first_nonzero_intent=>Ok((first.to_owned(),true)),_=>Err(ReducerError::InvalidValue("initial_nonzero_target_requires_completed_reference"))}
+    match previous {
+        Some(label) => Ok((label.to_owned(), false)),
+        None if !first_nonzero_intent => Ok((first.to_owned(), true)),
+        None => Err(ReducerError::InvalidValue(MISSING_OPEN_REFERENCE)),
+    }
 }
 
 #[cfg(test)]

@@ -285,16 +285,14 @@ fn iwm_event_date_missing_active_session_rejected_at_ingress() {
 }
 
 #[test]
-fn iwm_event_date_requires_previous_completed_session() {
+fn iwm_event_date_can_start_flat_before_a_later_close_order() {
     let root = tempfile::tempdir().unwrap();
     let input = seal_with(root.path(), Some("2025-06-26")).unwrap();
-    let error = execute_engine_request_v3_with_callbacks(input, &|| false, &|_| {}).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("previous completed source session missing"),
-        "{error}"
-    );
+    let result = execute_engine_request_v3_with_callbacks(input, &|| false, &|_| {}).unwrap();
+    let marks = valuations(&result, &|| false).unwrap();
+    assert_eq!(marks[1].session_label, "2025-06-27");
+    assert_eq!(marks[1].equity_atoms, marks[0].equity_atoms);
+    assert_eq!(marks[2].equity_atoms, "999500250000000");
 }
 
 #[test]

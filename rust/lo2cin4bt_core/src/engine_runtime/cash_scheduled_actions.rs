@@ -71,6 +71,12 @@ pub(super) fn execute(
             && row.capacity == 0
             && row.capacity_source_row_id == row.source_row_id
             && row.capacity_completed_ns == row.event_ns;
+        if entries[index] && bootstrap_without_capacity
+            && capability["execution_timing"]["reference_policy"] == "previous_completed_close"
+            && exact_target_weight(request)? != 0
+        {
+            return Err(fail(crate::stock_margin::MISSING_OPEN_REFERENCE.into()));
+        }
         if entries[index] && !bootstrap_without_capacity {
             let open_ns = parse_utc_nanos(&bar.bar_open_timestamp).map_err(|e| fail(format!("{e:?}")))?;
             let close_ns = parse_utc_nanos(&bar.event_timestamp).map_err(|e| fail(format!("{e:?}")))?;

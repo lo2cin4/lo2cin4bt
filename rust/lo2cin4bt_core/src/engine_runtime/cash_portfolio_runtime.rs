@@ -856,14 +856,25 @@ pub(super) fn execute_with_callbacks(
         tranches:Book::new(events,&financial,&bars_by_symbol,&scales).map_err(error)?,
         consumed:BTreeMap::new(),
     };
-    let target_sessions = if events.is_some() {vec![Vec::new();financial.len()]} else {
+    let mut target_sessions = if events.is_some() {vec![Vec::new();financial.len()]} else {
         cash_sources::prepare(request, plan, bundle, &financial, manifest, &mut audit, prior.is_some())?
     };
     boundary("target_intents_prepare", "completed");
     let first=financial.first().ok_or_else(||error("financial session missing"))?;
-    let first_nonzero=!execution.tranches.actions(first,true).is_empty() || target_sessions.first().ok_or_else(||error("initial target session missing"))?.iter().any(|intent|intent.weights.values().any(|weight|weight.as_f64().is_none_or(|w|w!=0.0)));
+    let first_intents = target_sessions.first_mut().ok_or_else(|| error("initial target session missing"))?;
+    let requires_prior = |intent: &cash_sources::CashSessionIntent| {
+        intent.phase == Phase::Open || intent.schedule.previous_reference
+    };
+    let first_nonzero = !execution.tranches.actions(first, true).is_empty()
+        || first_intents.iter().any(|intent| requires_prior(intent)
+            && intent.weights.values().any(|weight| weight.as_f64().is_none_or(|w| w != 0.0)));
     let (mut previous,bootstrap_flat)=crate::stock_margin::initial_reference_session(prior.map(String::as_str),first,first_nonzero).map_err(error)?;
     let opening_reference_session = previous.clone();
+    if bootstrap_flat {
+        // Omit only no-op targets that would otherwise require a prior mark.
+        // A close decision still runs at its own declared clock.
+        first_intents.retain(|intent| !requires_prior(intent));
+    }
     let mut interest_schedule = BTreeMap::new();
     if let Some(policy) = &request.simulation.account.idle_cash_interest_policy {
         for cal in crate::exchange_calendar::resolve_asset_calendars(&request.data_requirements).map_err(error)? {
@@ -932,9 +943,7 @@ pub(super) fn execute_with_callbacks(
                     &id, EventKey { effective_time: open, sequence: wallet.next_sequence() }, accrual
                 ).map_err(error)?;
             }
-            let no_bootstrap_intents=Vec::new();
-            // A source-only first close is allowed solely while the account is flat.
-            let intents = if bootstrap_flat && session_index==0 {&no_bootstrap_intents}else{&target_sessions[session_index]};
+            let intents = &target_sessions[session_index];
             let mut split_ratios = BTreeMap::new();
             if intents.iter().any(|intent| intent.schedule.previous_reference) {
                 for symbol in &symbols {

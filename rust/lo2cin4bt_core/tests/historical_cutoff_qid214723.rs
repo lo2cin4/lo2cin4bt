@@ -5,11 +5,159 @@ mod historical_cutoff;
 use chrono::{DateTime, Utc};
 use historical_cutoff::*;
 use lo2cin4bt_core::static_exchange_calendars::{static_sessions_in_range, StaticCalendarId};
+use lo2cin4bt_core::yahoo_market_data_ingress::{
+    YahooChartTransport, YahooChartWindow, YahooHttpError, YahooHttpResponse,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, fs};
 
 const BATCH: &str = "20261216_192217_756560";
+
+const IPO: &str = "2004-11-18";
+
+struct Listing {
+    omit: Option<&'static str>,
+}
+
+impl YahooChartTransport for Listing {
+    fn fetch_chart(
+        &mut self,
+        symbol: &str,
+        window: &YahooChartWindow,
+        interval: &str,
+    ) -> Result<YahooHttpResponse, YahooHttpError> {
+        assert_eq!((symbol, interval), ("GLD", "1d"));
+        let start = window.start.date_naive();
+        // The second request, if present, is the retrieval-time basis tail.
+        assert!(start == day("2004-11-10") || start == day("2004-12-01"));
+        let sessions = static_sessions_in_range(
+            StaticCalendarId::Xnys,
+            start.max(day(IPO)),
+            day("2004-12-01"),
+        )
+        .unwrap();
+        let times: Vec<_> = sessions
+            .iter()
+            .filter(|s| s.open_utc < window.end_exclusive && self.omit != Some(&s.session_label))
+            .map(|s| s.open_utc.timestamp())
+            .collect();
+        let n = times.len();
+        let close = &([105, 102, 97, 100, 101, 102, 102, 101, 100][..n]);
+        let body = json!({"chart":{"error":null,"result":[{
+            "meta":{"symbol":symbol,"currency":"USD","exchangeTimezoneName":"America/New_York"},
+            "timestamp":times,"events":{"splits":{},"dividends":{}},
+            "indicators":{"quote":[{"open":vec![100;n],"high":vec![110;n],"low":vec![95;n],
+                "close":close,"volume":vec![1_000_000;n]}],"adjclose":[{"adjclose":close}]}
+        }]}})
+        .to_string();
+        Ok(YahooHttpResponse {
+            status: 200,
+            body,
+            retry_after_seconds: None,
+        })
+    }
+}
+
+fn listing_config(historical: bool) -> serde_json::Value {
+    let mut c = config("GLD", IPO);
+    c["allocation"]["symbol"] = json!("GLD");
+    c["data"]["end_date"] = json!("2004-12-01");
+    c["data"]["evaluation_window"]["score_end"] = json!("2004-11-30");
+    let cap = &mut c["simulation"]["cash_quantity_capability"];
+    cap["schema_version"] = json!("cash_quantity_execution.v4");
+    cap["raw_price_source"]["execution_price_field"] = json!("close");
+    cap["execution_timing"] = json!({"mode":"scheduled_bar_proxy",
+        "reference_policy":"previous_completed_close","rebalance_ordering":"sell_then_canonical_buy"});
+    let policy = c.pointer_mut(POLICY).unwrap();
+    if historical {
+        policy["basis_asof_date"] = json!("2004-12-01");
+    } else {
+        policy["basis_asof_policy"] = json!("retrieval_time");
+        policy.as_object_mut().unwrap().remove("basis_asof_date");
+    }
+    c
+}
+
+#[test]
+fn ipo_sma_starts_flat_and_replays_offline_under_both_basis_policies() {
+    for historical in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut c = listing_config(historical);
+        execute_with(root, "listing", &c, || Listing { omit: None }, false).unwrap();
+        let manifest = read(bundle(root, "listing").join("manifest.json"));
+        let tables = &manifest["tables"];
+        assert_eq!(tables["execution_rows"]["row_count"], 8);
+        assert_eq!(tables["session_windows"]["XNYS"]["row_count"], 8);
+        let original = fill_records(root, "listing");
+        // The SMA crosses on Nov 23. Only the following open can fill.
+        let fill_time = "2004-11-24T14:30:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            original[0]["event_time_ns"],
+            fill_time.timestamp_nanos_opt().unwrap().to_string()
+        );
+        pin(root, "listing", &mut c);
+        execute(root, "replay", &c, None).unwrap();
+        assert_eq!(fills(root, "listing"), fills(root, "replay"));
+    }
+}
+
+#[test]
+fn ipo_and_interior_sessions_remain_mandatory() {
+    for historical in [false, true] {
+        for date in [IPO, "2004-11-22"] {
+            let root = tempfile::tempdir().unwrap();
+            let error = execute_with(
+                root.path(),
+                "gap",
+                &listing_config(historical),
+                || Listing { omit: Some(date) },
+                true,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("session coverage")
+                    || error.contains("yahoo_required_bar_missing_fields"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ipo_first_open_cannot_size_from_an_unobserved_close() {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = listing_config(true);
+    c["platform"]
+        .as_object_mut()
+        .unwrap()
+        .remove("strategy_preset_id");
+    c["fill_model"]
+        .as_object_mut()
+        .unwrap()
+        .remove("position_policy");
+    c["platform"]["strategy_profile_id"] = json!("allocation_portfolio");
+    c["platform"]["strategy_mode_id"] = json!("multi_asset_portfolio");
+    c["computed_fields"] = json!([]);
+    c["signals"] = json!({});
+    c["allocation"] = json!({"method":"fixed_weights","weights":{"GLD":1.0},"cash_policy":"keep_unallocated_cash"});
+    c["rebalance"] = json!({"trigger":{"op":"calendar.first_session"}});
+    c["fill_model"]["actions"] = json!([
+        {"signal":"rebalance","price":"open","offset_bars":0,"action":"set_target_weights"}
+    ]);
+    let error =
+        execute_with(root.path(), "opening", &c, || Listing { omit: None }, false).unwrap_err();
+    for part in [
+        "no completed session",
+        "start_date",
+        "IPO",
+        "offset_bars=1",
+        "close execution",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+}
 
 #[test]
 fn gld_20261216_192217_756560_seals_through_friday_and_replays_without_a_transport() {

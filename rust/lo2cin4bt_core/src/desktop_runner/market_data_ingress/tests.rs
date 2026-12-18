@@ -212,6 +212,7 @@ fn yahoo_plan(root: &Path) -> IngressPlan {
         root,
         Source::Yahoo {
             start: "2024-03-08T00:00:00Z".into(),
+            requested_start: None,
             end_exclusive: "2024-07-06T00:00:00Z".into(),
             source_identity: "test-chart".into(),
             max_attempts: 2,

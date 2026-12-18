@@ -209,6 +209,22 @@ pub struct YahooChartPayload {
     pub skipped_all_null_rows: usize,
 }
 
+impl YahooChartPayload {
+    /// Missing leading sessions are allowed only within the reference-close
+    /// probe. Every returned bar has already passed strict OHLCV validation.
+    pub(crate) fn first_session(&self, required_by: Option<chrono::NaiveDate>) -> Result<chrono::NaiveDate, String> {
+        let first = self.bars.first().ok_or("Yahoo Finance returned no symbol rows")?
+            .timestamp.date_naive();
+        if let Some(start) = required_by.filter(|start| first > *start) {
+            return Err(format!(
+                "Yahoo Finance session coverage differs from the compiled calendar for {} (first bar {first} after requested start {start})",
+                self.meta.symbol
+            ));
+        }
+        Ok(first)
+    }
+}
+
 pub trait YahooChartTransport {
     fn fetch_chart(
         &mut self,

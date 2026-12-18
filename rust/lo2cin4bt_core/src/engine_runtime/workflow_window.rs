@@ -346,12 +346,12 @@ pub(super) fn apply_planned_history_window(
         .as_ref()
         .map(|context| context.effective_score_end.clone())
         .unwrap_or(window.end);
-    if let Some(reference_policy) = request
+    if request
         .simulation
         .cash_quantity_capability
         .as_ref()
         .and_then(|cap| cap["execution_timing"]["reference_policy"].as_str())
-        .filter(|policy| matches!(*policy, "previous_completed_close" | "decision_completed_close"))
+        .is_some_and(|policy| matches!(policy, "previous_completed_close" | "decision_completed_close"))
     {
         let prior = bundle
             .session_windows
@@ -361,21 +361,13 @@ pub(super) fn apply_planned_history_window(
             .max();
         if let Some(prior) = prior {
             computation_start = computation_start.min(prior);
-        } else if !delayed_static_cash_hold(request, plan.route)
-            && !(request.data_requirements.start_policy.as_deref() == Some("common_available")
-                && (reference_policy == "decision_completed_close"
-                    // The tranche driver checks the actual first-open orders
-                    // and permits bootstrap only when there are none.
-                    || request.simulation.execution.is_some()
-                    || (plan.cash == Some(CashSchema::Scheduled)
-                        && (plan.route == RuntimeRoute::ResetTimer
-                            || (plan.route == RuntimeRoute::DailyRank
-                                && super::rank_signal_execution::daily_rank_executes_next_open(request))))))
-        {
+        } else if !plan.uses_cash_portfolio() && !plan.scheduled_session() {
             return Err(EngineRuntimeError::InvalidBundle(
                 "previous completed source session missing".into(),
             ));
         }
+        // Scheduled cash and margin inspect the actual first-session intents
+        // after preparation. A flat account needs no pre-listing quote.
     }
     slice_runtime_bundle_to_session_range(bundle, &computation_start, &end)
 }

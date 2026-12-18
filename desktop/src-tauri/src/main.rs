@@ -12,6 +12,7 @@ mod research;
 mod scheduler;
 mod screenshots;
 mod strategy_compiler;
+mod updater;
 
 use std::fs;
 use std::io;
@@ -314,6 +315,7 @@ async fn start_gateway(settings: &Settings, attach: bool) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     let gateway = workspace_gateway()?;
+    updater::startup(gateway.product_root());
     let scheduler = gateway.scheduler();
     let root = gateway.root().to_owned();
     tokio::spawn(gateway.serve(listener));
@@ -351,6 +353,8 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    updater::wait_for_parent();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", research::HELP);
@@ -438,6 +442,7 @@ fn run_gui(url: Url) -> tauri::Result<()> {
             window_start_dragging
         ])
         .setup(move |app| {
+            let _ = updater::GUI.set(app.handle().clone());
             for label in ["splash", "main"] {
                 if let Some(window) = app.get_webview_window(label) {
                     let _ = window.set_background_color(Some(tauri::window::Color(9, 10, 13, 255)));

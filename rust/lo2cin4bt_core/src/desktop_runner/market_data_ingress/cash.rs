@@ -294,8 +294,13 @@ impl<'a> StockEvidence<'a> {
             || dividends.keys().chain(splits.keys()).any(|date| {
                 !labels.contains(date)
                     || parents.as_ref().is_some_and(|rows| {
+                        // An older instrument may have validated actions before
+                        // the first common bar. Those discarded rows have no
+                        // execution parent and cannot affect later share units.
+                        let label = date.to_string();
                         *date < self.execution_end.date_naive()
-                            && !rows.contains_key(date.to_string().as_str())
+                            && rows.first_key_value().is_none_or(|(first, _)| label.as_str() >= *first)
+                            && !rows.contains_key(label.as_str())
                     })
             })
         {

@@ -92,6 +92,7 @@ enum Source {
     #[serde(alias = "yfinance")]
     Yahoo {
         start: String,
+        requested_start: Option<String>,
         end_exclusive: String,
         source_identity: String,
         max_attempts: usize,
@@ -287,6 +288,7 @@ struct YahooExecution<'a> {
     resolver: &'a ExecutionTimeResolver,
     sessions: &'a std::collections::BTreeMap<String, (i64, i64)>,
     window: YahooChartWindow,
+    requested_start: DateTime<Utc>,
     source_identity: &'a str,
     max_attempts: usize,
     batch_rows: usize,
@@ -301,11 +303,11 @@ fn yahoo_execution(
     transport: &mut impl YahooChartTransport,
     sleep_enabled: bool,
     mut stock: Option<&mut cash::StockEvidence<'_>>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<String>), String> {
     let stream = input.stream;
     if stream.bar_spec.unit != "day"
         || stream.bar_spec.step != 1
-        || input.window.start >= input.window.end_exclusive
+        || !(input.window.start..input.window.end_exclusive).contains(&input.requested_start)
         || input.source_identity.trim().is_empty()
         || !(1..=crate::yahoo_market_data_ingress::YAHOO_MAX_ATTEMPTS).contains(&input.max_attempts)
     {
@@ -338,6 +340,7 @@ fn yahoo_execution(
     // A historical fetch spans both windows. Only execution parents can reach
     // the simulation, while the original response binds all required actions.
     let historical = stock.as_ref().is_some_and(|s| s.historical);
+    let warmup = input.window.start < input.requested_start;
     let fetch_window = stock.as_ref().filter(|s| s.historical)
         .map_or(&input.window, |s| &s.required).clone();
     let required_end = fetch_window.end_exclusive.timestamp_nanos_opt()
@@ -407,15 +410,10 @@ fn yahoo_execution(
         }
         downloads.push((symbol, data, sha));
     }
-    let common_start = if input.common_available && !historical {
+    let common_start = if warmup || (input.common_available && !historical) {
         downloads
             .iter()
-            .map(|(_, data, _)| {
-                data.bars
-                    .first()
-                    .map(|bar| bar.timestamp.date_naive())
-                    .ok_or("Yahoo Finance returned no symbol rows")
-            })
+            .map(|(_, data, _)| data.first_session(warmup.then_some(input.requested_start.date_naive())))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .max()
@@ -423,11 +421,16 @@ fn yahoo_execution(
     } else {
         None
     };
-    let expected_labels: Vec<_> = expected_labels
-        .into_iter()
-        .filter(|label| common_start.as_deref().is_none_or(|start| *label >= start))
-        .collect();
     for (index, (symbol, data, sha)) in downloads.into_iter().enumerate() {
+        // Validate each symbol from its own first bar before common alignment.
+        // A later IPO must never hide a gap in another symbol's history.
+        let first = if common_start.is_some() {
+            Some(data.first_session(None)?.to_string())
+        } else {
+            None
+        };
+        let offset = expected_labels.partition_point(|label| first.as_deref().is_some_and(|s| *label < s));
+        let expected_labels = &expected_labels[offset..];
         let mut labels = Vec::new();
         let mut source_rows = Vec::new();
         for chunk in data.bars.chunks(input.batch_rows) {
@@ -439,12 +442,6 @@ fn yahoo_execution(
                     return Err("Yahoo Finance returned a bar outside the requested window".into());
                 }
                 let label = bar.timestamp.date_naive().to_string();
-                if common_start
-                    .as_deref()
-                    .is_some_and(|start| label.as_str() < start)
-                {
-                    continue;
-                }
                 let instant = bar
                     .timestamp
                     .timestamp_nanos_opt()
@@ -455,8 +452,9 @@ fn yahoo_execution(
                         "Yahoo Finance bar timestamp differs from the official session".into(),
                     );
                 }
+                let before_common = common_start.as_deref().is_some_and(|start| label.as_str() < start);
                 labels.push(label);
-                if instant >= end {
+                if before_common || instant >= end {
                     continue;
                 }
                 let (ratio, close) = if stock.is_none()
@@ -550,7 +548,47 @@ fn yahoo_execution(
         writer.write(&execution_record_batch(rows)?).map_err(err)?;
     }
     writer.close().map_err(err)?;
-    Ok(json!({"row_count":execution_rows.len(),"source_hashes":source_hashes}))
+    Ok((json!({"row_count":execution_rows.len(),"source_hashes":source_hashes}), common_start))
+}
+
+/// Preserve the original session labels and exchange clocks. The basis tail
+/// has already been validated against the full authority before this slice.
+fn trim_yahoo_calendar(
+    authority: &SessionWindowAuthorityInput,
+    destination: &Path,
+    table: &mut crate::market_data_kernel::TableSpec,
+    offset: usize,
+    count: usize,
+) -> Result<String, String> {
+    use crate::market_data_logical_hash::LogicalRecordBatchHasher;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let mut original = LogicalRecordBatchHasher::new(table.ordered_fields.clone(), table.row_count)?;
+    let mut retained = LogicalRecordBatchHasher::new(table.ordered_fields.clone(), count)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(
+        File::open(&authority.table_path).map_err(err)?
+    ).map_err(err)?;
+    let mut writer = ArrowWriter::try_new(
+        File::create(destination).map_err(err)?, builder.schema().clone(), None
+    ).map_err(err)?;
+    let mut position = 0;
+    for batch in builder.build().map_err(err)? {
+        let batch = batch.map_err(err)?;
+        original.update_batch(&batch)?;
+        let start = offset.max(position);
+        let end = (offset + count).min(position + batch.num_rows());
+        if start < end {
+            let slice = batch.slice(start - position, end - start);
+            retained.update_batch(&slice)?;
+            writer.write(&slice).map_err(err)?;
+        }
+        position += batch.num_rows();
+    }
+    if original.finish() != authority.logical_rows_hash || offset + count > position {
+        return Err("Yahoo session slice differs from the compiled authority".into());
+    }
+    writer.close().map_err(err)?;
+    table.row_count = count;
+    Ok(retained.finish())
 }
 
 fn save_chart_receipt(
@@ -627,6 +665,7 @@ fn execute(
         return Err("Compiled market data calendar authority differs".into());
     }
     let sessions = read_verified_session_window_authority(authority)?;
+    let mut calendar_hash = authority.logical_rows_hash.clone();
     let parent = output
         .parent()
         .ok_or("Market data output directory has no parent")?
@@ -808,6 +847,7 @@ fn execute(
         }
         Source::Yahoo {
             start,
+            requested_start,
             end_exclusive,
             source_identity,
             max_attempts,
@@ -823,7 +863,9 @@ fn execute(
                     Some("previous_completed_close" | "decision_completed_close")
                 )
             });
-            let execution_start = window.start;
+            let requested_start = crate::strategy_compiler::instant(
+                requested_start.as_deref().unwrap_or(start)
+            ).map_err(err)?;
             let mut stock = match (
                 &plan.cash,
                 &manifest.tables.cash_execution_evidence,
@@ -835,12 +877,13 @@ fn execute(
                 (None, None, None) => None,
                 _ => return Err("Yahoo cash evidence plan and stock sidecar differ".into()),
             };
-            let result = yahoo_execution(
+            let (result, common_start) = yahoo_execution(
                 YahooExecution {
                     stream,
                     resolver: &resolver,
                     sessions: &sessions,
-                    window,
+                    window: window.clone(),
+                    requested_start,
                     source_identity,
                     max_attempts: *max_attempts,
                     batch_rows: plan.batch_rows,
@@ -853,6 +896,20 @@ fn execute(
                 sleep_enabled,
                 stock.as_mut(),
             )?;
+            let mut execution_start = window.start;
+            if window.start < requested_start {
+                let first = common_start.as_deref().ok_or("Missing first Yahoo session")?;
+                execution_start = crate::strategy_compiler::instant(first).map_err(err)?;
+                let offset = sessions.keys().take_while(|s| s.as_str() < first).count();
+                let count = row_count(&result["row_count"])? / stream.symbols.len();
+                if offset != 0 || count != sessions.len() {
+                    let table = manifest.tables.session_windows.get_mut(&stream.calendar_id)
+                        .ok_or("Missing Yahoo session table")?;
+                    calendar_hash = trim_yahoo_calendar(
+                        authority, &plan_path(&ingress, &table.path)?, table, offset, count,
+                    )?;
+                }
+            }
             if let Some(stock) = stock {
                 let (cash_count, stock_count, binding) = stock.finish(&stream.timezone)?;
                 let cash_table = manifest
@@ -879,7 +936,7 @@ fn execute(
                     table.row_count = local_reference::ingest(
                         plan.dataset_root.as_deref().ok_or("Missing dataset root")?,
                         reference, &plan_path(&ingress, &table.path)?,
-                        &yahoo_window(start, end_exclusive)?, canceled,
+                        &YahooChartWindow {start: execution_start, ..window.clone()}, canceled,
                     )?;
                     continue;
                 }
@@ -913,7 +970,7 @@ fn execute(
         File::open(Path::new(&seal.bundle_root).join("manifest.json")).map_err(err)?,
     )
     .map_err(err)?;
-    if manifest.calendars[&authority.calendar_id].logical_rows_hash != authority.logical_rows_hash {
+    if manifest.calendars[&authority.calendar_id].logical_rows_hash != calendar_hash {
         return Err("Sealed calendar differs from the compiled authority".into());
     }
     replay_market_data_bundle_v3_with_cancellation(
@@ -925,8 +982,9 @@ fn execute(
         canceled,
     )?;
     let window = match &plan.source {
-        Source::Yahoo { start, end_exclusive, .. }
-        | Source::Futu { start, end_exclusive, .. }
+        Source::Yahoo { start, requested_start, end_exclusive, .. } =>
+            (json!(requested_start.as_ref().unwrap_or(start)), json!(end_exclusive)),
+        Source::Futu { start, end_exclusive, .. }
         | Source::Ibkr { start, end_exclusive, .. } => (json!(start), json!(end_exclusive)),
         Source::Binance { request } | Source::Coinbase { request } => {
             (request["start"].clone(), request["end"].clone())

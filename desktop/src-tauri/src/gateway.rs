@@ -24,6 +24,8 @@ use tokio::time::{sleep, timeout};
 use crate::{authoring, catalog, copilot, http_server, read_side, screenshots};
 
 const HEALTH: &str = "/api/app/health";
+const UPDATE_CHECK: &str = "/api/app/update-check";
+const UPDATE_APPLY: &str = "/api/app/update-apply";
 const FOCUS: &str = "/api/app/ui/focus";
 const EVENTS: &str = "/api/app/ui/events";
 const CAPABILITIES: &str = "/api/app/run-center/strategy-capabilities";
@@ -53,6 +55,7 @@ pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, io::Error>;
 pub(crate) type GatewayResponse = Response<GatewayBody>;
 
 pub(crate) struct Gateway {
+    pub(crate) updater: crate::updater::Updater,
     root: PathBuf,
     public_addr: Option<SocketAddr>,
     screenshot_token: String,
@@ -68,6 +71,8 @@ pub(crate) struct Gateway {
 
 enum Route {
     Health,
+    UpdateCheck,
+    UpdateApply,
     FocusSnapshot,
     FocusPublish,
     Events,
@@ -93,6 +98,10 @@ fn route_for<B>(request: &Request<B>) -> Route {
     }
     match (request.method(), path) {
         (&Method::GET, HEALTH) => Route::Health,
+        (&Method::GET, UPDATE_CHECK) => Route::UpdateCheck,
+        (&Method::POST, UPDATE_APPLY) => Route::UpdateApply,
+        (_, UPDATE_CHECK) => Route::Disallowed("GET"),
+        (_, UPDATE_APPLY) => Route::Disallowed("POST"),
         (&Method::GET, FOCUS) => Route::FocusSnapshot,
         (&Method::POST, FOCUS) => Route::FocusPublish,
         (&Method::GET, EVENTS) => Route::Events,
@@ -158,6 +167,7 @@ impl Gateway {
         let started_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
         let scheduler = crate::scheduler::Scheduler::new(product, &session_id, &started_at);
         Self {
+            updater: Default::default(),
             root,
             public_addr: None,
             screenshot_token: uuid::Uuid::new_v4().simple().to_string(),
@@ -213,8 +223,18 @@ impl Gateway {
     }
 
     async fn route(&self, request: Request<GatewayBody>) -> GatewayResponse {
+        // Keep new submissions and concurrent writes out of an install transaction.
+        let _access = if request.uri().path() != UPDATE_APPLY &&
+            !matches!(*request.method(), Method::GET | Method::HEAD) {
+            let Ok(guard) = self.updater.access.try_read() else {
+                return error(StatusCode::CONFLICT, "Update in progress");
+            };
+            Some(guard)
+        } else { None };
         match route_for(&request) {
             Route::Health => json_response(&self.health()),
+            Route::UpdateCheck => self.updater.check().await,
+            Route::UpdateApply => self.updater.apply(self, request.into_body()).await,
             Route::FocusSnapshot => json_response(&*self.focus.lock().unwrap()),
             Route::FocusPublish => self.publish_focus(request.into_body()).await,
             Route::Events => self.ui_events(),

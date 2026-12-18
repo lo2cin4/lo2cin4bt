@@ -7,6 +7,17 @@ import { useAppStore } from '../store'
 type WindowCommand = 'window_minimize' | 'window_toggle_maximize' | 'window_close'
   | 'window_is_maximized' | 'window_start_dragging'
 
+type Update = {
+  status: 'ok' | 'offline' | 'updated'
+  update_available?: boolean
+  latest_version?: string
+  release_notes?: string
+  zip_asset_url?: string
+  sha256_asset_url?: string
+  new_version?: string
+  restart_supported?: boolean
+}
+
 function PanelIcon({ right = false }: { right?: boolean }) {
   return (
     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" stroke="currentColor">
@@ -35,6 +46,9 @@ export function WorkbenchChrome({
   const [maximized, setMaximized] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuError, setMenuError] = useState('')
+  const [update, setUpdate] = useState<Update>()
+  const [pending, setPending] = useState<'check' | 'apply'>()
+  const [updateError, setUpdateError] = useState('')
   const [windowError, setWindowError] = useState('')
   const menu = useRef<HTMLDivElement>(null)
   const menuButton = useRef<HTMLButtonElement>(null)
@@ -89,6 +103,29 @@ export function WorkbenchChrome({
     }
   }
 
+  async function requestUpdate(action: 'check' | 'apply') {
+    setPending(action)
+    setUpdateError('')
+    try {
+      const response = await fetch('/api/app/update-' + action, action === 'apply' ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected_version: update?.latest_version }),
+      } : { cache: 'no-store' })
+      const data = await response.json()
+      if (!response.ok) {
+        setUpdateError(response.status === 409
+          ? (zh ? '請使用免安裝版，並等候所有工作完成。' : 'Use the portable app and wait for jobs to finish.')
+          : (zh ? '更新失敗。請重新檢查版本。' : data.detail || 'Update failed. Check again.'))
+      } else {
+        setUpdate(data)
+      }
+    } catch {
+      setUpdateError(zh ? '無法連線，請稍後再試。' : 'Could not connect. Try again later.')
+    } finally {
+      setPending(undefined)
+    }
+  }
+
   function controlWindow(command: WindowCommand) {
     invoke?.<boolean>(command).then((value) => {
       setWindowError('')
@@ -98,7 +135,8 @@ export function WorkbenchChrome({
 
   const leftLabel = zh ? '切換左側導覽欄 (Ctrl+B)' : 'Toggle left sidebar (Ctrl+B)'
   const rightLabel = zh ? '切換 AI Copilot 側欄 (Ctrl+L)' : 'Toggle AI Copilot panel (Ctrl+L)'
-  const menuLabel = zh ? '應用程式選單' : 'App menu'
+  const menuLabel = (zh ? '應用程式選單' : 'App menu') +
+    (update?.update_available ? (zh ? ' · 有新版本' : ' · Update available') : '')
   const backLabel = zh ? '上一頁' : 'Back'
   const forwardLabel = zh ? '下一頁' : 'Forward'
   const minimizeLabel = zh ? '最小化' : 'Minimize'
@@ -111,6 +149,7 @@ export function WorkbenchChrome({
         <button type="button" ref={menuButton} title={menuLabel} aria-label={menuLabel}
           aria-controls="chrome-app-menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
           <img src={logo} alt="" draggable={false} /><span aria-hidden="true">⌄</span>
+          {update?.update_available && <span aria-hidden="true" style={{ color: '#c89d50' }}>●</span>}
         </button>
         {menuOpen && (
           <div className="chrome-menu" id="chrome-app-menu">
@@ -121,6 +160,36 @@ export function WorkbenchChrome({
               setLanguage(zh ? 'en' : 'zh-Hant')
               setMenuOpen(false)
             }}>{zh ? '語言 · English' : 'Language · 繁體中文'}</button>
+            <button type="button" disabled={!!pending || update?.status === 'updated'}
+              onClick={() => void requestUpdate('check')}>
+              {pending === 'check' ? (zh ? '正在檢查…' : 'Checking…') : (zh ? '檢查更新' : 'Check for updates')}
+            </button>
+            {(update || updateError) && (
+              <div aria-live="polite" style={{ width: 288, padding: '8px 10px', whiteSpace: 'normal',
+                overflowWrap: 'anywhere', lineHeight: 1.55, borderTop: 'var(--edge)' }}>
+                {update?.status === 'offline' && (zh ? '暫時無法檢查更新。' : 'Unable to check for updates right now.')}
+                {update?.status === 'ok' && !update.update_available && (zh ? '已是最新版本。' : 'You’re up to date.')}
+                {update?.update_available && <>
+                  <strong style={{ color: 'var(--gold-soft)' }}>
+                    {zh ? '有新版本' : 'Update available'} · v{update.latest_version}
+                  </strong>
+                  {update.release_notes && <div style={{ maxHeight: '18vh', overflowY: 'auto',
+                    whiteSpace: 'pre-wrap', marginTop: 6 }}>{update.release_notes}</div>}
+                  {update.zip_asset_url && update.sha256_asset_url ? <>
+                    <p>{zh ? '原地更新後會重新啟動。outputs/ 的回測、workspace/ 的設定和 copilot/ 的資料均會保留。'
+                      : 'The app will restart in this folder. Backtests in outputs/, configs in workspace/ and copilot/ data stay untouched.'}</p>
+                    <button type="button" disabled={!!pending} onClick={() => void requestUpdate('apply')}
+                      style={{ background: '#56411f', color: '#ffe3ae', borderRadius: 4 }}>
+                      {pending === 'apply' ? (zh ? '正在更新…' : 'Updating…') : (zh ? '立即更新' : 'Update now')}
+                    </button>
+                  </> : <p>{zh ? '尚未提供安裝檔或校驗碼。' : 'The ZIP or checksum is unavailable.'}</p>}
+                </>}
+                {update?.status === 'updated' && <>v{update.new_version} · {update.restart_supported
+                  ? (zh ? '正在重新啟動…' : 'Restarting…')
+                  : (zh ? '更新完成，請重新啟動。' : 'Updated. Restart the app.')}</>}
+                {updateError && <div role="alert">{updateError}</div>}
+              </div>
+            )}
             {menuError && <span role="alert">{menuError}</span>}
             <small>lo2cin4bt v3.0.0 · Pure Rust Core</small>
           </div>

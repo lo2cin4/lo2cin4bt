@@ -338,7 +338,7 @@ pub(in crate::desktop_runner) fn plan(
         {
             return Err("Native ingress requires the registered calendar".into());
         }
-        let (start, mut end) = window.ok_or("Missing static calendar window")?;
+        let ProviderWindow { fetch_start, mut end, .. } = window.ok_or("Missing static calendar window")?;
         // Verify all required sessions, including any validation-only basis tail.
         if let Some(date) = cash["stock_price_basis_policy"]["basis_asof_date"].as_str() {
             end = crate::strategy_compiler::instant(date).map_err(super::publication::error)?
@@ -348,7 +348,7 @@ pub(in crate::desktop_runner) fn plan(
             session,
             &table["ordered_fields"],
             super::binance_perpetual(request),
-            date_range(start, end)?,
+            date_range(fetch_start, end)?,
         )?;
         authority = evidence;
         manifest["calendars"][calendar]["rules_version"] = authority["rules_version"].clone();
@@ -586,7 +586,14 @@ fn provider_date(requirements: &Value, key: &str) -> Result<chrono::DateTime<chr
     crate::strategy_compiler::instant(value).map_err(super::publication::error)
 }
 
-pub(in crate::desktop_runner) fn provider_window(request: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
+#[derive(Clone, Copy)]
+pub(in crate::desktop_runner) struct ProviderWindow {
+    pub fetch_start: DateTime<Utc>,
+    pub requested_start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+}
+
+pub(in crate::desktop_runner) fn provider_window(request: &Value) -> Result<ProviderWindow, String> {
     let requirements = &request["data_requirements"];
     let mut start = provider_date(requirements, "start_date")?;
     let mut end = provider_date(requirements, "end_date")?;
@@ -599,6 +606,7 @@ pub(in crate::desktop_runner) fn provider_window(request: &Value) -> Result<(Dat
         end = provider_date(window, "end")?.checked_add_days(chrono::Days::new(1))
             .ok_or("Invalid score_end")?;
     }
+    let mut requested_start = start;
     if matches!(
         cash["execution_timing"]["reference_policy"].as_str(),
         Some("previous_completed_close" | "decision_completed_close")
@@ -628,8 +636,13 @@ pub(in crate::desktop_runner) fn provider_window(request: &Value) -> Result<(Dat
             start.checked_sub_days(chrono::Days::new(8))
         }
         .ok_or("Cash price history exceeds the supported date range")?;
+        // Only the extra Yahoo reference-close probe is optional. Declared
+        // history and month-end lookbacks keep their existing coverage rules.
+        if history.is_some() || requirements["provider"] != "yfinance" {
+            requested_start = start;
+        }
     }
-    Ok((start, end))
+    Ok(ProviderWindow { fetch_start: start, requested_start, end })
 }
 
 fn date_range(start: DateTime<Utc>, end: DateTime<Utc>) -> Result<(NaiveDate, NaiveDate), String> {
@@ -672,7 +685,7 @@ fn network_source(
     requirements: &Value,
     stream: &Value,
     connector: &str,
-    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    ProviderWindow { fetch_start, requested_start, end }: ProviderWindow,
 ) -> Result<Value, String> {
     let provider = requirements["provider"]
         .as_str()
@@ -680,7 +693,7 @@ fn network_source(
     let settings = &requirements["provider_config"]["provider_options"];
     let date =
         |instant: DateTime<Utc>| instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
-    let start = date(start);
+    let start = date(fetch_start);
     let end = date(end);
     if matches!(provider, "futu" | "ibkr") {
         let config = &requirements["provider_config"];
@@ -729,7 +742,7 @@ fn network_source(
             return Err("Yahoo Finance desktop ingress requires daily bars".into());
         }
         return Ok(
-            json!({"provider":provider,"start":start,"end_exclusive":end,
+            json!({"provider":provider,"start":start,"requested_start":date(requested_start),"end_exclusive":end,
             "source_identity":stream["stream_id"],"max_attempts":3,
             "common_available":requirements["start_policy"] == "common_available"}),
         );

@@ -261,7 +261,9 @@ fn compatible_window(
     };
     let (start, end) = (date(&data["start_date"])?, date(&data["end_date"])?);
     let (first, last) = (date(&saved["start_date"])?, date(&saved["end_date"])?);
-    let (history, execution_end) = provider_window(request)?;
+    let bounds = provider_window(request)?;
+    let history = bounds.requested_start;
+    let execution_end = bounds.end;
     if start < first
         || end > last
         || start >= end

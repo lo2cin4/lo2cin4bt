@@ -149,12 +149,12 @@ mod tests {
             planned.draft_manifest.reference_streams.len(),
             manifest.reference_streams.len()
         );
-        let (start, end_exclusive) =
+        let bounds =
             crate::desktop_runner::backtest::ingress::provider_window(&compiled["engine_request"])
                 .unwrap();
         let window = YahooChartWindow {
-            start,
-            end_exclusive,
+            start: bounds.fetch_start,
+            end_exclusive: bounds.end,
         };
         let mut count = 0;
         for reference in &planned.draft_manifest.reference_streams {
