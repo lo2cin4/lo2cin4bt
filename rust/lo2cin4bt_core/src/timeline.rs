@@ -1,4 +1,4 @@
-use crate::computed_fields::returns::simple_return;
+use crate::computed_fields::returns::{compound_return, simple_return};
 use crate::result_validator::{
     validate_result_tables_with_progress, ResultTableView, ResultValidationError, ResultValidationReport,
 };
@@ -2448,6 +2448,10 @@ fn execute_from_close(
         } else {
             0.0
         };
+        let daily_return_so_far = compound_return(
+            current_daily.as_ref().map_or(0.0, |daily| daily.portfolio_return),
+            portfolio_return,
+        );
         let drift_weights = if pre_trade_equity > 0.0 {
             asset_values
                 .iter()
@@ -2572,11 +2576,6 @@ fn execute_from_close(
                 drawdown_recovery.shadow_cash_weight = 0.0;
                 equity_peak = equity;
             }
-            let daily_return_so_far = current_daily
-                .as_ref()
-                .map(|daily| daily.portfolio_return)
-                .unwrap_or(0.0)
-                + portfolio_return;
             let (target_weights, action_risk_events) = apply_risk_gates(
                 &config.risk_gates,
                 &assets,
@@ -2666,7 +2665,7 @@ fn execute_from_close(
         turnover_sum += checkpoint_turnover;
         gross_sum += gross_exposure;
         if let Some(daily) = current_daily.as_mut() {
-            daily.portfolio_return += portfolio_return;
+            daily.portfolio_return = daily_return_so_far;
             daily.turnover += checkpoint_turnover;
             daily.trade_cost += checkpoint_trade_cost;
             daily.borrow_cost += borrow_cost;

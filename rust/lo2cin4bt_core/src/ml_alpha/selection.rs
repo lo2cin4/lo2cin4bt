@@ -171,7 +171,14 @@ pub fn fdr_bh(p: &[f64]) -> Option<Vec<f64>> {
     let mut q = vec![0.; p.len()];
     let mut bound = 1.0_f64;
     for (i, &index) in order.iter().enumerate().rev() {
-        bound = bound.min(p[index] * p.len() as f64 / (i + 1) as f64);
+        // At the largest rank the multiplier is exactly one. Multiplying
+        // and dividing by n can round the adjusted value below the raw p.
+        let adjusted = if i + 1 == p.len() {
+            p[index]
+        } else {
+            p[index] * p.len() as f64 / (i + 1) as f64
+        };
+        bound = bound.min(adjusted);
         q[index] = bound;
     }
     Some(q)

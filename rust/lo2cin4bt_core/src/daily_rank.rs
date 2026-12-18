@@ -3,7 +3,7 @@ use crate::accounting::{
 };
 use crate::artifact_tables::{shared_locator_manifest, write_result_source_parquet};
 use crate::candidate_identity::parse_candidate_id;
-use crate::computed_fields::returns::simple_return;
+use crate::computed_fields::returns::{compound_return, simple_return};
 use crate::computed_fields::StoredField;
 use crate::computed_fields::{
     compute_fields_with_calendars, ComputedFieldError, ComputedFieldSpec,
@@ -677,7 +677,7 @@ fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crat
         } else {
             0.0
         };
-        daily_return = (1.0 + daily_return) * (1.0 + post_return) - 1.0;
+        daily_return = compound_return(daily_return, post_return);
         let post_pnl = input
             .symbols
             .iter()

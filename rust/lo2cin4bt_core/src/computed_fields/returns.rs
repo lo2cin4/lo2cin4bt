@@ -81,6 +81,11 @@ pub fn simple_return(current: f64, previous: f64) -> f64 {
     current / previous - 1.0
 }
 
+/// Chain consecutive gross returns within a session, before separate cost drag.
+pub(crate) fn compound_return(prior: f64, next: f64) -> f64 {
+    (1.0 + prior) * (1.0 + next) - 1.0
+}
+
 pub fn annualized_return(total_return: f64, years: f64) -> f64 {
     if years <= 0.0 || !years.is_finite() {
         f64::NAN
