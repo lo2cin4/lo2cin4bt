@@ -1,6 +1,7 @@
 //! Fixed-width fractional differences and training-only order selection.
 
 use super::PitError;
+use crate::statistics::linear_algebra::{dot, project, shifted};
 
 /// Return the weights from lag zero to the oldest lag, retaining equality at
 /// the threshold. Guard unbounded allocations for tiny thresholds when there
@@ -62,15 +63,10 @@ pub fn fracdiff_ffd(
     Ok(output)
 }
 
-fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter().zip(right).map(|(x, y)| x * y).sum()
-}
-
-// The intercept absorbs the origin. Subtracting it before scaling preserves
-// small fluctuations on large levels. Reorthogonalize the modified Gram-Schmidt
-// projection to keep correlated lag columns from degrading the residuals.
+// ADF uses an explicit intercept and a relative norm threshold. Do not
+// replace the norm comparison with a squared tolerance at the boundary.
 fn unit_residual(series: &[f64], basis: &[Vec<f64>]) -> Result<Vec<f64>, PitError> {
-    let mut column: Vec<_> = series.iter().map(|v| v - series[0]).collect();
+    let mut column = shifted(series);
     let scale = column.iter().map(|x| x.abs()).fold(0.0, f64::max);
     if scale == 0.0 || !scale.is_finite() {
         return Err(PitError::Invalid("constant or non-finite ADF column"));
@@ -78,23 +74,12 @@ fn unit_residual(series: &[f64], basis: &[Vec<f64>]) -> Result<Vec<f64>, PitErro
     for v in &mut column {
         *v /= scale;
     }
-    let original_norm = dot(&column, &column).sqrt();
-    for _ in 0..2 {
-        for q in basis {
-            let projection = dot(q, &column);
-            for (v, qi) in column.iter_mut().zip(q) {
-                *v -= projection * qi;
-            }
-        }
-    }
-    let norm = dot(&column, &column).sqrt();
-    if !norm.is_finite() || norm <= f64::EPSILON.sqrt() * original_norm {
+    let fit = project(column, basis, series.len());
+    let norm = fit.residual_ss.sqrt();
+    if !norm.is_finite() || norm <= f64::EPSILON.sqrt() * fit.total_ss.sqrt() {
         return Err(PitError::Invalid("singular ADF regression"));
     }
-    for v in &mut column {
-        *v /= norm;
-    }
-    Ok(column)
+    Ok(fit.into_unit())
 }
 
 fn can_fit(length: usize, lags: usize) -> bool {
@@ -174,6 +159,14 @@ mod tests {
     use super::*;
 
     const LEVELS: [f64; 12] = [2., 4., 1., 3., 5., 4., 2., 6., 3., 4., 7., 1.];
+
+    #[test]
+    fn scaled_adf_projection_preserves_statistic_bits() {
+        assert_eq!(
+            adf_t_statistic(&LEVELS, 2).unwrap().to_bits(),
+            0xbff7_4944_fcd0_510a
+        );
+    }
 
     #[test]
     fn adf_matches_exact_integer_normal_equations() {

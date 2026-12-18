@@ -27,6 +27,12 @@ const TABLES: &[&str] = &[
     "turnover_distribution",
 ];
 
+pub(super) struct ChartArtifacts<'a> {
+    pub tables: &'a Map<String, Value>,
+    pub paths: &'a Value,
+    pub hashes: &'a Value,
+}
+
 pub(super) struct Charts<'a> {
     pub app: &'a Path,
     pub chart: &'a Path,
@@ -306,9 +312,7 @@ impl Charts<'_> {
         requests: &[Value],
         matrix: &Value,
         summary: &Value,
-        tables: &Map<String, Value>,
-        paths: &Value,
-        hashes: &Value,
+        ChartArtifacts { tables, paths, hashes }: ChartArtifacts<'_>,
     ) -> Result<(), String> {
         checkpoint(self.canceled)?;
         fs::create_dir(self.chart.join("shared_series")).map_err(error)?;

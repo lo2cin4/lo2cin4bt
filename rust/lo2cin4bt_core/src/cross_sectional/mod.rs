@@ -171,7 +171,7 @@ fn integer(obj: &Value, key: &str, min: usize) -> Result<usize, String> {
         .ok_or_else(|| format!("{key} must be an integer >= {min}"))
 }
 
-pub(crate) fn validate(request: &EngineRequestV2) -> Result<(), String> {
+pub(crate) fn validate(request: &EngineRequestV2, route: Option<crate::runtime_route::RuntimeRoute>) -> Result<(), String> {
     let plan = &request.strategy.decision_plan;
     let a = &plan.allocation;
     let method = a["method"].as_str().unwrap_or_default();
@@ -220,10 +220,8 @@ pub(crate) fn validate(request: &EngineRequestV2) -> Result<(), String> {
         "cross-sectional policies require a shared daily execution and decision stream",
     )?;
     check(
-        matches!(
-            crate::runtime_route::classify_runtime_route(request),
-            Ok(crate::runtime_route::RuntimeRoute::DailyRank)
-        ) && request.simulation.perpetual_execution_spec.is_none()
+        route == Some(crate::runtime_route::RuntimeRoute::DailyRank)
+            && request.simulation.perpetual_execution_spec.is_none()
             && plan.signals == serde_json::json!({}),
         "cross-sectional policies require daily rank",
     )?;

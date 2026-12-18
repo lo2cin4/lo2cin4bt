@@ -1,6 +1,6 @@
 //! Bind only schedule inputs. The hashed request retains its original template,
 //! resolved parameters and hash. Data pins, account terms and costs cannot vary.
-use super::cash_runtime_v230::portfolio::cash_sources::event_window;
+use super::cash_spot_runtime::portfolio::cash_sources::event_window;
 use super::{daily_schedules, monthly_allocation, EngineRuntimeError};
 use crate::config::WorkflowId;
 use crate::engine_request::{

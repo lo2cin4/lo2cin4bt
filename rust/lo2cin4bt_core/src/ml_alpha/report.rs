@@ -121,9 +121,9 @@ pub(super) fn selection_report(
         .collect::<Vec<_>>();
     let sharpes = trials
         .iter()
-        .map(|r| moments(r).map(|(m, s)| m / s))
+        .map(|r| moments(r).map(|m| m.sharpe))
         .collect::<Option<Vec<_>>>();
-    let variance = sharpes.and_then(|v| moments(&v)).map(|(_, s)| s * s);
+    let variance = sharpes.and_then(|v| moments(&v)).map(|m| m.sd * m.sd);
     let probabilities = trials
         .iter()
         .map(|r| psr(r, 0.).map(|p| 1. - p))

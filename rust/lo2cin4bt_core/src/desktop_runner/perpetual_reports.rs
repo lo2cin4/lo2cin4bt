@@ -161,9 +161,9 @@ impl Source<'_> {
             return Err("Benchmark account term or identity binding differs".into());
         }
         let reference = &native["artifacts"][VALUATIONS];
-        if !reference["row_count"]
+        if reference["row_count"]
             .as_u64()
-            .is_some_and(|count| count <= crate::perpetual_equity_report::MAX_VALUATIONS as u64)
+            .is_none_or(|count| count > crate::perpetual_equity_report::MAX_VALUATIONS as u64)
         {
             return Err("Benchmark valuation count exceeds report budget".into());
         }
@@ -545,8 +545,8 @@ impl Source<'_> {
                 )
                 .ok_or("Missing journal fill")?;
             if fill["order_id"] != raw["order_id"]
-                || fill["price_atoms"] != raw["price"].to_string()
-                || fill["quantity_atoms"] != raw["quantity"].to_string()
+                || fill["price_atoms"].as_str() != Some(raw["price"].to_string().as_str())
+                || fill["quantity_atoms"].as_str() != Some(raw["quantity"].to_string().as_str())
             {
                 return Err("Journal fill differs from display fill".into());
             }

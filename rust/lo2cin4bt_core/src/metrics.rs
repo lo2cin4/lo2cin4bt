@@ -8,6 +8,7 @@ use crate::computed_fields::returns::{
     annualized_return as centralized_annualized_return, excess_return, period_return_series,
     simple_return,
 };
+use crate::statistics::sample_moments_by;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MetricsBatchInput {
@@ -219,8 +220,9 @@ pub fn nav_performance(
     let annualized_return = centralized_annualized_return(total_return, years);
     let sqrt_time_unit = periods_per_year.sqrt();
     let rf_per_period = risk_free_rate / periods_per_year;
-    let std = sample_std(&returns);
+    let (mean, std) = return_moments(&returns);
     let downside_risk = calc_downside_risk(&returns, 0.0);
+    let annualized_ratio = |risk| safe_div(mean - rf_per_period, risk, f64::NAN) * sqrt_time_unit;
     let max_drawdown = nan_min(&drawdown);
     Ok(NavPerformance {
         total_return,
@@ -232,8 +234,8 @@ pub fn nav_performance(
         max_drawdown,
         average_drawdown: calc_average_drawdown(&drawdown),
         recovery_factor: safe_div(total_return, max_drawdown.abs(), f64::NAN),
-        sharpe: calc_sharpe(&returns, rf_per_period, sqrt_time_unit),
-        sortino: calc_sortino(&returns, rf_per_period, sqrt_time_unit),
+        sharpe: annualized_ratio(std),
+        sortino: annualized_ratio(downside_risk),
         calmar: safe_div(annualized_return, max_drawdown.abs(), f64::NAN),
         returns,
         drawdown,
@@ -713,20 +715,12 @@ fn calc_total_return(equity: &[f64]) -> f64 {
     simple_return(equity[equity.len() - 1], equity[0])
 }
 
+fn return_moments(values: &[f64]) -> (f64, f64) {
+    sample_moments_by(values.iter().copied(), |diff| diff * diff)
+}
+
 pub(crate) fn sample_std(values: &[f64]) -> f64 {
-    if values.len() < 2 {
-        return f64::NAN;
-    }
-    let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let variance = values
-        .iter()
-        .map(|value| {
-            let diff = value - mean;
-            diff * diff
-        })
-        .sum::<f64>()
-        / (values.len() - 1) as f64;
-    variance.sqrt()
+    return_moments(values).1
 }
 
 fn calc_annualized_std(std: f64, sqrt_time_unit: f64) -> f64 {
@@ -806,33 +800,6 @@ fn nan_min(values: &[f64]) -> f64 {
     min_value
 }
 
-fn calc_sharpe(returns: &[f64], rf_per_period: f64, sqrt_time_unit: f64) -> f64 {
-    if returns.len() < 2 {
-        return f64::NAN;
-    }
-    let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-    let std = sample_std(returns);
-    if std == 0.0 || std.is_nan() {
-        f64::NAN
-    } else {
-        ((mean - rf_per_period) / std) * sqrt_time_unit
-    }
-}
-
-fn calc_sortino(returns: &[f64], rf_per_period: f64, sqrt_time_unit: f64) -> f64 {
-    let mean = if returns.is_empty() {
-        f64::NAN
-    } else {
-        returns.iter().sum::<f64>() / returns.len() as f64
-    };
-    let downside = calc_downside_risk(returns, 0.0);
-    if downside == 0.0 || downside.is_nan() {
-        f64::NAN
-    } else {
-        ((mean - rf_per_period) / downside) * sqrt_time_unit
-    }
-}
-
 fn information_ratio(strategy_returns: &[f64], benchmark_returns: &[f64]) -> f64 {
     if strategy_returns.is_empty() || benchmark_returns.is_empty() {
         return f64::NAN;
@@ -901,6 +868,11 @@ fn safe_div(numerator: f64, denominator: f64, fallback: f64) -> f64 {
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
+
+    #[test]
+    fn return_dispersion_preserves_multiplication_rounding() {
+        assert_eq!(sample_std(&[0.0, 1.13, 0.11]).to_bits(), 0x3fe3_f04d_49d5_f465);
+    }
 
     #[test]
     fn metrics_reject_malformed_and_duplicate_candidate_identity() {

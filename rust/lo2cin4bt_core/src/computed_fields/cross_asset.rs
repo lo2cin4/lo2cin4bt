@@ -24,14 +24,16 @@ pub(crate) fn is_cross_asset(op: &str) -> bool {
     matches!(op, "cross_asset.ratio" | "cross_asset.spread")
 }
 
-pub(crate) fn validate(request: &crate::EngineRequestV2) -> Result<(), String> {
-    use crate::runtime_route::{classify_runtime_route, RuntimeRoute};
+pub(crate) fn validate(
+    request: &crate::EngineRequestV2,
+    route: crate::runtime_route::RuntimeRoute,
+) -> Result<(), String> {
+    use crate::runtime_route::RuntimeRoute;
     let plan = &request.strategy.decision_plan;
-    let route = classify_runtime_route(request).map_err(|e| format!("{e:?}"))?;
-    if !matches!(
+    if !(matches!(
         route,
         RuntimeRoute::DailyRank | RuntimeRoute::SingleAssetSignal
-    ) && !(route == RuntimeRoute::CalendarOverlay
+    ) || route == RuntimeRoute::CalendarOverlay
         && plan.rebalance.get("event_window").is_some())
     {
         return Err(

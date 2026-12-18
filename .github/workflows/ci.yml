@@ -24,6 +24,11 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
         run: cargo test --manifest-path rust/lo2cin4bt_core/Cargo.toml --locked
 
+      - name: Lint Rust core and all targets
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+        run: cargo clippy --manifest-path rust/lo2cin4bt_core/Cargo.toml --all-targets --offline --locked -- -D warnings
+
       # The desktop mixed-batch test needs an installed engine.
       - name: Build engine for desktop integration tests
         env:

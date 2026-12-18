@@ -4108,10 +4108,13 @@ fn c2_position_decision_next_open_batch_respects_distinct_source_domain_bundles(
         artifact_run_id: None,
     })
     .unwrap();
+    let engine_requests = vec![req_a, req_b];
+    let routes = compile_batch_routes(&engine_requests).unwrap();
     let batch = execute_runtime_engine_request_batch(RuntimeEngineRequestBatchExecutionInput {
-        engine_requests: vec![req_a, req_b],
+        engine_requests,
         market_data_bundle: bundle_long.clone(),
         source_domain: Some(RuntimeSourceDomainBatchContext {
+            routes,
             plan_keys: vec!["plan-long".to_string(), "plan-short".to_string()],
             bundles: BTreeMap::from([
                 ("plan-long".to_string(), bundle_long),

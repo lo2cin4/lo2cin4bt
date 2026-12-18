@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::engine_runtime::{
-    execute_engine_request_v3_retained_with_callbacks, EngineRequestExecutionV3Input,
+    execute_planned, EngineRequestExecutionV3Input,
     ResultMaterializationV1,
 };
 
@@ -110,7 +110,7 @@ fn measure_file(file: &mut File, canceled: &dyn Fn() -> bool) -> Result<(u64, St
     Ok((size, format!("sha256:{:x}", hash.finalize())))
 }
 
-pub(super) fn one<'a>(values: &'a [Value], matches: impl Fn(&Value) -> bool) -> Result<&'a Value, String> {
+pub(super) fn one(values: &[Value], matches: impl Fn(&Value) -> bool) -> Result<&Value, String> {
     let mut found = values.iter().filter(|v| matches(v));
     let first = found.next().ok_or("Required replay evidence is missing")?;
     if found.next().is_some() {
@@ -315,7 +315,7 @@ pub(crate) fn run(
     }
     let binary = std::env::current_exe().map_err(err)?;
     let (_, binary_hash) = measure(&binary, canceled)?;
-    if entry["immutable_provenance"]["native_sha256"] != &binary_hash["sha256:".len()..] {
+    if entry["immutable_provenance"]["native_sha256"] != binary_hash["sha256:".len()..] {
         return Err(
             "compatible_engine_unavailable: original native binary identity is unavailable".into(),
         );
@@ -359,7 +359,7 @@ pub(crate) fn run(
         "engine_request":request,"market_data_bundle":manifest,"market_data_bundle_root":manifest_path.parent(),
         "artifact_output_dir":output,"artifact_run_id":original["run_id"],
     })).map_err(err)?;
-    crate::preflight::execution_guard(&input.engine_request, &input.market_data_bundle, None)
+    let plan = crate::preflight::execution_guard(&input.engine_request, &input.market_data_bundle, None)
         .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
     fs::create_dir_all(output.parent().unwrap()).map_err(err)?;
     fs::create_dir(&output).map_err(err)?;
@@ -368,8 +368,9 @@ pub(crate) fn run(
             "replay_engine",
             "Materializing selected candidate through the original Rust engine",
         );
-        let envelope = execute_engine_request_v3_retained_with_callbacks(
+        let envelope = execute_planned(
             input,
+            plan,
             ResultMaterializationV1::Full,
             canceled,
             &|event| {

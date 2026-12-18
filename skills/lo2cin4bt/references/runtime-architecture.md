@@ -259,7 +259,10 @@ to inspect the requested capability and required evidence.
 The Rust service accepts
 `prepare` with `request` and `rules_version` before acquisition. It returns the route,
 request digest, required evidence, capability summary and a deterministic plan hash.
-`rust/lo2cin4bt_core/src/runtime_route.rs::classify_runtime_route` owns route selection.
+`rust/lo2cin4bt_core/src/runtime_route.rs` owns route selection. Preflight passes
+one `CompiledRoutePlan` per candidate to the engine after checking the seal.
+Direct Rust execution uses the same resolver. Only the route name is serialized
+in the preflight `route` field.
 After acquisition, `bind_sealed` takes that plan hash, the original request and options,
 the sealed manifest and its bundle root. It checks request identity and reads the sealed
 evidence. Both commands use the existing local `engine_service_cli` transport. Failures

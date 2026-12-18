@@ -133,10 +133,10 @@ impl Cash<'_> {
             || artifact["sha256"] != hash(record)?
             || artifact["manifest_sha256"]
                 != hash(src.record("cash_valuation_series_manifest.v1")?)?
-            || artifact["row_count"] != total.to_string()
+            || artifact["row_count"].as_str() != Some(total.to_string().as_str())
             || body["observed_mark_count"] != artifact["row_count"]
             || manifest["observed_mark_count"] != total
-            || body["expected_mark_count"] != manifest["expected_mark_count"].to_string()
+            || body["expected_mark_count"].as_str() != Some(manifest["expected_mark_count"].to_string().as_str())
             || body["candidate_id"] != src.candidate
             || body["terminal_liquidation"] != false
             || body["performance_claims"] != false

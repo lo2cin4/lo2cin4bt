@@ -52,12 +52,12 @@ pub(super) fn evaluate_bar_decisions(
     dates: &crate::computed_fields::DateView<'_>,
     first: usize,
 ) -> Result<(Vec<PerpetualBarIntent>, Option<usize>), EngineRuntimeError> {
-    validate_timeline_actions(request)?;
-    if classify_route(request).map_err(|e|invalid(&format!("{e:?}")))?==RuntimeRoute::FixedAllocation {
+    let route = validate_timeline_actions(request, None)?;
+    if route == RuntimeRoute::FixedAllocation {
         let target=initial_hold_target(&request.strategy.decision_plan.allocation,&request.strategy.decision_plan.rebalance,&request.simulation.fill_model["actions"],&request.data_requirements.symbols,first,close.len())?;
         return Ok((vec![target], None));
     }
-    if classify_route(request).map_err(|e| invalid(&format!("{e:?}")))? == RuntimeRoute::PositionDecisionNextOpen {
+    if route == RuntimeRoute::PositionDecisionNextOpen {
         let series = super::position_decision::prepare_position_target_series_with_dates(
             request, close, market, dates, first,
         )?;
@@ -120,7 +120,10 @@ fn signed_weight(request: &EngineRequestV2, value: &Value) -> Result<ExactWeight
     Ok(weight)
 }
 
-pub(crate) fn validate_timeline_actions(request:&EngineRequestV2)->Result<(),EngineRuntimeError> {
+pub(crate) fn validate_timeline_actions(
+    request: &EngineRequestV2,
+    compiled: Option<RuntimeRoute>,
+) -> Result<RuntimeRoute, EngineRuntimeError> {
     let fill=&request.simulation.fill_model;
     if fill.get("adjacent_bar_boundary").is_some_and(|value| !matches!(value.as_str(), Some("strict_gap" | "close_to_next_open_proxy"))) {
         return Err(invalid("unsupported adjacent_bar_boundary"));
@@ -129,7 +132,11 @@ pub(crate) fn validate_timeline_actions(request:&EngineRequestV2)->Result<(),Eng
     if fill.get("position_policy").and_then(Value::as_object).is_none_or(|m|m.len()!=1 || !m.contains_key("on_entry_signal_while_holding")) {return Err(invalid("unknown holding policy field"));}
     let policy=fill.pointer("/position_policy/on_entry_signal_while_holding").and_then(Value::as_str);
     if request.data_requirements.symbols.len() != 1 {return Err(invalid("one instrument required"));}
-    match classify_route(request).map_err(|e|invalid(&format!("{e:?}")))? {
+    let route = match compiled {
+        Some(route) => route,
+        None => classify_route(request).map_err(|e| invalid(&format!("{e:?}")))?,
+    };
+    match route {
         RuntimeRoute::PositionDecisionNextOpen if policy==Some("ignore_new_signal") => {
             validate_position_decision_next_open_actions(request)?;
             for key in ["long_weight", "short_weight", "flat_weight"] {
@@ -164,7 +171,7 @@ pub(crate) fn validate_timeline_actions(request:&EngineRequestV2)->Result<(),Eng
         },
         _ => return Err(invalid("unsupported v2 timeline route")),
     }
-    Ok(())
+    Ok(route)
 }
 
 fn initial_hold_target(allocation:&Value,rebalance:&Value,actions:&Value,symbols:&[String],first:usize,len:usize)->Result<PerpetualBarIntent,EngineRuntimeError> {

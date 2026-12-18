@@ -13,7 +13,7 @@ use crate::desktop_runner::backtest::publication::{storage_id, WfaWindow};
 use sha2::{Digest, Sha256};
 use crate::engine_request::EngineRequestV2;
 use crate::engine_runtime::{
-    execute_engine_request_v3_with_callbacks, EngineRequestExecutionV3Input,
+    execute_planned, EngineRequestExecutionV3Input, ResultMaterializationV1,
 };
 use crate::metrics::{run_metrics_batch, MetricsBatchInput};
 use crate::wfa_planner::{self, Timeline};
@@ -329,7 +329,7 @@ impl Sessions {
             _ => 0,
         };
         let decision_minutes = minutes(&unit) * step;
-        if decision_minutes > 0 {
+        if let Some(decision_minutes) = std::num::NonZeroUsize::new(decision_minutes) {
             let execution = &manifest["execution_stream"]["bar_spec"];
             let execution_minutes = minutes(&mode(&execution["unit"]))
                 * execution["step"].as_u64().unwrap_or(1) as usize;
@@ -347,8 +347,11 @@ impl Sessions {
                     return Err("WFA execution session has unaligned symbols".into());
                 }
                 let minutes = *count / symbols * execution_minutes;
-                *count = minutes / decision_minutes
-                    + usize::from(emit && minutes % decision_minutes != 0);
+                *count = if emit {
+                    minutes.div_ceil(decision_minutes.get())
+                } else {
+                    minutes / decision_minutes
+                };
             }
         } else {
             counts.fill(1);
@@ -526,7 +529,7 @@ impl WindowRunner<'_> {
             .map(|dir| dir.to_string_lossy().into_owned());
         let typed: EngineRequestV2 =
             serde_json::from_value(request.clone()).map_err(|error| error.to_string())?;
-        crate::preflight::execution_guard(&typed, &self.bundle, None)
+        let plan = crate::preflight::execution_guard(&typed, &self.bundle, None)
             .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
 
         let storage = account.then(|| storage_id(&request_id));
@@ -537,7 +540,7 @@ impl WindowRunner<'_> {
                 storage.as_deref().unwrap(), self.canceled, &|_| {}, Some(self.progress),
             )
         } else {
-            execute_engine_request_v3_with_callbacks(
+            execute_planned(
                 EngineRequestExecutionV3Input {
                     engine_request: typed,
                     market_data_bundle: self.bundle.clone(),
@@ -545,6 +548,8 @@ impl WindowRunner<'_> {
                     artifact_output_dir: target.clone(),
                     artifact_run_id: storage,
                 },
+                plan,
+                ResultMaterializationV1::Full,
                 self.canceled,
                 self.progress,
             )

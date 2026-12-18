@@ -2,7 +2,7 @@
 //! Bailey & López de Prado, The Deflated Sharpe Ratio, equations 1 and 6.
 //! Bailey et al., The Probability of Backtest Overfitting, section 2.2.
 use super::cv::combinations;
-use crate::statistics::{average_ranks, standardized_moment};
+use crate::statistics::{average_ranks, sample_moments, standardized_moment};
 use std::f64::consts::{E, TAU};
 
 // Normal survival function for x >= 0. Use the integral's positive-term
@@ -43,17 +43,27 @@ fn upper_quantile(p: f64) -> f64 {
     (lo + hi) * 0.5
 }
 
-pub(super) fn moments(returns: &[f64]) -> Option<(f64, f64)> {
+pub(super) struct SharpeMoments {
+    mean: f64,
+    pub sd: f64,
+    pub sharpe: f64,
+}
+
+pub(super) fn moments(returns: &[f64]) -> Option<SharpeMoments> {
     if returns.len() < 2
         || returns.iter().any(|r| !r.is_finite())
         || returns.iter().all(|r| *r == returns[0])
     {
         return None;
     }
-    let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-    let ss = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>();
-    let sd = (ss / (returns.len() - 1) as f64).sqrt();
-    (sd.is_finite() && sd > 0. && (mean / sd).is_finite()).then_some((mean, sd))
+    let (mean, sd) = sample_moments(returns.iter().copied());
+    if !sd.is_finite() || sd <= 0. {
+        return None;
+    }
+    let sharpe = mean / sd;
+    sharpe
+        .is_finite()
+        .then_some(SharpeMoments { mean, sd, sharpe })
 }
 
 /// Excess returns and hurdle are per observation (unannualized). Use the
@@ -63,9 +73,12 @@ pub fn psr(returns: &[f64], benchmark: f64) -> Option<f64> {
     if returns.len() < 4 || !benchmark.is_finite() {
         return None;
     }
-    let (mean, sd) = moments(returns)?;
+    let SharpeMoments {
+        mean,
+        sd,
+        sharpe: sr,
+    } = moments(returns)?;
     let n = returns.len() as f64;
-    let sr = mean / sd;
     let sigma = sd * ((n - 1.) / n).sqrt();
     let skew = standardized_moment(returns, mean, sigma, 3);
     let kurt = standardized_moment(returns, mean, sigma, 4);
@@ -128,10 +141,7 @@ pub fn cscv_pbo(returns: &[Vec<f64>], blocks: usize) -> Option<f64> {
         }
         let scores = |cols: Vec<Vec<f64>>| {
             cols.into_iter()
-                .map(|col| {
-                    let (mean, sd) = moments(&col)?;
-                    Some(mean / sd)
-                })
+                .map(|col| moments(&col).map(|m| m.sharpe))
                 .collect::<Option<Vec<_>>>()
         };
         let is = scores(train)?;
@@ -165,4 +175,22 @@ pub fn fdr_bh(p: &[f64]) -> Option<Vec<f64>> {
         q[index] = bound;
     }
     Some(q)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_observation_sharpe_keeps_sample_dispersion_and_exact_returns() {
+        let returns = [0.001, 0.025, -0.003, -0.007, 0.012];
+        let result = moments(&returns).unwrap();
+        assert_eq!(result.sd.to_bits(), 0x3f8a_8780_c393_902b);
+        assert_eq!(
+            result.sd.to_bits(),
+            crate::metrics::sample_std(&returns).to_bits()
+        );
+        assert_eq!(result.sharpe.to_bits(), 0x3fdb_aaea_109f_14fb);
+        assert!(moments(&[0.1; 3]).is_none());
+    }
 }

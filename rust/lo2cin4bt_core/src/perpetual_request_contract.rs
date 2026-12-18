@@ -101,7 +101,10 @@ pub(crate) fn prepare_with_control(
     )
 }
 
-pub(crate) fn validate_binding(request: &EngineRequestV2) -> Result<(), ConfigError> {
+pub(crate) fn validate_binding(
+    request: &EngineRequestV2,
+    route: Option<crate::runtime_route::RuntimeRoute>,
+) -> Result<(), ConfigError> {
     let fail =
         |message: &str| ConfigError::InvalidEngineRequest(format!("perpetual_request: {message}"));
     let simulation = &request.simulation;
@@ -160,7 +163,7 @@ pub(crate) fn validate_binding(request: &EngineRequestV2) -> Result<(), ConfigEr
             "legacy fees, margin, price, liquidity or GTC must not be silently ignored",
         ));
     }
-    crate::engine_runtime::validate_perpetual_timeline_actions(request).map_err(|e| fail(&e.to_string()))?;
+    crate::engine_runtime::validate_perpetual_timeline_actions(request, route).map_err(|e| fail(&e.to_string()))?;
     let risk = simulation
         .risk
         .as_object()

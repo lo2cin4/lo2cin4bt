@@ -13,6 +13,7 @@ fn invalid(message: &str) -> EngineRuntimeError {
 
 pub(super) fn execute(
     input: EngineRequestBatchExecutionV3Input,
+    plans: &[CompiledRoutePlan],
     request_id: &str,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -116,7 +117,7 @@ pub(super) fn execute(
         };
         if summary_only {
             request
-                .validate_v3_preparation()
+                .validate_v3_with_plan(plans[index])
                 .map_err(runtime_request_error)?;
             let mut result = crate::perpetual_result_artifacts::execute_summary_with_observer(
                 request,
@@ -136,7 +137,7 @@ pub(super) fn execute(
             )?;
             Ok(result)
         } else {
-            crate::engine_runtime::execute_engine_request_v3_with_callbacks(
+            execute_planned(
                 EngineRequestExecutionV3Input {
                     engine_request: request.clone(),
                     market_data_bundle: input.market_data_bundle.clone(),
@@ -144,6 +145,8 @@ pub(super) fn execute(
                     artifact_output_dir: Some(batch_root_text.clone()),
                     artifact_run_id: Some(candidate_run_id.clone()),
                 },
+                plans[index],
+                ResultMaterializationV1::Full,
                 canceled,
                 &|mut value| {
                     value["request_id"] = json!(request_id);

@@ -158,6 +158,33 @@ fn account_requests() -> Vec<Value> {
 }
 
 #[test]
+fn prepared_dispatch_matches_direct_execution_and_keeps_the_wire_route() {
+    let options = Options {
+        admission_intent: AdmissionIntent::CompatibilityVerification,
+        ..Options::default()
+    };
+    for raw in account_requests() {
+        let (request, plan) = plan_for(raw, RULES_VERSION, &options).unwrap();
+        let direct = CompiledRoutePlan::compile(&request).unwrap();
+        assert_eq!(plan.compiled, direct);
+        assert_eq!(json!(plan)["route"], json!(direct.route));
+        assert!(json!(plan).get("compiled").is_none());
+        match direct.cash {
+            Some(CashSchema::StockMargin) => {
+                assert!(direct.uses_cash_portfolio());
+                assert!(direct.capture_cash_evidence(false, false));
+                assert_eq!(plan.capability_summary["account_model"], "stock_margin");
+            }
+            Some(CashSchema::Scheduled | CashSchema::NextOpen) => {
+                assert_eq!(plan.capability_summary["account_model"], "cash_spot");
+            }
+            None => assert!(!direct.capture_cash_evidence(true, true)),
+            _ => panic!("legacy cash adapters cannot pass preflight"),
+        }
+    }
+}
+
+#[test]
 fn native_prepare_covers_account_models_and_wave_operations() {
     let requests = account_requests();
     let mut accounts = std::collections::BTreeSet::new();

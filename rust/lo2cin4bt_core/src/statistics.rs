@@ -2,6 +2,32 @@
 //! and strategy composition. Inputs are observations, never NAV levels unless
 //! the caller explicitly requests a NAV diagnostic.
 
+pub(crate) mod linear_algebra;
+
+/// Two-pass sample moments in observation order, including for sparse rows.
+/// A singleton has a mean but no sample standard deviation.
+pub(crate) fn sample_moments(values: impl ExactSizeIterator<Item = f64> + Clone) -> (f64, f64) {
+    sample_moments_by(values, |diff| diff.powi(2))
+}
+
+// On Windows even squaring with powi(2) can round differently from
+// multiplication. Preserve the original operation at each call site.
+pub(crate) fn sample_moments_by(
+    values: impl ExactSizeIterator<Item = f64> + Clone,
+    square: impl Fn(f64) -> f64,
+) -> (f64, f64) {
+    let n = values.len();
+    if n == 0 {
+        return (f64::NAN, f64::NAN);
+    }
+    let mean = values.clone().sum::<f64>() / n as f64;
+    if n == 1 {
+        return (mean, f64::NAN);
+    }
+    let ss = values.map(|x| square(x - mean)).sum::<f64>();
+    (mean, (ss / (n - 1) as f64).sqrt())
+}
+
 pub fn correlation(left: &[f64], right: &[f64]) -> Option<f64> {
     if left.len() != right.len()
         || left.len() < 2
@@ -27,23 +53,63 @@ pub fn correlation(left: &[f64], right: &[f64]) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-pub fn average_ranks(values: &[f64]) -> Vec<f64> {
-    let mut order: Vec<usize> = (0..values.len()).collect();
-    order.sort_by(|a, b| values[*a].total_cmp(&values[*b]));
-    let mut ranks = vec![0.0; values.len()];
-    let mut start = 0;
-    while start < order.len() {
-        let mut end = start + 1;
-        while end < order.len() && values[order[end]] == values[order[start]] {
-            end += 1;
+#[derive(Clone, Copy)]
+pub(crate) enum RankMethod {
+    Average,
+    Dense,
+    Ordinal,
+}
+
+/// Write one-based ranks only at the supplied indices, retaining input order
+/// for ordinal ties. Statistical ranks tie signed zeros, while cross-sectional
+/// operations use total ordering for both sorting and grouping.
+pub(crate) fn rank_into(
+    values: &[f64],
+    order: &mut [usize],
+    ascending: bool,
+    method: RankMethod,
+    tied: impl Fn(f64, f64) -> bool,
+    ranks: &mut [f64],
+) {
+    order.sort_by(|&i, &j| {
+        let cmp = values[i].total_cmp(&values[j]);
+        if ascending {
+            cmp
+        } else {
+            cmp.reverse()
         }
-        let rank = (start + end - 1) as f64 / 2.0 + 1.0;
-        for &index in &order[start..end] {
-            ranks[index] = rank;
+    });
+    let groups = order.chunk_by(|&i, &j| tied(values[i], values[j]));
+    let mut start = 0;
+    for (dense, group) in groups.enumerate() {
+        let end = start + group.len();
+        for (ordinal, &index) in group.iter().enumerate() {
+            ranks[index] = match method {
+                RankMethod::Average => (start + end - 1) as f64 / 2.0 + 1.0,
+                RankMethod::Dense => dense as f64 + 1.0,
+                RankMethod::Ordinal => start as f64 + 1.0 + ordinal as f64,
+            };
         }
         start = end;
     }
+}
+
+pub fn average_ranks(values: &[f64]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    let mut ranks = vec![0.0; values.len()];
+    rank_into(
+        values,
+        &mut order,
+        true,
+        RankMethod::Average,
+        |x, y| x == y,
+        &mut ranks,
+    );
     ranks
+}
+
+pub(crate) fn spearman(x: &[f64], y: &[f64]) -> Option<f64> {
+    correlation(&average_ranks(x), &average_ranks(y))
 }
 
 pub fn standardized_moment(values: &[f64], average: f64, std: f64, order: i32) -> f64 {
@@ -125,7 +191,9 @@ pub fn rolling_correlation(left: &[f64], right: &[f64], window: usize) -> Vec<Op
 
 /// Saved-account tail convention: sorted nearest rank ceil(p*N), no interpolation.
 pub fn nearest_rank(values: &[f64], probability: f64) -> f64 {
-    if values.is_empty() { return f64::NAN; }
+    if values.is_empty() {
+        return f64::NAN;
+    }
     let rank = ((values.len() as f64 * probability.clamp(0.0, 1.0)).ceil() as usize).max(1);
     values[rank - 1]
 }

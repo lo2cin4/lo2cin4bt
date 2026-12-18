@@ -172,7 +172,7 @@ pub(super) fn materialize(
         .pred_opt()
         .ok_or("invalid end")?;
     let sessions = static_sessions_in_range(
-        cal.clone(),
+        cal,
         crate::exchange_calendar::parse_strict_iso_date(start).map_err(|e| e.to_string())?,
         last,
     )

@@ -30,11 +30,15 @@ pub(super) fn execute_runtime_engine_request_batch_with_control(
             "engine_requests must not be empty".to_string(),
         ));
     }
-    let routes = input
-        .engine_requests
-        .iter()
-        .map(classify_runtime_route)
-        .collect::<Result<Vec<_>, _>>()?;
+    let direct;
+    let plans = match &input.source_domain {
+        Some(context) => &context.routes,
+        None => {
+            direct = compile_batch_routes(&input.engine_requests)?;
+            &direct
+        }
+    };
+    let routes: Vec<_> = plans.iter().map(|p| p.route).collect();
     validate_managed_artifact_run_id(
         input.artifact_output_dir.as_deref(),
         input.artifact_run_id.as_deref(),
@@ -129,7 +133,7 @@ pub(super) fn execute_runtime_engine_request_batch_with_control(
             })
             .transpose()?
             .unwrap_or_else(|| input.market_data_bundle.clone());
-        let result = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+        let result = execute_runtime_route(plans[index], RuntimeEngineRequestExecutionInput {
             engine_request,
             market_data_bundle,
             artifact_output_dir: input.artifact_output_dir.clone(),
@@ -268,7 +272,7 @@ pub(super) fn validate_batch_bundle_and_requests_with_control(
                     .and_then(|key| context.bundles.get(key))
             })
             .unwrap_or(&input.market_data_bundle);
-        validate_runtime_request_for_bundle(request, candidate_bundle)?;
+        validate_planned_request_for_bundle(request, candidate_bundle, input.route_plan(index)?)?;
         if request.data_requirements.symbols != candidate_bundle.symbols {
             return Err(EngineRuntimeError::InvalidBundle(
                 "bundle symbols do not match EngineRequest batch".to_string(),
@@ -321,18 +325,28 @@ pub(super) fn identical_timeline_config(
     Ok(config)
 }
 
-pub(super) fn validate_runtime_request_for_bundle(
+impl RuntimeEngineRequestBatchExecutionInput {
+    pub(super) fn route_plan(&self, index: usize) -> Result<CompiledRoutePlan, EngineRuntimeError> {
+        match &self.source_domain {
+            Some(context) => Ok(context.routes[index]),
+            None => compile_route(&self.engine_requests[index]),
+        }
+    }
+}
+
+pub(super) fn validate_planned_request_for_bundle(
     request: &EngineRequestV2,
     bundle: &RuntimeMarketDataBundle,
+    plan: CompiledRoutePlan,
 ) -> Result<(), EngineRuntimeError> {
     if request.data_requirements.symbols != bundle.symbols {
         return Err(EngineRuntimeError::InvalidBundle("bundle symbols do not match EngineRequest".into()));
     }
     if crate::engine_request::v3_deferred_reference_dependency_fields(request).is_empty() {
-        request.validate().map_err(runtime_request_error)
+        request.validate_with_plan(plan).map_err(runtime_request_error)
     } else {
         request
-            .validate_v3_preparation()
+            .validate_v3_with_plan(plan)
             .map_err(runtime_request_error)?;
         bundle
             .verify_sealed_pre_session_proof(request)
@@ -343,6 +357,7 @@ pub(super) fn validate_runtime_request_for_bundle(
 /// Batch coordination only. Each account is executed by the existing single-request route.
 pub(super) fn execute_cash_quantity_batch(
     input: EngineRequestBatchExecutionV3Input,
+    plans: &[CompiledRoutePlan],
     request_id: &str,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -353,14 +368,15 @@ pub(super) fn execute_cash_quantity_batch(
     let mut candidates = BTreeSet::new();
     let mut paths = BTreeSet::new();
     let first = input.engine_requests.first().ok_or_else(|| EngineRuntimeError::InvalidRequest("cash batch requires requests".into()))?;
-    for request in &input.engine_requests {
+    for (request, plan) in input.engine_requests.iter().zip(plans) {
         // This is request-only admission. Each execution verifies the proof from its sealed bundle.
-        request.validate_v3_preparation().map_err(runtime_request_error)?;
+        request.validate_v3_with_plan(*plan).map_err(runtime_request_error)?;
         let validation_window = matches!(request.workflow.workflow_id, crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)
             && matches!(request.workflow.run_scope, crate::engine_request::RunScopeId::ValidationTrainWindow | crate::engine_request::RunScopeId::ValidationTestWindow)
             && request.workflow.window.is_some()
             && input.result_materialization == ResultMaterializationV1::Full
-            && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| matches!(c["schema_version"].as_str(), Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5")) || (c["schema_version"] == "cash_quantity_execution.v3" && c["execution_timing"]["mode"] == "next_bar_open_proxy" && crate::runtime_route::is_single_asset_signal_request(request)))
+            && (matches!(plan.cash, Some(CashSchema::Scheduled | CashSchema::StockMargin))
+                || plan.next_open_signal())
             && request.workflow.workflow_id == first.workflow.workflow_id
             && request.workflow.run_scope == first.workflow.run_scope
             && request.workflow.window == first.workflow.window
@@ -397,7 +413,7 @@ pub(super) fn execute_cash_quantity_batch(
     let mut results = Vec::with_capacity(total);
     let reuse_source = input.market_data_bundle.execution_stream.account_inputs.is_none()
         && input.result_materialization == ResultMaterializationV1::Full
-        && input.engine_requests.iter().all(|request|
+        && input.engine_requests.iter().zip(plans).all(|(request, plan)|
             (request.workflow.run_scope == crate::engine_request::RunScopeId::Single
                 || (request.workflow.workflow_id == crate::config::WorkflowId::WalkForwardAnalysis
                     && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow))
@@ -407,15 +423,10 @@ pub(super) fn execute_cash_quantity_batch(
             && request.strategy.stream_binding == first.strategy.stream_binding
             && request.simulation.risk.get("requires_previous_source_session_proof")
                 == first.simulation.risk.get("requires_previous_source_session_proof")
-            && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| {
-                let compatible = (c["schema_version"] == "cash_quantity_execution.v3"
-                    && c["execution_timing"]["mode"] == "next_bar_open_proxy"
-                    && crate::runtime_route::is_single_asset_signal_request(request))
-                    || (c["schema_version"] == "cash_quantity_execution.v4"
-                        && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow
-                        && classify_runtime_route(request).is_ok_and(|route| route == RuntimeRoute::CalendarSameSession));
-                compatible && Some(c) == first.simulation.cash_quantity_capability.as_ref()
-            }));
+            && (plan.next_open_signal()
+                || plan.scheduled_session()
+                    && request.workflow.run_scope == crate::engine_request::RunScopeId::ValidationTrainWindow)
+            && request.simulation.cash_quantity_capability == first.simulation.cash_quantity_capability);
     // Only small, concrete matrix requests may reuse data across transport calls.
     // The same source manifest and every underlying file are rehashed on each hit.
     let memo_key = if reuse_source
@@ -451,7 +462,7 @@ pub(super) fn execute_cash_quantity_batch(
                 artifact_output_dir: input.artifact_output_dir.clone(),
                 artifact_run_id: storage.get(&request.strategy.strategy_id).cloned(),
             },
-            input.result_materialization, canceled, &candidate_progress, prepared,
+            plans[index], input.result_materialization, canceled, &candidate_progress, prepared,
         )
     };
     let mut accept = |index: usize, result| {

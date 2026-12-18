@@ -1,5 +1,5 @@
 //! Settlement provenance and one-shot reinvestment decisions; cash is credited only by the reducer.
-use super::cash_runtime_v230::CashEvidenceRow;
+use super::cash_spot_runtime::CashEvidenceRow;
 use crate::cash_execution_matcher::{
     DeterministicExecutionCost, EventKey, ExecutionMatcher, ExplicitOrderIntent, ReferenceQuote,
     TimeInForce,

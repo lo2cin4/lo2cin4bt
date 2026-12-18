@@ -17,9 +17,9 @@ pub(super) fn execute_daily_rank_request_batch(
     })?;
     let expected_config = serde_json::to_value(accounting_config(first_request)?)
         .map_err(|error| EngineRuntimeError::InvalidRequest(error.to_string()))?;
-    for request in &input.engine_requests {
+    for (index, request) in input.engine_requests.iter().enumerate() {
         control.check_canceled()?;
-        validate_runtime_request_for_bundle(request, &input.market_data_bundle)?;
+        validate_planned_request_for_bundle(request, &input.market_data_bundle, input.route_plan(index)?)?;
         if request.data_requirements.symbols != input.market_data_bundle.symbols {
             return Err(EngineRuntimeError::InvalidBundle(
                 "bundle symbols do not match EngineRequest batch".to_string(),

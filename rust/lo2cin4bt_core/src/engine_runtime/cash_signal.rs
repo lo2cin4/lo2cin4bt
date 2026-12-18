@@ -134,6 +134,10 @@ fn has_timer(value: &Value) -> bool {
 impl Policy {
     // Called by EngineRequest validation for both static preparation and execution.
     pub(crate) fn parse(request: &EngineRequestV2) -> Result<Self, String> {
+        Self::for_route(request, CompiledRoutePlan::compile(request).ok())
+    }
+
+    pub(crate) fn for_route(request: &EngineRequestV2, compiled: Option<CompiledRoutePlan>) -> Result<Self, String> {
         let plan = &request.strategy.decision_plan;
         let signals = &plan.signals;
         let fill = &request.simulation.fill_model;
@@ -144,12 +148,9 @@ impl Policy {
         let timer = signals["exit"]["op"] == "position.hold_sessions";
         let extend = policy["on_entry_signal_while_holding"] == "extend_hold";
         let cap = request.simulation.cash_quantity_capability.as_ref();
-        let v3 = cap.is_some_and(|c| {
-            c["schema_version"] == "cash_quantity_execution.v3"
-                && c["execution_timing"]["mode"] == "next_bar_open_proxy"
-        });
-        let portfolio = is_single_asset_signal_request(request)
-            && cap.is_some_and(|c| c["schema_version"] == "cash_quantity_execution.v4");
+        let signal_route = compiled.is_some_and(|p| p.route == RuntimeRoute::SingleAssetSignal);
+        let v3 = compiled.is_some_and(CompiledRoutePlan::next_open_signal);
+        let portfolio = signal_route && compiled.is_some_and(|p| p.cash == Some(CashSchema::Scheduled));
         let binding = &request.strategy.stream_binding;
         let clock = &request.data_requirements.bar_time;
         let decision = clock
@@ -199,7 +200,7 @@ impl Policy {
             && explicit.is_none()
             && min_hold.is_none()
             && !stateful
-            && !(is_single_asset_signal_request(request)
+            && !(signal_route
                 && signals.get("conflict_policy").is_some())
         {
             return Ok(Self::default());
@@ -207,7 +208,7 @@ impl Policy {
         if !(portfolio || v3 && request.data_requirements.symbols.len() == 1)
             || request.simulation.account.account_type != AccountType::Cash
             || request.simulation.account.balance_mode != BalanceMode::Cash
-            || classify_route(request) != Ok(RuntimeRoute::SingleAssetSignal)
+            || !signal_route
             || request.strategy.strategy_profile_id
                 != crate::config::StrategyProfileId::SelectionTimingPortfolio
         {

@@ -4,7 +4,7 @@ use crate::runtime_coverage::{
     run_market_data_bundle_v3_coverage_probe, MarketDataBundleV3CoverageProbeInput,
 };
 use crate::{
-    execute_engine_request_batch_v3_with_callbacks,
+    engine_runtime::execute_planned_batch,
     materialize_execution_timeline_from_ingress, preflight_metrics_parquet,
     project_backtest_detail_bundle, project_plot_bundle,
     run_accounting, run_binance_market_data_ingress, run_binance_market_data_ingress_multi,
@@ -633,9 +633,9 @@ where
                             Err(e)=>identity.failure("invalid_request",e.to_string()),
                             Ok(a)=>match crate::preflight::execution_guard(&input.engine_request,&input.market_data_bundle,a.as_ref()) {
                                 Err(d)=>identity.diagnostic(d),
-                                Ok(())=>identity.runtime_result_or_failure(
-                                crate::engine_runtime::execute_engine_request_v3_retained_with_callbacks(
-                                    input,mode,&should_cancel,&|value|progress(identity.progress(value)))),
+                                Ok(plan)=>identity.runtime_result_or_failure(
+                                crate::engine_runtime::execute_planned(
+                                    input,plan,mode,&should_cancel,&|value|progress(identity.progress(value)))),
                             },
                             },
                         }
@@ -663,11 +663,12 @@ where
                         Ok(input) => match admissions {
                             Err(e)=>identity.failure("invalid_request",e.to_string()),
                             Ok(Some(ref values)) if values.len()!=input.engine_requests.len()=>identity.failure("invalid_request","one admission is required for each candidate".into()),
-                            Ok(values)=>match input.engine_requests.iter().enumerate().try_for_each(|(i,request)|crate::preflight::execution_guard(request,&input.market_data_bundle,values.as_ref().map(|v|&v[i]))) {
+                            Ok(values)=>match input.engine_requests.iter().enumerate().map(|(i,request)|crate::preflight::execution_guard(request,&input.market_data_bundle,values.as_ref().map(|v|&v[i]))).collect::<Result<Vec<_>,_>>() {
                                 Err(d)=>identity.diagnostic(d),
-                                Ok(())=>identity
-                            .runtime_result_or_failure(execute_engine_request_batch_v3_with_callbacks(
+                                Ok(plans)=>identity
+                            .runtime_result_or_failure(execute_planned_batch(
                                 input,
+                                plans,
                                 &identity.request_id,
                                 &should_cancel,
                                 &|value| progress(identity.progress(value)),

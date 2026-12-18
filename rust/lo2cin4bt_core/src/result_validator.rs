@@ -331,7 +331,11 @@ pub(crate) fn validate_cash_account_projection<'a>(
                         let selection=target.and_then(|t|t.get("selection")).ok_or_else(||ResultValidationError("missing tranche source".into()))?;
                         let gross=price_quantity_to_money(price,quantity,&config.scales).map_err(cash_validation_error)?;
                         book.fill(&source.session_label,open_fill,&config.identity.instrument,selection,
-                            if side==Side::Buy {quantity} else {-quantity},gross,fee).map_err(cash_validation_error)?;
+                            crate::execution_policy::tranches::Fill {
+                                delta: if side == Side::Buy { quantity } else { -quantity },
+                                gross,
+                                fee,
+                            }).map_err(cash_validation_error)?;
                     }
                     if price != expected_price
                         || fee != crate::cash_execution_matcher::fill_fee(price, quantity, &config.scales, &cost.fee).map_err(cash_validation_error)? {

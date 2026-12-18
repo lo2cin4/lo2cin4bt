@@ -4,7 +4,7 @@ use crate::config::ConfigError;
 use crate::engine_request::{BalanceMode, EngineRequestV2};
 use crate::market_data_kernel::{MarketDataBundleV3, MarketDataBundleV3ReplayInput};
 use crate::runtime_market_data_view::{validate_v3_reference_identity_binding, RuntimeMarketDataBundle};
-use crate::runtime_route::{classify_runtime_route, RuntimeRoute, RuntimeRouteError};
+use crate::runtime_route::{CashSchema, CompiledRoutePlan, RuntimeRoute, RuntimeRouteError};
 mod capabilities;
 mod sealed_bundle_reuse;
 pub(crate) use sealed_bundle_reuse::SealedBundleReuse;
@@ -59,7 +59,8 @@ impl From<crate::engine_runtime::weight_schedule::ScheduleError> for Diagnostic 
 pub struct ValidatedPlan {
     pub rules_version: &'static str,
     pub request_digest: String,
-    pub route: RuntimeRoute,
+    #[serde(rename = "route")]
+    pub compiled: CompiledRoutePlan,
     pub required_evidence: Vec<String>,
     pub capability_summary: Value,
     pub plan_hash: String,
@@ -86,8 +87,8 @@ struct BindInput {
     bundle_root: String,
 }
 
-fn classify(request: &EngineRequestV2) -> Result<RuntimeRoute, Diagnostic> {
-    classify_runtime_route(request).map_err(|error| match error {
+fn classify(request: &EngineRequestV2, cash: Option<CashSchema>) -> Result<CompiledRoutePlan, Diagnostic> {
+    CompiledRoutePlan::resolve(request, cash).map_err(|error| match error {
         RuntimeRouteError::Ambiguous(message) => {
             Diagnostic::new("ambiguous_runtime_route", "strategy.decision_plan", message)
         }
@@ -181,7 +182,7 @@ fn validate_computed_domains(request: &EngineRequestV2) -> Result<(), Diagnostic
 fn prepare(
     request: &EngineRequestV2,
     version: &str,
-    summary: Value,
+    capabilities::CapabilitySummary { value: summary, cash }: capabilities::CapabilitySummary,
     admission_intent: AdmissionIntent,
 ) -> Result<ValidatedPlan, Diagnostic> {
     SealedBundleReuse::parse(&request.data_requirements.provider_config)?;
@@ -196,7 +197,7 @@ fn prepare(
         return Err(Diagnostic::new("normalized_equity_new_run_retired", "simulation.account.balance_mode",
             "Choose an explicit cash, margin or perpetual account contract for new strategy runs"));
     }
-    let route = classify(request)?;
+    let compiled = classify(request, cash)?;
     let receipts = crate::timeline::weight_replay::period(&request.outputs.requested["weight_receipts"])
         .map_err(|e|Diagnostic::new("invalid_weight_receipts","outputs.weight_receipts",e))?;
     if receipts.is_some() && request.simulation.account.balance_mode != BalanceMode::PortfolioWeightsV1 {
@@ -218,7 +219,7 @@ fn prepare(
             || account.dividend_reinvestment_policy.as_ref().is_some_and(|p|p["mode"]!="none")
             || sim.risk["allow_short"] != false || sim.risk["max_gross_exposure"].as_f64() != Some(1.0)
             || sim.cash_quantity_capability.is_some() || sim.perpetual_execution_spec.is_some()
-            || sim.instrument_terms.is_some() || route != RuntimeRoute::CalendarOverlay
+            || sim.instrument_terms.is_some() || compiled.route != RuntimeRoute::CalendarOverlay
             || model.price_basis != basis || model.corporate_action_policy != policy
         {
             return Err(Diagnostic::new("invalid_weight_account","simulation.account.balance_mode",
@@ -289,7 +290,7 @@ fn prepare(
         }
     }
     request
-        .validate_v3_preparation()
+        .validate_v3_with_plan(compiled)
         .map_err(|error| {
             let code = match &error {
                 ConfigError::InvalidEngineRequest(message)
@@ -341,7 +342,7 @@ fn prepare(
     let mut identity = json!([
         version,
         request.request_hash,
-        route,
+        compiled,
         required,
         summary,
         capabilities::authority_digest()
@@ -362,7 +363,7 @@ fn prepare(
     Ok(ValidatedPlan {
         rules_version: RULES_VERSION,
         request_digest: request.request_hash.clone(),
-        route,
+        compiled,
         required_evidence: required,
         capability_summary: summary,
         plan_hash: format!("{:x}", Sha256::digest(bytes)),
@@ -485,7 +486,7 @@ pub(crate) fn execution_guard(
     request: &EngineRequestV2,
     manifest: &MarketDataBundleV3,
     prepared: Option<&Admission>,
-) -> Result<(), Diagnostic> {
+) -> Result<CompiledRoutePlan, Diagnostic> {
     // A raw sealed EngineRequest without a prepared plan is the existing replay
     // contract. Public strategy submissions have already passed NewRun admission.
     let defaults = Options {
@@ -522,7 +523,8 @@ pub(crate) fn execution_guard(
         check_hash(&plan, &admission.plan_hash)?;
     }
     require_candidate(request, options)?;
-    bind_manifest(request, manifest)
+    bind_manifest(request, manifest)?;
+    Ok(plan.compiled)
 }
 
 #[derive(Deserialize)]

@@ -3,7 +3,7 @@ use crate::bar_aggregation::SourceBar;
 use crate::cash_quantity::ScaleSpec;
 use crate::engine_request::{ContractBarUnitV1, EngineRequestV2, OperationId};
 use crate::panel_pit::utc;
-use crate::runtime_route::{classify_runtime_route, RuntimeRoute};
+use crate::runtime_route::{CashSchema, CompiledRoutePlan, RuntimeRoute};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -215,7 +215,7 @@ pub(crate) fn operations(
     .collect()
 }
 
-pub(crate) fn validate(r: &EngineRequestV2) -> Result<(), String> {
+pub(crate) fn validate(r: &EngineRequestV2, compiled: Option<CompiledRoutePlan>) -> Result<(), String> {
     let data = &r.data_requirements;
     let sim = &r.simulation;
     let plan = &r.strategy.decision_plan;
@@ -242,8 +242,8 @@ pub(crate) fn validate(r: &EngineRequestV2) -> Result<(), String> {
         .ok_or("daily execution policies require a quantity portfolio")?;
     let binding = &r.strategy.stream_binding;
     if !matches!(
-        cap["schema_version"].as_str(),
-        Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5")
+        compiled.and_then(|p| p.cash),
+        Some(CashSchema::Scheduled | CashSchema::StockMargin)
     ) || binding.execution_stream_id != binding.decision_stream_id
         || !data.bar_time.streams.iter().any(|s| {
             s.stream_id == binding.execution_stream_id
@@ -267,8 +267,8 @@ pub(crate) fn validate(r: &EngineRequestV2) -> Result<(), String> {
         if cap["slippage_model"]["bps"].as_i64() != Some(0)
             || sim.fill_model["cost"]["slippage"].as_f64() != Some(0.)
             || !(matches!(
-                classify_runtime_route(r),
-                Ok(RuntimeRoute::DailyRank | RuntimeRoute::FixedAllocation)
+                compiled.map(|p| p.route),
+                Some(RuntimeRoute::DailyRank | RuntimeRoute::FixedAllocation)
             ) || sim.execution.is_some())
         {
             return Err(
@@ -289,7 +289,7 @@ pub(crate) fn validate(r: &EngineRequestV2) -> Result<(), String> {
                 .get("actions")
                 .is_some_and(|a| a != &serde_json::json!([]))
             || sim.fill_model["price"] != "next_open"
-            || cap["schema_version"] != "cash_quantity_execution.v5"
+            || compiled.and_then(|p| p.cash) != Some(CashSchema::StockMargin)
             || cap["stock_margin_policy"]["short_borrow_rate_annual"].as_f64() != Some(0.)
             || sim.account.idle_cash_interest_policy.is_some()
             || p.tranche_hold_sessions == 0
@@ -297,7 +297,7 @@ pub(crate) fn validate(r: &EngineRequestV2) -> Result<(), String> {
             || sim.risk["max_gross_exposure"]
                 .as_f64()
                 .is_none_or(|v| v <= 0.)
-            || !matches!(classify_runtime_route(r), Ok(RuntimeRoute::CalendarOverlay))
+            || compiled.map(|p| p.route) != Some(RuntimeRoute::CalendarOverlay)
         {
             return Err("event_tranches requires independent next-open events, positive holding sessions and stock margin with zero borrow and interest".into());
         }

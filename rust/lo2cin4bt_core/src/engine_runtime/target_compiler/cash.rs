@@ -41,6 +41,7 @@ fn weights(value: &Value, signed:bool) -> Result<BTreeMap<String, Value>, Engine
 
 pub(super) fn prepare(
     request: &EngineRequestV2,
+    plan: CompiledRoutePlan,
     bundle: &RuntimeMarketDataBundle,
     labels: &[String], manifest: &MarketDataBundleV3, audit: &mut Vec<Value>,
     has_opening_reference: bool,
@@ -49,8 +50,8 @@ pub(super) fn prepare(
         return event_window::compile(request, bundle, labels, audit);
     }
     let mut result = vec![Vec::new(); labels.len()];
-    let signed=request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|c["schema_version"]=="cash_quantity_execution.v5");
-    match classify_runtime_route(request)? {
+    let signed = plan.cash == Some(CashSchema::StockMargin);
+    match plan.route {
         RuntimeRoute::SingleAssetSignal => {
             return portfolio_signals(request, bundle, labels);
         }
@@ -79,7 +80,7 @@ pub(super) fn prepare(
                     EngineRuntimeError::InvalidAllocation("target trigger missing".into())
                 })?;
             let offset=actions[0]["offset_bars"].as_u64().ok_or_else(||error("fixed cash target offset missing"))? as usize;
-            if offset>1 || (offset==1 && !super::workflow_window::delayed_static_cash_hold(request)) {
+            if offset>1 || (offset==1 && !super::workflow_window::delayed_static_cash_hold(request, plan.route)) {
                 return unsupported("delayed cash target requires a unique static first-session holding");
             }
             let flags = request_schedule(request, labels, trigger)?;
@@ -618,7 +619,7 @@ mod tests {
         ]);
         let labels = ["2022-11-08", "2022-11-09", "2023-05-08", "2023-05-09"]
             .map(str::to_owned);
-        assert_eq!(classify_runtime_route(&request).unwrap(), RuntimeRoute::CalendarOverlay);
+        assert_eq!(compile_route(&request).unwrap().route, RuntimeRoute::CalendarOverlay);
         let targets = explicit_session_targets(&request, &labels).unwrap();
         assert!(targets[0].is_empty() && targets[2].is_empty());
         assert_eq!(targets[1][0].phase, Phase::Open);
@@ -630,7 +631,7 @@ mod tests {
         for (entry, exit) in [("close", "close"), ("close", "open"), ("open", "open")] {
             request.simulation.fill_model["actions"][0]["price"] = json!(entry);
             request.simulation.fill_model["actions"][1]["price"] = json!(exit);
-            assert_eq!(classify_runtime_route(&request).unwrap(), RuntimeRoute::CalendarOverlay);
+            assert_eq!(compile_route(&request).unwrap().route, RuntimeRoute::CalendarOverlay);
             let targets = explicit_session_targets(&request, &labels).unwrap();
             assert_eq!(targets[1][0].schedule.previous_reference, entry == "open");
             assert_eq!(targets[3][0].schedule.previous_reference, exit == "open");

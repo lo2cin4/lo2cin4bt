@@ -1,3 +1,4 @@
+use crate::runtime_route::CashSchema;
 use crate::strategy_sources::AdmissionIntent;
 use super::Diagnostic;
 use serde::{Deserialize, Serialize};
@@ -148,10 +149,17 @@ fn collect(
     Ok(())
 }
 
-pub(super) fn summary(raw: &Value, opts: &Options) -> Result<Value, Diagnostic> {
-    let canonical = summary_from(raw, opts, &AUTHORITY)?;
+pub(super) struct CapabilitySummary {
+    pub value: Value,
+    pub cash: Option<CashSchema>,
+}
+
+pub(super) fn summary(raw: &Value, opts: &Options) -> Result<CapabilitySummary, Diagnostic> {
+    let cash = raw["simulation"].get("cash_quantity_capability")
+        .map(CashSchema::parse).transpose().map_err(|_| unsupported_cash())?;
+    let canonical = summary_from(raw, opts, &AUTHORITY, cash)?;
     if let Some(restriction) = &opts.authority {
-        let restricted = summary_from(raw, opts, restriction)?;
+        let restricted = summary_from(raw, opts, restriction, cash)?;
         if canonical != restricted {
             return Err(Diagnostic::new(
                 "execution_capability_route_authority_invalid",
@@ -160,10 +168,18 @@ pub(super) fn summary(raw: &Value, opts: &Options) -> Result<Value, Diagnostic> 
             ));
         }
     }
-    Ok(canonical)
+    Ok(CapabilitySummary { value: canonical, cash })
 }
 
-fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value, Diagnostic> {
+fn unsupported_cash() -> Diagnostic {
+    Diagnostic::new(
+        "cash_quantity_runtime_adapter_unavailable",
+        "simulation.cash_quantity_capability.schema_version",
+        "unsupported cash capability",
+    )
+}
+
+fn summary_from(raw: &Value, opts: &Options, authority: &Value, schema: Option<CashSchema>) -> Result<Value, Diagnostic> {
     let strategy = &raw["strategy"];
     let decision = &strategy["decision_plan"];
     let workflow = &raw["workflow"];
@@ -205,17 +221,11 @@ fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value,
     let cash = simulation.get("cash_quantity_capability");
     let account = if simulation.get("perpetual_execution_spec").is_some() {
         "usdt_perpetual"
-    } else if let Some(c) = cash {
-        match c["schema_version"].as_str() {
-            Some("cash_quantity_execution.v5") => "stock_margin",
-            Some("cash_quantity_execution.v3" | "cash_quantity_execution.v4") => "cash_spot",
-            _ => {
-                return Err(Diagnostic::new(
-                    "cash_quantity_runtime_adapter_unavailable",
-                    "simulation.cash_quantity_capability.schema_version",
-                    "unsupported cash capability",
-                ))
-            }
+    } else if let Some(schema) = schema {
+        match schema {
+            CashSchema::StockMargin => "stock_margin",
+            CashSchema::NextOpen | CashSchema::Scheduled => "cash_spot",
+            CashSchema::Ledger | CashSchema::OpenQuote => return Err(unsupported_cash()),
         }
     } else if simulation["account"]["balance_mode"]=="portfolio_weights_v1" {
         "portfolio_weights_v1"
@@ -260,9 +270,9 @@ fn summary_from(raw: &Value, opts: &Options, authority: &Value) -> Result<Value,
     let mode = opts.requested_materialization.as_deref();
     if let Some(cap) = cash {
         let bounded = (window || input_validation)
-            && (cap["schema_version"] != "cash_quantity_execution.v3"
+            && (schema != Some(CashSchema::NextOpen)
                 || cap["execution_timing"]["mode"] == "next_bar_open_proxy")
-            && (cap["schema_version"] == "cash_quantity_execution.v4"
+            && (schema == Some(CashSchema::Scheduled)
                 && raw["simulation"]["fill_model"]["position_policy"]["on_entry_signal_while_holding"] == "reset_timer"
                 || !raw["data_requirements"]["external_features"]
                 .as_array()

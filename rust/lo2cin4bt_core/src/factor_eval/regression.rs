@@ -2,15 +2,12 @@
 //! training prefix alone defines every projection, including centering.
 //! Later rows are transformed one at a time with the same coefficients.
 use super::{correlation, finite, mean, INFERENCE_LABEL};
+use crate::statistics::linear_algebra::{project, shifted, Projection};
 use serde::Serialize;
 
 struct Basis {
     train: usize,
     directions: Vec<Vec<f64>>,
-}
-
-fn dot(x: &[f64], y: &[f64]) -> f64 {
-    x.iter().zip(y).map(|(a, b)| a * b).sum()
 }
 
 impl Basis {
@@ -21,54 +18,36 @@ impl Basis {
         }
     }
 
-    fn ss(&self, x: &[f64]) -> f64 {
-        dot(&x[..self.train], &x[..self.train])
-    }
-
-    fn centered(&self, x: &[f64]) -> Option<Vec<f64>> {
-        let mut v: Vec<_> = x.iter().map(|a| a - x[0]).collect();
+    fn fit(&self, x: &[f64]) -> Option<Projection> {
+        let mut v = shifted(x);
         let offset = mean(&v[..self.train])?;
         for a in &mut v {
             *a -= offset;
         }
-        Some(v)
-    }
-
-    fn remove(&self, v: &mut [f64]) {
-        for _ in 0..2 {
-            for q in &self.directions {
-                let coefficient = dot(&v[..self.train], &q[..self.train]);
-                for (a, b) in v.iter_mut().zip(q) {
-                    *a -= coefficient * b;
-                }
-            }
-        }
+        let fit = project(v, &self.directions, self.train);
+        finite(fit.total_ss)?;
+        finite(fit.residual_ss)?;
+        Some(fit)
     }
 
     // A redundant control spans no new direction. VIF can still use the
     // remaining span, but a forecast fit needs identifiable coefficients.
     fn add(&mut self, x: &[f64]) -> Option<bool> {
-        let mut v = self.centered(x)?;
-        let total = finite(self.ss(&v))?;
-        self.remove(&mut v);
-        let ss = finite(self.ss(&v))?;
-        if ss <= f64::EPSILON * total {
+        let fit = self.fit(x)?;
+        if !independent(&fit) {
             return Some(false);
         }
-        let norm = ss.sqrt();
-        for a in &mut v {
-            *a /= norm;
-        }
-        self.directions.push(v);
+        self.directions.push(fit.into_unit());
         Some(true)
     }
 
-    fn residual(&self, x: &[f64]) -> Option<Vec<f64>> {
-        let mut v = self.centered(x)?;
-        let total = finite(self.ss(&v))?;
-        self.remove(&mut v);
-        (finite(self.ss(&v))? > f64::EPSILON * total).then_some(v)
+    fn independent_fit(&self, x: &[f64]) -> Option<Projection> {
+        self.fit(x).filter(independent)
     }
+}
+
+fn independent(fit: &Projection) -> bool {
+    fit.residual_ss > f64::EPSILON * fit.total_ss
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,7 +81,7 @@ pub fn orthogonalize(
             return None;
         }
     }
-    let mut residuals = basis.residual(candidate)?;
+    let mut residuals = basis.independent_fit(candidate)?.residual;
     let out_of_sample = residuals.drain(train_len..).map(finite).collect();
     Some(Orthogonalization {
         training_residuals: residuals,
@@ -135,17 +114,14 @@ pub fn variance_inflation_factors(columns: &[&[f64]], min_samples: usize) -> Opt
                     basis.add(control)?;
                 }
             }
-            let mut target = basis.centered(x)?;
-            let total = finite(basis.ss(&target))?;
-            if total <= 0. {
+            let fit = basis.fit(x)?;
+            if fit.total_ss <= 0. {
                 return None;
             }
-            basis.remove(&mut target);
-            let residual = finite(basis.ss(&target))?;
-            if residual <= f64::EPSILON * total {
+            if !independent(&fit) {
                 Some(Vif::Collinear)
             } else {
-                Some(Vif::Finite(finite(total / residual)?.max(1.)))
+                Some(Vif::Finite(finite(fit.total_ss / fit.residual_ss)?.max(1.)))
             }
         })
         .collect()
@@ -173,7 +149,10 @@ pub fn partial_correlation(
         return None;
     }
     Some(PartialCorrelation {
-        correlation: correlation(&basis.residual(x)?, &basis.residual(y)?)?,
+        correlation: correlation(
+            &basis.independent_fit(x)?.residual,
+            &basis.independent_fit(y)?.residual,
+        )?,
         inference_label: INFERENCE_LABEL,
     })
 }
@@ -205,9 +184,9 @@ pub fn granger_f_test(x: &[f64], y: &[f64], p: usize, min_samples: usize) -> Opt
         Some(())
     };
     add_lags(y, &mut basis)?;
-    let restricted = basis.ss(&basis.residual(&y[p..])?);
+    let restricted = basis.independent_fit(&y[p..])?.residual_ss;
     add_lags(x, &mut basis)?;
-    let unrestricted = basis.ss(&basis.residual(&y[p..])?);
+    let unrestricted = basis.independent_fit(&y[p..])?.residual_ss;
     let gain = (restricted - unrestricted).max(0.);
     Some(GrangerTest {
         f_statistic: finite((gain / p as f64) / (unrestricted / df as f64))?,
@@ -215,4 +194,27 @@ pub fn granger_f_test(x: &[f64], y: &[f64], p: usize, min_samples: usize) -> Opt
         denominator_df: df,
         inference_label: INFERENCE_LABEL,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frozen_two_control_fit_preserves_residual_bits() {
+        let candidate = [2., 4., 1., 3., 5., 4., 2., 6., 3., 4., 7., 1.];
+        let a = [1., 3., 4., 1., 3., 6., 8., 9., 7., 7., 2., 2.];
+        let b = [2., 3., 4., 5., 1., 6., 2., 1., 9., 6., 13., 3.];
+        let fit = orthogonalize(&candidate, &[&a, &b], 8, 4).unwrap();
+        assert_eq!(fit.training_residuals[0].to_bits(), 0xbff1_7e3c_a66f_6d4f);
+        assert_eq!(fit.training_residuals[7].to_bits(), 0x3ff7_2ff4_b75c_62bc);
+        assert_eq!(
+            fit.out_of_sample[0].unwrap().to_bits(),
+            0x3fe4_2615_2832_c6de
+        );
+        assert_eq!(
+            fit.out_of_sample[3].unwrap().to_bits(),
+            0xc000_1854_a0cb_1b81
+        );
+    }
 }

@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn execute(
     input: EngineRequestBatchExecutionV3Input,
+    plans: Vec<CompiledRoutePlan>,
     request_id: &str,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
@@ -17,10 +18,10 @@ pub(super) fn execute(
         .iter()
         .any(|request| request.simulation.perpetual_execution_spec.is_some())
     {
-        return perpetual_batch::execute(input, request_id, canceled, progress);
+        return perpetual_batch::execute(input, &plans, request_id, canceled, progress);
     }
-    if input.engine_requests.iter().all(|r|r.simulation.cash_quantity_capability.is_some()) {
-        return batch_plans::execute_cash_quantity_batch(input,request_id,canceled,progress);
+    if plans.iter().all(|plan| plan.cash.is_some()) {
+        return batch_plans::execute_cash_quantity_batch(input, &plans, request_id, canceled, progress);
     }
     if input.candidate_artifact_run_ids.is_some() {return Err(EngineRuntimeError::InvalidRequest("cash candidate storage IDs require a cash batch".into()));}
     ensure_cash_quantity_runtime_supported(&input.engine_requests)?;
@@ -45,9 +46,9 @@ pub(super) fn execute(
     });
     let identity_requests = input.engine_requests.clone();
     let sealed_content_hash = input.market_data_bundle.seal.content_hash.clone();
-    for request in &input.engine_requests {
+    for (request, plan) in input.engine_requests.iter().zip(&plans) {
         request
-            .validate_v3_preparation()
+            .validate_v3_with_plan(*plan)
             .map_err(runtime_request_error)?;
         let _seed_context = evaluation_seed_context(request)?;
         validate_sealed_execution_identity_request(request)?;
@@ -314,7 +315,7 @@ pub(super) fn execute(
                     &mut operation_counts,
                 )
                 .map_err(EngineRuntimeError::InvalidBundle)?;
-            apply_workflow_history_window(request, &mut materialized)?;
+            apply_planned_history_window(request, &mut materialized, plans[index])?;
             bundles.insert(plan_key.clone(), materialized);
         }
         let candidate_bundle = bundles.get_mut(&plan_key).ok_or_else(|| {
@@ -394,7 +395,7 @@ pub(super) fn execute(
                 ))
             })?;
             let candidate_result =
-                execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+                execute_runtime_route(plans[index], RuntimeEngineRequestExecutionInput {
                     engine_request,
                     market_data_bundle,
                     artifact_output_dir: input.artifact_output_dir.clone(),
@@ -419,7 +420,11 @@ pub(super) fn execute(
             RuntimeEngineRequestBatchExecutionInput {
                 engine_requests: input.engine_requests,
                 market_data_bundle: runtime_bundle,
-                source_domain: Some(RuntimeSourceDomainBatchContext { plan_keys, bundles }),
+                source_domain: Some(RuntimeSourceDomainBatchContext {
+                    routes: plans,
+                    plan_keys,
+                    bundles,
+                }),
                 artifact_output_dir: input.artifact_output_dir,
                 artifact_run_id: input.artifact_run_id,
                 result_materialization: input.result_materialization,

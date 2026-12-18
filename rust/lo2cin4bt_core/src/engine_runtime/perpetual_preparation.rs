@@ -135,14 +135,15 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
     open_eligibility:PerpetualOpenEligibility,
     control:Option<crate::runtime_market_data_view::RuntimeReplayControl<'_>>,
 )->Result<PreparedPerpetualPeriod,EngineRuntimeError> {
-    request.validate().map_err(runtime_request_error)?;
+    let plan = compile_route(request)?;
+    request.validate_with_plan(plan).map_err(runtime_request_error)?;
     if let Some(raw) = request.simulation.perpetual_execution_spec.as_ref() {
         let bound = crate::perpetual_request_contract::decode(raw)?;
         if bound.account != config || bound.open_eligibility != open_eligibility {
             return Err(invalid("account or timing differs from canonical request"));
         }
     }
-    super::perpetual_sources::validate_timeline_actions(request)?;
+    super::perpetual_sources::validate_timeline_actions(request, Some(plan.route))?;
     let request_wallet = if request.simulation.perpetual_execution_spec.is_some() {
         request
             .simulation
@@ -186,7 +187,7 @@ pub(crate) fn prepare_sealed_perpetual_period_with_policy_control(
         .map_err(EngineRuntimeError::InvalidBundle)?;
     if let Some(control) = control {(control.phase_progress)("perpetual_source_domain_materialization", "completed");}
     if let Some(control) = control {(control.phase_progress)("perpetual_workflow_window_release", "started");}
-    apply_workflow_history_window(request, &mut bundle)?;
+    apply_planned_history_window(request, &mut bundle, plan)?;
     bundle.release_reference_source_frames();
     drop(base);
     if let Some(control) = control {(control.phase_progress)("perpetual_workflow_window_release", "completed");}

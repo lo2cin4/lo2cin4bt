@@ -336,7 +336,7 @@ pub(crate) fn plan_sessions(
             "WFA needs ordered canonical evaluation sessions and aligned decision counts.".into(),
         );
     }
-    let lookback = strategy_lookback(&strategy).saturating_mul(2);
+    let lookback = strategy_lookback(strategy).saturating_mul(2);
     let data = &strategy["data"];
     let stream_id = &data["stream_binding"]["decision_stream_id"];
     let decision = data["bar_time"]["streams"]

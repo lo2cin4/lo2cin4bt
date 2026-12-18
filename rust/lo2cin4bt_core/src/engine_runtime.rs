@@ -18,7 +18,7 @@ use crate::runtime_projection_interval::{
 };
 use crate::runtime_route::{
     classify_runtime_route as classify_route, is_single_asset_signal_request, RuntimeRoute,
-    RuntimeRouteError,
+    CashSchema, CompiledRoutePlan, RuntimeRouteError,
 };
 use crate::{
     aggregate_time_bars, run_calendar_overlay_batch,
@@ -56,9 +56,9 @@ pub mod fixed_expiry;
 pub mod first_breakout;
 pub mod capital_pool;
 pub mod yield_proxy;
-mod cash_runtime_v230;
+mod cash_spot_runtime;
 pub(crate) mod cash_signal;
-pub(crate) use cash_runtime_v230::portfolio::cash_sources::event_window::validate_window_contract;
+pub(crate) use cash_spot_runtime::portfolio::cash_sources::event_window::validate_window_contract;
 
 pub(crate) fn supports_preopen_reference_actions(request: &EngineRequestV2) -> bool {
     position_decision::is_preopen_reference_signal_actions(request)
@@ -306,6 +306,7 @@ impl<'a> BatchExecutionControl<'a> {
 
 #[derive(Clone)]
 struct RuntimeSourceDomainBatchContext {
+    routes: Vec<CompiledRoutePlan>,
     plan_keys: Vec<String>,
     bundles: BTreeMap<String, RuntimeMarketDataBundle>,
 }
@@ -323,7 +324,7 @@ struct ResetTimerSpec {
 }
 
 pub(crate) fn validate_cash_reset_timer(request: &EngineRequestV2) -> Result<(), EngineRuntimeError> {
-    cash_runtime_v230::portfolio::cash_sources::validate_cash_reset_timer(request, true)
+    cash_spot_runtime::portfolio::cash_sources::validate_cash_reset_timer(request, true)
 }
 
 type AssetWeights = BTreeMap<String, f64>;
@@ -636,7 +637,7 @@ pub fn execute_engine_request_v3_with_callbacks(
 
 struct CashBatchPreparedSource {
     base: RuntimeMarketDataBundle,
-    evidence: cash_runtime_v230::SharedSingleCashEvidence,
+    evidence: cash_spot_runtime::SharedSingleCashEvidence,
     fingerprint: Vec<(String, String)>,
 }
 
@@ -646,34 +647,42 @@ pub fn execute_engine_request_v3_retained_with_callbacks(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, EngineRuntimeError> {
-    if crate::perpetual_portfolio::requested(&input.engine_request) {
+    let plan = compile_route(&input.engine_request)?;
+    execute_planned(input, plan, materialization, canceled, progress)
+}
+
+pub(crate) fn execute_planned(
+    input: EngineRequestExecutionV3Input,
+    plan: CompiledRoutePlan,
+    materialization: ResultMaterializationV1,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
+    if plan.route == RuntimeRoute::MultivenuePerpetual {
         if materialization != ResultMaterializationV1::Full {
             return Err(EngineRuntimeError::UnsupportedProfile("wallet portfolio requires its full journal".into()));
         }
         return run_multivenue_perpetual(input,canceled);
     }
-    if crate::expiring_futures::requested(&input.engine_request) {
+    if plan.route == RuntimeRoute::ExpiringFutures {
         if materialization != ResultMaterializationV1::Full {
             return Err(EngineRuntimeError::UnsupportedProfile("expiring futures require full exact journal".into()));
         }
         return run_expiring_futures(input, canceled);
     }
-    execute_engine_request_v3_with_batch_source(input, materialization, canceled, progress, None)
+    execute_engine_request_v3_with_batch_source(input, plan, materialization, canceled, progress, None)
 }
 
 fn execute_engine_request_v3_with_batch_source(
     input: EngineRequestExecutionV3Input,
+    plan: CompiledRoutePlan,
     materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
     mut prepared: Option<&mut Option<std::sync::Arc<CashBatchPreparedSource>>>,
 ) -> Result<Value, EngineRuntimeError> {
     if materialization == ResultMaterializationV1::SummaryOnly
-        && (input
-            .engine_request
-            .simulation
-            .cash_quantity_capability
-            .is_none()
+        && (plan.cash.is_none()
             || input
                 .engine_request
                 .simulation
@@ -693,7 +702,7 @@ fn execute_engine_request_v3_with_batch_source(
     {
         input
             .engine_request
-            .validate_v3_preparation()
+            .validate_v3_with_plan(plan)
             .map_err(runtime_request_error)?;
         validate_sealed_execution_identity_request(&input.engine_request)?;
         let mut result = crate::perpetual_result_artifacts::execute_normal_with_observer(
@@ -720,34 +729,19 @@ fn execute_engine_request_v3_with_batch_source(
         )?;
         return Ok(result);
     }
-    if input
-        .engine_request
-        .simulation
-        .cash_quantity_capability
-        .is_none()
-    {
-        ensure_cash_quantity_runtime_supported(std::slice::from_ref(&input.engine_request))?;
-    }
     progress(serde_json::json!({"stage":"backtester", "phase":"source_preparation_work",
         "operation_phase":"single_source_prepare", "operation":"request_validation", "state":"started",
         "candidate_completed":0, "candidate_total":1}));
     input
         .engine_request
-        .validate_v3_preparation()
+        .validate_v3_with_plan(plan)
         .map_err(runtime_request_error)?;
     let _seed_context = evaluation_seed_context(&input.engine_request)?;
     validate_sealed_execution_identity_request(&input.engine_request)?;
     progress(serde_json::json!({"stage":"backtester", "phase":"source_preparation_work",
         "operation_phase":"single_source_prepare", "operation":"request_validation", "state":"completed",
         "candidate_completed":0, "candidate_total":1}));
-    if input
-        .engine_request
-        .simulation
-        .cash_quantity_capability
-        .as_ref()
-        .and_then(|capability| capability.get("schema_version"))
-        .and_then(Value::as_str)
-        == Some("cash_quantity_execution.v2")
+    if plan.cash == Some(CashSchema::OpenQuote)
         && input
             .market_data_bundle
             .tables
@@ -790,14 +784,11 @@ fn execute_engine_request_v3_with_batch_source(
         source_phase("cash_batch_source_hash", "completed");
         Some(value)
     } else { None };
-    let mut captured = input.engine_request.simulation.cash_quantity_capability.as_ref()
-        .filter(|cap| cap["schema_version"] == "cash_quantity_execution.v5"
-            || (cap["schema_version"] == "cash_quantity_execution.v3"
-                && input.engine_request.data_requirements.symbols.len() == 1
-                && crate::runtime_route::is_single_asset_signal_request(&input.engine_request))
-            || (prepared.is_some() && cap["schema_version"] == "cash_quantity_execution.v4"
-                && classify_runtime_route(&input.engine_request).is_ok_and(|route| route == RuntimeRoute::CalendarSameSession)))
-        .map(|_| cash_runtime_v230::portfolio::PortfolioEvidenceSnapshot::new(&input.market_data_bundle, &input.engine_request.data_requirements.symbols, canceled));
+    let symbols = &input.engine_request.data_requirements.symbols;
+    let mut captured = plan.capture_cash_evidence(symbols.len() == 1, prepared.is_some())
+        .then(|| cash_spot_runtime::portfolio::PortfolioEvidenceSnapshot::new(
+            &input.market_data_bundle, symbols, canceled,
+        ));
     let control = crate::runtime_market_data_view::RuntimeReplayControl {
         canceled, progress: &source_progress, phase_progress: &source_phase,
     };
@@ -833,7 +824,7 @@ fn execute_engine_request_v3_with_batch_source(
             if Some(&after) != fingerprint.as_ref() {
                 return Err(EngineRuntimeError::InvalidBundle("cash batch source bytes changed during replay".into()));
             }
-            let evidence = cash_runtime_v230::SharedSingleCashEvidence::from_snapshot(
+            let evidence = cash_spot_runtime::SharedSingleCashEvidence::from_snapshot(
                 captured.take().ok_or_else(|| EngineRuntimeError::InvalidBundle("cash batch evidence missing".into()))?,
                 &sealed_content_hash, &input.engine_request.data_requirements.symbols[0],
             )?;
@@ -897,20 +888,16 @@ fn execute_engine_request_v3_with_batch_source(
         .map_err(EngineRuntimeError::InvalidBundle)?;
     source_phase("pre_session_proof", "completed");
     runtime_bundle.effective_scoring_context = effective_context.clone();
-    let outside_window_next = outside_window_next_bar(&input.engine_request, &runtime_bundle)?;
-    apply_workflow_history_window(&input.engine_request, &mut runtime_bundle)?;
+    let outside_window_next = outside_window_next_bar(&input.engine_request, plan, &runtime_bundle)?;
+    apply_planned_history_window(&input.engine_request, &mut runtime_bundle, plan)?;
     if input.engine_request.strategy.decision_plan.rebalance.get("event_window").is_none() {
         runtime_bundle.release_reference_source_frames();
     }
     drop(base_bundle);
-    if input
-        .engine_request
-        .simulation
-        .cash_quantity_capability
-        .is_some()
-    {
-        let mut result = cash_runtime_v230::execute_retained_with_callbacks(
+    if plan.cash.is_some() {
+        let mut result = cash_spot_runtime::execute_retained_with_callbacks(
             &input.engine_request,
+            plan,
             &runtime_bundle,
             &input.market_data_bundle,
             &input.market_data_bundle_root,
@@ -940,7 +927,7 @@ fn execute_engine_request_v3_with_batch_source(
             .map_err(EngineRuntimeError::Accounting)?;
         return Ok(result);
     }
-    let mut result = execute_runtime_engine_request(RuntimeEngineRequestExecutionInput {
+    let mut result = execute_runtime_route(plan, RuntimeEngineRequestExecutionInput {
         engine_request: input.engine_request,
         market_data_bundle: runtime_bundle,
         artifact_output_dir: input.artifact_output_dir,
@@ -964,7 +951,13 @@ fn execute_engine_request_v3_with_batch_source(
     Ok(result)
 }
 
-fn execute_runtime_engine_request(
+#[cfg(test)]
+fn execute_runtime_engine_request(input: RuntimeEngineRequestExecutionInput) -> Result<Value, EngineRuntimeError> {
+    execute_runtime_route(compile_route(&input.engine_request)?, input)
+}
+
+fn execute_runtime_route(
+    plan: CompiledRoutePlan,
     input: RuntimeEngineRequestExecutionInput,
 ) -> Result<Value, EngineRuntimeError> {
     if input
@@ -982,7 +975,7 @@ fn execute_runtime_engine_request(
     {
         input
             .engine_request
-            .validate()
+            .validate_with_plan(plan)
             .map_err(runtime_request_error)?;
     } else {
         input
@@ -999,7 +992,7 @@ fn execute_runtime_engine_request(
         prepare_runtime_streams(&input.engine_request, &input.market_data_bundle)?;
     validate_prepared_profile_binding(&input.engine_request, &prepared_runtime_streams)?;
 
-    match classify_runtime_route(&input.engine_request)? {
+    match plan.route {
         RuntimeRoute::PositionDecisionSameSession => execute_position_decision_same_session(input),
         RuntimeRoute::PositionDecisionNextOpen => execute_position_decision_next_open(input),
         RuntimeRoute::ResetTimer => execute_reset_timer(input),
@@ -1065,7 +1058,21 @@ pub fn execute_engine_request_batch_v3_with_callbacks(
     canceled: &dyn Fn() -> bool,
     progress: &dyn Fn(Value),
 ) -> Result<Value, EngineRuntimeError> {
-    batch_execution::execute(input, request_id, canceled, progress)
+    let plans = compile_batch_routes(&input.engine_requests)?;
+    execute_planned_batch(input, plans, request_id, canceled, progress)
+}
+
+pub(crate) fn execute_planned_batch(
+    input: EngineRequestBatchExecutionV3Input,
+    plans: Vec<CompiledRoutePlan>,
+    request_id: &str,
+    canceled: &dyn Fn() -> bool,
+    progress: &dyn Fn(Value),
+) -> Result<Value, EngineRuntimeError> {
+    if plans.len() != input.engine_requests.len() {
+        return Err(EngineRuntimeError::InvalidRequest("one route plan required per candidate".into()));
+    }
+    batch_execution::execute(input, plans, request_id, canceled, progress)
 }
 
 fn recommended_chunk_size(
@@ -1091,8 +1098,12 @@ fn recommended_chunk_size(
     Ok(raw)
 }
 
-fn classify_runtime_route(request: &EngineRequestV2) -> Result<RuntimeRoute, EngineRuntimeError> {
-    classify_route(request).map_err(|error| match error {
+fn compile_batch_routes(requests: &[EngineRequestV2]) -> Result<Vec<CompiledRoutePlan>, EngineRuntimeError> {
+    requests.iter().map(compile_route).collect()
+}
+
+fn compile_route(request: &EngineRequestV2) -> Result<CompiledRoutePlan, EngineRuntimeError> {
+    CompiledRoutePlan::compile(request).map_err(|error| match error {
         RuntimeRouteError::Ambiguous(message) => EngineRuntimeError::InvalidRequest(message),
         RuntimeRouteError::Unsupported(message) => EngineRuntimeError::UnsupportedProfile(message),
     })

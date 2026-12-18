@@ -249,7 +249,7 @@ pub(super) fn materialize(
                     root,
                     source,
                     field,
-                    calendar.clone(),
+                    calendar,
                     history_start,
                     start,
                     end,

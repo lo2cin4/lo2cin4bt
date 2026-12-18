@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 use super::super::selected_replay;
 use super::{IngressRunner, Submission};
 use crate::engine_runtime::{
-    execute_engine_request_batch_v3_with_callbacks, execute_engine_request_v3_with_callbacks,
+    execute_planned, execute_planned_batch, ResultMaterializationV1,
     EngineRequestBatchExecutionV3Input, EngineRequestExecutionV3Input,
 };
 use selected_replay::{display, read_json, relative, write_json};
@@ -313,15 +313,15 @@ pub(super) fn execute(
             .collect::<Result<_, _>>()?);
     }
     let mut input: EngineRequestBatchExecutionV3Input = serde_json::from_value(body).map_err(error)?;
-    for request in &input.engine_requests {
-        crate::preflight::execution_guard(request, &input.market_data_bundle, None)
-            .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
-    }
+    let plans = input.engine_requests.iter()
+        .map(|request| crate::preflight::execution_guard(request, &input.market_data_bundle, None))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
     progress(
         json!({"step":"backtester","message":"Running backtest candidates","candidate_total":candidates.len()}),
     );
     let envelope = if (native_perpetual || native_cash) && !matrix {
-        execute_engine_request_v3_with_callbacks(
+        execute_planned(
             EngineRequestExecutionV3Input {
                 engine_request: input.engine_requests.remove(0),
                 market_data_bundle: input.market_data_bundle,
@@ -329,11 +329,13 @@ pub(super) fn execute(
                 artifact_output_dir: input.artifact_output_dir,
                 artifact_run_id: input.artifact_run_id,
             },
+            plans[0],
+            ResultMaterializationV1::Full,
             canceled,
             progress,
         )
     } else {
-        execute_engine_request_batch_v3_with_callbacks(input, run, canceled, progress)
+        execute_planned_batch(input, plans, run, canceled, progress)
     }
     .map_err(error)?;
     checkpoint(canceled)?;
@@ -921,9 +923,11 @@ fn publish(
             requests,
             &matrix,
             &summary,
-            &candidate_tables,
-            &paths,
-            &hashes,
+            charts::ChartArtifacts {
+                tables: &candidate_tables,
+                paths: &paths,
+                hashes: &hashes,
+            },
         )?;
     }
     checkpoint(canceled)?;

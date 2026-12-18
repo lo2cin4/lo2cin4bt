@@ -7,7 +7,7 @@ mod reporting;
 pub(in crate::engine_runtime) mod cash_sources;
 use crate::unified_target_intent::ExecutionPhase as Phase;
 use crate::cash_wallet::CashWallet;
-use crate::execution_policy::tranches::Book;
+use crate::execution_policy::tranches::{Book, Fill};
 
 struct PortfolioPolicies<'a> {
     bars: &'a BTreeMap<String,Vec<SourceBar>>,
@@ -351,7 +351,7 @@ fn execute_plan(mut policies: Option<&mut PortfolioPolicies<'_>>, request: &Engi
                     let fee=crate::cash_execution_matcher::fill_fee(fill.price,fill.quantity,scales,&fee_model).map_err(error)?;
                     let gross=crate::cash_quantity::price_quantity_to_money(fill.price,fill.quantity,scales).map_err(error)?;
                     if let Some(record)=policies.tranches.fill(label,phase==Phase::Open,&symbol,&intent.schedule.selection,
-                        delta.signum()*fill.quantity,gross,fee).map_err(error)? {audit.push(record);}
+                        Fill { delta: delta.signum() * fill.quantity, gross, fee }).map_err(error)? {audit.push(record);}
                 }
             }
             for (index, fill) in outcome.fills.iter().enumerate() {
@@ -535,7 +535,7 @@ fn freeze_plan_in_session_units(fraction: Option<&crate::cash_execution_matcher:
 
 #[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
 pub(super) fn execute_with_callbacks(
-    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    request: &EngineRequestV2, plan: CompiledRoutePlan, bundle: &RuntimeMarketDataBundle,
     manifest: &MarketDataBundleV3, bundle_root: &str,
     output: Option<&str>, run_id: Option<&str>, materialization: ResultMaterializationV1,
     canceled: &dyn Fn() -> bool, progress: &dyn Fn(Value),
@@ -546,10 +546,10 @@ pub(super) fn execute_with_callbacks(
         .cash_quantity_capability
         .as_ref()
         .ok_or_else(|| error("cash capability missing"))?;
-    let margin=capability["schema_version"]=="cash_quantity_execution.v5";
+    let margin = plan.cash == Some(CashSchema::StockMargin);
     let valuation_model=if margin {"sealed_raw_common_close_shared_stock_margin_r2"}else{"sealed_raw_common_close_shared_wallet_r1"};
     let timing = &capability["execution_timing"];
-    let route = classify_runtime_route(request)?;
+    let route = plan.route;
     if route == RuntimeRoute::DailyRank && !stock_rank_next_open_timing(&request.simulation.fill_model) {
         return unsupported("cash ranked portfolio requires completed-close decisions and next-session open execution");
     }
@@ -857,7 +857,7 @@ pub(super) fn execute_with_callbacks(
         consumed:BTreeMap::new(),
     };
     let target_sessions = if events.is_some() {vec![Vec::new();financial.len()]} else {
-        cash_sources::prepare(request, bundle, &financial, manifest, &mut audit, prior.is_some())?
+        cash_sources::prepare(request, plan, bundle, &financial, manifest, &mut audit, prior.is_some())?
     };
     boundary("target_intents_prepare", "completed");
     let first=financial.first().ok_or_else(||error("financial session missing"))?;
@@ -953,7 +953,7 @@ pub(super) fn execute_with_callbacks(
             if route == RuntimeRoute::SingleAssetSignal {
                 // Only actual fills change position state. A repeated entry cannot
                 // top up a holding, and an unfilled order can retry on a new signal.
-                let invested = has_position(&matchers)?;
+                let invested = has_position(matchers)?;
                 open_intent = open_intent.filter(|intent| (intent.schedule.reason == "exit") == invested);
             }
             let close_intent = intents.iter().find(|intent| intent.phase == Phase::Close);

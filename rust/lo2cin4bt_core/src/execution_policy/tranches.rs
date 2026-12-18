@@ -39,6 +39,12 @@ pub(crate) struct Book {
     flow: i128,
 }
 
+pub(crate) struct Fill {
+    pub delta: i64,
+    pub gross: i64,
+    pub fee: i64,
+}
+
 impl Book {
     pub(crate) fn new(
         exec: Option<&Execution>,
@@ -131,9 +137,7 @@ impl Book {
         entry: bool,
         symbol: &str,
         selection: &Value,
-        delta: i64,
-        gross: i64,
-        fee: i64,
+        Fill { delta, gross, fee }: Fill,
     ) -> Result<Option<Value>, String> {
         let id = selection["tranche"]["event"]["tranche_id"]
             .as_str()

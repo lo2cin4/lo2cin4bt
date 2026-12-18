@@ -219,9 +219,9 @@ pub(super) fn slice_runtime_bundle_to_session_range(
     Ok(())
 }
 
-pub(super) fn delayed_static_cash_hold(request:&EngineRequestV2)->bool {
+pub(super) fn delayed_static_cash_hold(request: &EngineRequestV2, route: RuntimeRoute)->bool {
     let plan=&request.strategy.decision_plan;
-    classify_runtime_route(request).ok()==Some(RuntimeRoute::FixedAllocation)
+    route == RuntimeRoute::FixedAllocation
         && plan.rebalance==json!({"trigger":{"op":"calendar.first_session"}})
         && plan.computed_fields.is_empty() && plan.signals==json!({}) && plan.selection==json!({})
         && ["open", "close"].into_iter().any(|price| {
@@ -273,12 +273,10 @@ fn classify_outside_window_next(
 // Derive only from the retained, already validated source timeline, before it is
 // sliced. An absent or ambiguous successor remains None and is never exempted.
 pub(super) fn outside_window_next_bar(
-    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    request: &EngineRequestV2, plan: CompiledRoutePlan, bundle: &RuntimeMarketDataBundle,
 ) -> Result<Option<OutsideWindowNextBar>, EngineRuntimeError> {
     let Some(window) = canonical_workflow_window(request)? else { return Ok(None) };
-    let Some(cap) = request.simulation.cash_quantity_capability.as_ref() else { return Ok(None) };
-    if cap["schema_version"] != "cash_quantity_execution.v3"
-        || cap["execution_timing"]["mode"] != "next_bar_open_proxy"
+    if plan.cash != Some(CashSchema::NextOpen)
         || request.data_requirements.symbols.len() != 1
         || request.strategy.stream_binding.decision_stream_id != bundle.execution_stream.stream_id
             && !request.data_requirements.bar_time.streams.iter().any(|s|
@@ -316,9 +314,18 @@ pub(super) fn outside_window_next_bar(
     classify_outside_window_next(symbol, end, bar(index)?, Some(bar(next_index)?))
 }
 
+#[cfg(test)]
 pub(super) fn apply_workflow_history_window(
     request: &EngineRequestV2,
     bundle: &mut RuntimeMarketDataBundle,
+) -> Result<(), EngineRuntimeError> {
+    apply_planned_history_window(request, bundle, compile_route(request)?)
+}
+
+pub(super) fn apply_planned_history_window(
+    request: &EngineRequestV2,
+    bundle: &mut RuntimeMarketDataBundle,
+    plan: CompiledRoutePlan,
 ) -> Result<(), EngineRuntimeError> {
     let Some(window) = canonical_workflow_window(request)? else {
         return Ok(());
@@ -354,16 +361,15 @@ pub(super) fn apply_workflow_history_window(
             .max();
         if let Some(prior) = prior {
             computation_start = computation_start.min(prior);
-        } else if !delayed_static_cash_hold(request)
+        } else if !delayed_static_cash_hold(request, plan.route)
             && !(request.data_requirements.start_policy.as_deref() == Some("common_available")
                 && (reference_policy == "decision_completed_close"
                     // The tranche driver checks the actual first-open orders
                     // and permits bootstrap only when there are none.
                     || request.simulation.execution.is_some()
-                    || (request.simulation.cash_quantity_capability.as_ref()
-                        .is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4")
-                        && (matches!(classify_runtime_route(request), Ok(RuntimeRoute::ResetTimer))
-                            || (matches!(classify_runtime_route(request), Ok(RuntimeRoute::DailyRank))
+                    || (plan.cash == Some(CashSchema::Scheduled)
+                        && (plan.route == RuntimeRoute::ResetTimer
+                            || (plan.route == RuntimeRoute::DailyRank
                                 && super::rank_signal_execution::daily_rank_executes_next_open(request))))))
         {
             return Err(EngineRuntimeError::InvalidBundle(
@@ -781,9 +787,9 @@ mod tests {
         request.strategy.decision_plan.allocation=json!({"method":"fixed_weights","weights":{"SPY":1}});
         request.strategy.decision_plan.rebalance=json!({"trigger":{"op":"calendar.first_session"}});
         request.simulation.fill_model=json!({"actions":[{"signal":"rebalance","action":"set_target_weights","offset_bars":1,"price":"close"}]});
-        assert!(delayed_static_cash_hold(&request));
-        request.simulation.fill_model["actions"][0]["offset_bars"]=json!(0);assert!(!delayed_static_cash_hold(&request));
-        request.simulation.fill_model["actions"][0]["offset_bars"]=json!(1);request.strategy.decision_plan.signals=json!({"entry":{}});assert!(!delayed_static_cash_hold(&request));
+        assert!(delayed_static_cash_hold(&request, super::RuntimeRoute::FixedAllocation));
+        request.simulation.fill_model["actions"][0]["offset_bars"]=json!(0);assert!(!delayed_static_cash_hold(&request, super::RuntimeRoute::FixedAllocation));
+        request.simulation.fill_model["actions"][0]["offset_bars"]=json!(1);request.strategy.decision_plan.signals=json!({"entry":{}});assert!(!delayed_static_cash_hold(&request, super::RuntimeRoute::FixedAllocation));
     }
     #[test]
     fn explicit_policy_without_window_fails_closed_at_context_admission() {

@@ -3,7 +3,7 @@ use super::{
     finite, mean, Asset, EvalConfig, EvalError, Mode, QuantileReturns, Stationarity,
     INFERENCE_LABEL,
 };
-use crate::statistics::{average_ranks, correlation};
+use crate::statistics::{average_ranks, correlation, sample_moments};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,11 +44,8 @@ pub struct IcSummary {
 impl IcSummary {
     fn from_values(values: &[f64]) -> Self {
         let count = values.len();
-        let mean = mean(values);
-        let std = mean.filter(|_| count >= 2).and_then(|m| {
-            let ss = values.iter().map(|x| (x - m).powi(2)).sum::<f64>();
-            finite((ss / (count - 1) as f64).sqrt())
-        });
+        let (mean, std) = sample_moments(values.iter().copied());
+        let (mean, std) = (finite(mean), finite(std));
         // Round-off in a sequence of perfect correlations is not evidence
         // of dispersion and must not create enormous finite ICIRs.
         let icir = std

@@ -254,7 +254,7 @@ impl MarketDataBundleV3ReplayBatchConsumer for CashEvidenceCollector {
 
 #[expect(clippy::too_many_arguments, reason = "Keep route, source, timeline and cancellation inputs explicit at the execution boundary")]
 pub(super) fn execute_retained_with_callbacks(
-    request: &EngineRequestV2, bundle: &RuntimeMarketDataBundle,
+    request: &EngineRequestV2, plan: CompiledRoutePlan, bundle: &RuntimeMarketDataBundle,
     manifest: &MarketDataBundleV3, bundle_root: &str,
     artifact_output_dir: Option<&str>, artifact_run_id: Option<&str>,
     materialization: ResultMaterializationV1,
@@ -263,40 +263,34 @@ pub(super) fn execute_retained_with_callbacks(
     outside_window_next: Option<&OutsideWindowNextBar>,
     shared: Option<&SharedSingleCashEvidence>,
 ) -> Result<Value, EngineRuntimeError> {
-    super::batch_plans::validate_runtime_request_for_bundle(request, bundle)?;
-    if request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap|cap["schema_version"]=="cash_quantity_execution.v5") {
-        return portfolio::execute_with_callbacks(request,bundle,manifest,bundle_root,artifact_output_dir,artifact_run_id,materialization,canceled,progress,captured);
+    super::batch_plans::validate_planned_request_for_bundle(request, bundle, plan)?;
+    let schema = plan.cash.ok_or_else(|| unsupported_value("cash capability is required"))?;
+    if plan.uses_cash_portfolio() {
+        return portfolio::execute_with_callbacks(
+            request, plan, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id,
+            materialization, canceled, progress, captured,
+        );
     }
-    if crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| matches!(route, crate::runtime_route::RuntimeRoute::FixedAllocation | crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::CalendarOverlay | crate::runtime_route::RuntimeRoute::ResetTimer | crate::runtime_route::RuntimeRoute::SingleAssetSignal))
-        && request.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4") {
-        return portfolio::execute_with_callbacks(request, bundle, manifest, bundle_root, artifact_output_dir, artifact_run_id, materialization,canceled,progress,None);
+    let capability = request.simulation.cash_quantity_capability.as_ref()
+        .ok_or_else(|| unsupported_value("cash capability is required"))?;
+    if matches!(capability["stock_price_basis_policy"]["schema_version"].as_str(),
+        Some("stock_price_basis_authoring.v1" | "stock_price_basis_authoring.v2"))
+    {
+        return unsupported("stock_source_binding_required_before_finance");
     }
-    if request.simulation.cash_quantity_capability.as_ref().is_some_and(|c| matches!(c["stock_price_basis_policy"]["schema_version"].as_str(),Some("stock_price_basis_authoring.v1"|"stock_price_basis_authoring.v2"))) {return unsupported("stock_source_binding_required_before_finance");}
     let validation_window = matches!(request.workflow.workflow_id, crate::config::WorkflowId::WalkForwardAnalysis | crate::config::WorkflowId::RollingValidation)
         && matches!(request.workflow.run_scope, crate::engine_request::RunScopeId::ValidationTrainWindow | crate::engine_request::RunScopeId::ValidationTestWindow)
         && request.workflow.window.is_some()
         && materialization == ResultMaterializationV1::Full
-        && request.simulation.cash_quantity_capability.as_ref().is_some_and(|c|
-            (c["schema_version"] == "cash_quantity_execution.v4" && crate::runtime_route::classify_runtime_route(request).is_ok_and(|route| route == crate::runtime_route::RuntimeRoute::CalendarSameSession))
-            || (c["schema_version"] == "cash_quantity_execution.v3" && c["execution_timing"]["mode"] == "next_bar_open_proxy" && crate::runtime_route::is_single_asset_signal_request(request)));
+        && (plan.scheduled_session() || plan.next_open_signal());
     if request.data_requirements.symbols.len() != 1
         || (request.workflow.run_scope != crate::engine_request::RunScopeId::Single && !validation_window)
-        || (request.simulation.cash_quantity_capability.as_ref().is_none_or(|c| c["schema_version"] != "cash_quantity_execution.v4")
-            && !crate::runtime_route::is_single_asset_signal_request(request)
-            && request
-                .strategy
-                .decision_plan
-                .signals
-                .get("position_decision")
-                .is_none())
+        || (schema != CashSchema::Scheduled
+            && !matches!(plan.route, RuntimeRoute::SingleAssetSignal
+                | RuntimeRoute::PositionDecisionNextOpen | RuntimeRoute::PositionDecisionSameSession))
     {
         return unsupported("cash runtime currently supports one single-asset signal candidate");
     }
-    let capability = request
-        .simulation
-        .cash_quantity_capability
-        .as_ref()
-        .ok_or_else(|| unsupported_value("cash capability is required"))?;
     let account_atoms = request
         .simulation
         .account
@@ -309,10 +303,8 @@ pub(super) fn execute_retained_with_callbacks(
                 "starting_balance_atoms must be an exact integer string".into(),
             )
         })?;
-    let quote_runtime = capability.get("schema_version").and_then(Value::as_str)
-        == Some("cash_quantity_execution.v2");
-    let bar_open_proxy_runtime = capability.get("schema_version").and_then(Value::as_str)
-         .is_some_and(|v| matches!(v, "cash_quantity_execution.v3" | "cash_quantity_execution.v4"));
+    let quote_runtime = schema == CashSchema::OpenQuote;
+    let bar_open_proxy_runtime = matches!(schema, CashSchema::NextOpen | CashSchema::Scheduled);
     if bar_open_proxy_runtime
         && manifest
             .tables
@@ -329,14 +321,9 @@ pub(super) fn execute_retained_with_callbacks(
             "cash_quantity_execution.v3 requires cash_execution_evidence_v2 or cash_execution_evidence_v3".into(),
         ));
     }
-    if quote_runtime && manifest.tables.cash_open_quote_evidence.is_none() {
-        return Err(EngineRuntimeError::InvalidBundle(
-            "cash_quantity_execution.v2 requires sealed cash_open_quote_evidence".into(),
-        ));
-    }
     let phase = |operation: &str, state: &str| progress(json!({"stage":"backtester", "phase":"cash_runtime_work", "operation_phase":"cash_runtime_v230", "operation":operation, "state":state}));
     phase("prepare", "started");
-    let policy = cash_signal::Policy::parse(request).map_err(EngineRuntimeError::InvalidRequest)?;
+    let policy = cash_signal::Policy::for_route(request, Some(plan)).map_err(EngineRuntimeError::InvalidRequest)?;
     let target = match &policy.exposure {
         Some(weight) => weight.clone(),
         None => ExactWeight { numerator: exact_target_weight(request)?, denominator: 1 },
@@ -439,7 +426,7 @@ pub(super) fn execute_retained_with_callbacks(
         }
     }
     let execution_bars = if stock_basis_rows.is_empty() { execution_bars } else { &stock_execution_bars };
-    if capability["schema_version"] == "cash_quantity_execution.v4" {
+    if schema == CashSchema::Scheduled {
         return scheduled_actions::execute(request, manifest, &collector.rows, execution_bars,
             artifact_output_dir, artifact_run_id, materialization, canceled);
     }
@@ -540,12 +527,12 @@ pub(super) fn execute_retained_with_callbacks(
     if conditions.is_some() || policy.exposure.is_some() {
         // Until the first tradable lot the account is flat. A sub-lot target
         // consumes no cash and cannot start a holding clock.
-        for i in first_decision_row..decision_end {
+        for (i, decision) in decision_bars.iter().enumerate().take(decision_end).skip(first_decision_row) {
             if let Some(rules) = &conditions {
                 decision_candidate.entry_signal[i] = rules.flat_entry(i)?;
             }
             if !decision_candidate.entry_signal[i] { continue; }
-            let Some(next) = decision_bars[i].next_execution_index else { break };
+            let Some(next) = decision.next_execution_index else { break };
             let bar = &execution_bars[next - 1];
             let reference = cash_bar_key(bar).and_then(|key| evidence_lookup.rows.get(&key))
                 .filter(|rows| rows.len() == 1).map(|rows| rows[0])
@@ -760,6 +747,7 @@ pub(super) fn execute_retained_with_callbacks(
             capacity_row,
             execution,
             activation_key.clone(),
+            schema,
             capability,
         )
         .map_err(EngineRuntimeError::InvalidBundle)?;
@@ -1768,6 +1756,7 @@ fn admit_v3_transition<'a>(
         capacity,
         execution,
         activation.clone(),
+        CashSchema::NextOpen,
         capability,
     )
     .map_err(EngineRuntimeError::InvalidBundle)?;
@@ -2468,6 +2457,7 @@ pub(super) fn validate_v3_destination_evidence(
     capacity_source: &CashEvidenceRow,
     destination_bar: &super::SourceBar,
     destination_open: EventKey,
+    schema: CashSchema,
     capability: &Value,
 ) -> Result<(), String> {
     let event_ns =
@@ -2492,7 +2482,7 @@ pub(super) fn validate_v3_destination_evidence(
     }
     if (execution.capacity_completed_ns > destination_open.effective_time
         || (execution.capacity_completed_ns == destination_open.effective_time
-            && capability["schema_version"] != "cash_quantity_execution.v4"))
+            && schema != CashSchema::Scheduled))
         || capacity_source.event_ns != execution.capacity_completed_ns
         || capacity_source.available_ns > destination_open.effective_time
         || capacity_source.sequence >= execution.sequence

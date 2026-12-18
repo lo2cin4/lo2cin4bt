@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::super::super::selected_replay::{artifact, measure, relative};
 use super::{
-    charts::string, checkpoint, error, execute_engine_request_v3_with_callbacks, perpetual,
+    charts::string, checkpoint, error, perpetual,
     write_json, EngineRequestExecutionV3Input, PublishInput,
 };
 use crate::strategy_compiler::{compile, hash};
@@ -169,7 +169,7 @@ fn execute(
     let id = string(&request["strategy"]["strategy_id"])?;
     let storage = perpetual::storage_id(id);
     fs::create_dir_all(dir).map_err(error)?;
-    let envelope = execute_engine_request_v3_with_callbacks(
+    let envelope = crate::engine_runtime::execute_engine_request_v3_with_callbacks(
         serde_json::from_value::<EngineRequestExecutionV3Input>(json!({
             "engine_request":request,"market_data_bundle":manifest,
             "market_data_bundle_root":input.manifest_path.parent().ok_or("No market bundle directory")?,

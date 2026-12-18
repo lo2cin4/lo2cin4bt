@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::runtime_route::{CashSchema, CompiledRoutePlan, RuntimeRoute, RuntimeRouteError};
 use crate::candidate_identity::{
     canonical_parameter_suffix, parse_candidate_id, validate_base_strategy_id,
 };
@@ -59,7 +60,7 @@ pub struct EngineRequestV2 {
 impl EngineRequestV2 {
     /// Validates contract invariants which JSON shape validation alone cannot prove.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.validate_internal(false)
+        self.validate_internal(false, CompiledRoutePlan::compile(self))
     }
 
     /// Validates the request before the sealed v3 reference proof is available.
@@ -68,10 +69,27 @@ impl EngineRequestV2 {
     /// must continue using `validate`, while only the v3 preparation path may
     /// defer an as-of offset-zero proof to the sealed runtime bundle.
     pub(crate) fn validate_v3_preparation(&self) -> Result<(), ConfigError> {
-        self.validate_internal(true)
+        self.validate_internal(true, CompiledRoutePlan::compile(self))
     }
 
-    fn validate_internal(&self, defer_asof_proof: bool) -> Result<(), ConfigError> {
+    pub(crate) fn validate_v3_with_plan(&self, plan: CompiledRoutePlan) -> Result<(), ConfigError> {
+        self.validate_internal(true, Ok(plan))
+    }
+
+    pub(crate) fn validate_with_plan(&self, plan: CompiledRoutePlan) -> Result<(), ConfigError> {
+        self.validate_internal(false, Ok(plan))
+    }
+
+    fn validate_internal(
+        &self,
+        defer_asof_proof: bool,
+        compiled: Result<CompiledRoutePlan, RuntimeRouteError>,
+    ) -> Result<(), ConfigError> {
+        // Standalone validation also serves incomplete authoring requests. Keep
+        // classification errors deferred until a check actually needs a route.
+        let plan = compiled.as_ref().ok().copied();
+        let route = plan.map(|p| p.route);
+        let cash = plan.and_then(|p| p.cash);
         if let Some(cap) = &self.simulation.cash_quantity_capability {
             let stock = &cap["stock_price_basis_policy"];
             for override_policy in cap["instrument_policies"].as_object().into_iter()
@@ -103,12 +121,14 @@ impl EngineRequestV2 {
         if decision.computed_fields.iter().any(|field| {
             field["op"].as_str().is_some_and(crate::computed_fields::cross_asset::is_cross_asset)
         }) {
-            crate::computed_fields::cross_asset::validate(self)
+            let route = compiled.as_ref()
+                .map_err(|e| ConfigError::InvalidEngineRequest(format!("{e:?}")))?.route;
+            crate::computed_fields::cross_asset::validate(self, route)
                 .map_err(ConfigError::InvalidEngineRequest)?;
         }
-        if let Some(capability) = self.simulation.cash_quantity_capability.as_ref().filter(|capability| {
-            matches!(capability["schema_version"].as_str(), Some("cash_quantity_execution.v4" | "cash_quantity_execution.v5"))
-                && matches!(crate::runtime_route::classify_runtime_route(self), Ok(crate::runtime_route::RuntimeRoute::DailyRank))
+        if let Some(capability) = self.simulation.cash_quantity_capability.as_ref().filter(|_| {
+            matches!(cash, Some(CashSchema::Scheduled | CashSchema::StockMargin))
+                && route == Some(RuntimeRoute::DailyRank)
         }) {
             ensure(
                 self.simulation.fill_model["timing"] == "signal_close_for_next_bar"
@@ -117,20 +137,18 @@ impl EngineRequestV2 {
                 "cash ranked portfolio requires completed-close decisions and next-session open execution",
             )?;
         }
-        if self.simulation.cash_quantity_capability.as_ref().is_some_and(|cap| cap["schema_version"] == "cash_quantity_execution.v4")
-            && matches!(crate::runtime_route::classify_runtime_route(self), Ok(crate::runtime_route::RuntimeRoute::ResetTimer))
+        if cash == Some(CashSchema::Scheduled) && route == Some(RuntimeRoute::ResetTimer)
         {
             crate::engine_runtime::validate_cash_reset_timer(self)
                 .map_err(|err| ConfigError::InvalidEngineRequest(err.to_string()))?;
         }
-        crate::execution_policy::validate(self).map_err(ConfigError::InvalidEngineRequest)?;
-        crate::cross_sectional::validate(self).map_err(ConfigError::InvalidEngineRequest)?;
+        crate::execution_policy::validate(self, plan).map_err(ConfigError::InvalidEngineRequest)?;
+        crate::cross_sectional::validate(self, route).map_err(ConfigError::InvalidEngineRequest)?;
         let sized = ["top_pct", "long_top_pct", "short_bottom_pct", "rounding"].iter().any(|key| decision.selection.get(key).is_some());
         let adjusted = ["adjustment_fraction", "partial_adjustment_rate", "initial_entry"].iter().any(|key| decision.rebalance.get(key).is_some());
         if sized || adjusted {
-            let route = crate::runtime_route::classify_runtime_route(self);
             ensure(self.simulation.perpetual_execution_spec.is_none()
-                && matches!(route, Ok(crate::runtime_route::RuntimeRoute::DailyRank | crate::runtime_route::RuntimeRoute::FixedAllocation)),
+                && matches!(route, Some(RuntimeRoute::DailyRank | RuntimeRoute::FixedAllocation)),
                 "rank and adjustment policies require weight, cash portfolio or stock margin")?;
         }
         if adjusted {
@@ -276,7 +294,7 @@ impl EngineRequestV2 {
             crate::cash_quantity_contract::parse_dividend_settlement_policy(policy)
                 .map_err(|e|ConfigError::InvalidEngineRequest(e.to_string()))?;
         }
-        crate::perpetual_request_contract::validate_binding(self)?;
+        crate::perpetual_request_contract::validate_binding(self, route)?;
         validate_cash_quantity_binding(self)?;
         validate_instrument_terms_binding(self)?;
         ensure(
@@ -333,7 +351,7 @@ impl EngineRequestV2 {
         validate_timeline_target_actions(self, defer_asof_proof)?;
         validate_simultaneous_signal_policy(self)?;
         validate_allocation_route(self)?;
-        crate::engine_runtime::cash_signal::Policy::parse(self)
+        crate::engine_runtime::cash_signal::Policy::for_route(self, plan)
             .map_err(ConfigError::InvalidEngineRequest)?;
 
         if self.workflow.run_scope == RunScopeId::MatrixBatch {

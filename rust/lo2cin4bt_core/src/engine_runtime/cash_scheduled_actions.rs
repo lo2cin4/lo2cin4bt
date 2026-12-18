@@ -83,7 +83,7 @@ pub(super) fn execute(
                 .and_then(|base| base.checked_add(32).map(|_| base))
                 .ok_or_else(|| fail("scheduled sequence overflow".into()))?;
             let open_key = EventKey { effective_time: open_ns, sequence: phase_sequence + 16 };
-            validate_v3_destination_evidence(row, capacity, bar, open_key.clone(), capability).map_err(fail)?;
+            validate_v3_destination_evidence(row, capacity, bar, open_key.clone(), CashSchema::Scheduled, capability).map_err(fail)?;
             // Pure calendar facts permit scheduling before open. Reference and
             // capacity still come only from already published earlier bars.
             let submit_ns = open_ns;

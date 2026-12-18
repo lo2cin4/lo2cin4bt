@@ -17,7 +17,7 @@ pub use regression::{
 
 use crate::{
     factor_store::FactorRow,
-    statistics::{average_ranks, correlation},
+    statistics::{correlation, spearman},
 };
 use serde::Serialize;
 
@@ -81,10 +81,6 @@ fn mean(values: &[f64]) -> Option<f64> {
         return None;
     }
     finite(values.iter().sum::<f64>() / values.len() as f64)
-}
-
-fn spearman(x: &[f64], y: &[f64]) -> Option<f64> {
-    correlation(&average_ranks(x), &average_ranks(y))
 }
 
 #[derive(Debug, Clone, Serialize)]

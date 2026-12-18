@@ -11,6 +11,7 @@ in PowerShell. Stop if a command fails.
 $cache = Join-Path (Resolve-Path ..).Path '.cache'
 $env:CARGO_TARGET_DIR = Join-Path $cache 'rust-target'
 cargo test --manifest-path rust/lo2cin4bt_core/Cargo.toml --locked
+cargo clippy --manifest-path rust/lo2cin4bt_core/Cargo.toml --all-targets --offline --locked -- -D warnings
 cargo build --manifest-path rust/lo2cin4bt_core/Cargo.toml --bin engine_service_cli --locked
 $env:LO2CIN4BT_RUST_ENGINE_BIN = Join-Path $env:CARGO_TARGET_DIR 'debug/engine_service_cli.exe'
 $env:CARGO_TARGET_DIR = Join-Path $cache 'tauri-target'
