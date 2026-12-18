@@ -38,6 +38,8 @@ pub struct ResearchRequest {
 #[derive(Debug, Serialize)]
 pub struct Study {
     pub factor_ids: Vec<String>,
+    /// Symbol/decision pairs omitted for one or more missing features.
+    pub missing_oos_feature_bars: usize,
     pub diagnostics: BTreeMap<String, Diagnostics>,
     pub importance: Option<Importance>,
     pub oos: Oos,
@@ -171,7 +173,8 @@ fn examples<'a>(
     panel: &'a Panel,
     origins: std::ops::Range<usize>,
     p: &FoldPolicy,
-) -> AlphaResult<Vec<Example<'a>>> {
+    missing: &mut BTreeMap<String, Vec<usize>>,
+) -> Vec<Example<'a>> {
     let mut samples = Vec::new();
     for t0 in origins {
         for (symbol, tables) in panel {
@@ -180,10 +183,10 @@ fn examples<'a>(
                 .map(|t| t.rows[t0].value)
                 .collect::<Option<_>>()
             else {
-                if t0 < p.warmup_bars {
-                    continue;
+                if t0 >= p.warmup_bars {
+                    missing.entry(symbol.clone()).or_default().push(t0);
                 }
-                return Err(format!("missing OOS factor for {symbol} at bar {t0}").into());
+                continue;
             };
             samples.push(Example {
                 symbol,
@@ -196,7 +199,7 @@ fn examples<'a>(
             });
         }
     }
-    Ok(samples)
+    samples
 }
 
 fn model_kind(spec: &ModelSpec) -> &'static str {
@@ -288,7 +291,8 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
             )
         })
         .collect();
-    let mut samples = examples(&panel, 0..boundary, p)?;
+    let mut missing = BTreeMap::new();
+    let mut samples = examples(&panel, 0..boundary, p, &mut missing);
     let mut rows = Vec::new();
     let mut fits = Vec::new();
     let mut receipt = None;
@@ -329,7 +333,12 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
                     })
                 })
                 .collect();
-            Some(fit_meta(spec, &history, start, p.embargo_bars)?)
+            // A missing seed block can delay the first causal secondary fit.
+            if history.is_empty() {
+                None
+            } else {
+                Some(fit_meta(spec, &history, start, p.embargo_bars)?)
+            }
         } else {
             None
         };
@@ -338,7 +347,7 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         if final_fold {
             let hash = hash_json(&(&req.model, &req.meta, req.bet_steps, p, &fits))?;
             receipt = Some(vault.open_once(hash, req.trial_count)?);
-            samples.extend(examples(&panel, start..end, p)?);
+            samples.extend(examples(&panel, start..end, p, &mut missing));
         }
         let from = samples.partition_point(|s| s.span.t0 < start);
         let to = samples.partition_point(|s| s.span.t0 < end);
@@ -370,6 +379,7 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         } else {
             Vec::new()
         };
+        let mut comparison_origin = None;
         for (i, s) in samples[from..to].iter_mut().enumerate() {
             let score = primary.predict(&s.features)?;
             if final_fold {
@@ -377,8 +387,10 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
             } else if i < resolved {
                 let outcome = s.outcome(&req.market);
                 development.push(score, outcome);
-                if i % panel.len() == 0 {
+                // Missing symbols contribute zero. Never combine adjacent sessions.
+                if comparison_origin != Some(s.span.t0) {
                     comparisons.push(vec![0.; width + 1]);
+                    comparison_origin = Some(s.span.t0);
                 }
                 let scores = std::iter::once(score).chain(singles.iter().map(|v| v[i]));
                 for (value, prediction) in comparisons.last_mut().unwrap().iter_mut().zip(scores) {
@@ -413,6 +425,10 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         start = end;
     }
     let receipt = receipt.ok_or("holdout was not scored")?;
+    if rows.is_empty() {
+        return Err("no valid OOS predictions".into());
+    }
+    let missing_oos_feature_bars = missing.values().map(Vec::len).sum();
     let mut kind = model_kind(&req.model).to_owned();
     if let Some(spec) = &req.meta {
         kind.push('+');
@@ -424,6 +440,7 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
         model_hash: receipt.model_hash.clone(),
         dataset_sha256,
         factor_hashes,
+        missing_feature_origins: missing,
         fold_policy: p.clone(),
         trial_count: req.trial_count,
         holdout_sealed: true,
@@ -448,6 +465,7 @@ pub fn discover_and_backtest(req: &ResearchRequest, output: &Path) -> AlphaResul
     Ok(Study {
         diagnostics,
         factor_ids,
+        missing_oos_feature_bars,
         importance,
         oos: Oos {
             development: development.metrics(),

@@ -72,6 +72,7 @@ pub struct AssetTradeLedger {
     retained_bytes: usize,
     retained_limit: usize,
     resource_failed: bool,
+    spillable: bool,
     staged: Option<StagedOutputs>,
 }
 
@@ -153,6 +154,7 @@ impl AssetTradeLedger {
             retained_bytes: 0,
             retained_limit: 64*1024*1024,
             resource_failed: false,
+            spillable: false,
             staged: None,
         })
     }
@@ -160,7 +162,9 @@ impl AssetTradeLedger {
     fn reserve_history(&mut self,bytes:usize)->Result<(),LedgerError> {
         if self.staged.is_some() {return Ok(());}
         let next=self.retained_bytes.checked_add(bytes).ok_or_else(||fail("ledger resource budget overflow"))?;
-        if next>self.retained_limit {self.resource_failed=true;return Err(fail("retained ledger resource budget exceeded; full history was not published"));}
+        if next > self.retained_limit {
+            return self.spill_or_fail("retained ledger resource budget exceeded; full history was not published");
+        }
         self.retained_bytes=next;Ok(())
     }
     fn reserve_row(&mut self,row:&BTreeMap<String,Value>)->Result<(),LedgerError> {
@@ -273,14 +277,18 @@ impl AssetTradeLedger {
         orders: &[SimulatedOrderEvent],
     ) -> Result<(), LedgerError> {
         if time.len()>65536 || phase.len()>65536 || before.keys().chain(after.keys()).any(|key|key.len()>65536)
-            || orders.iter().any(|order|order.asset.len()>65536 || order.order_id.len()>65536)
-            || (self.staged.is_none() && (self.cycles.len()>=65536 || self.fills.len().saturating_add(orders.len())>65536)) {
+            || orders.iter().any(|order|order.asset.len()>65536 || order.order_id.len()>65536) {
             self.resource_failed=true;return Err(fail("ledger identity/count resource budget exceeded"));
         }
         let identity_bytes=before.keys().chain(after.keys()).map(String::len)
             .chain(orders.iter().map(|order|order.asset.len()+order.order_id.len())).try_fold(0usize,usize::checked_add);
         if identity_bytes.is_none_or(|n|n>16*1024*1024) || before.len()>65536 || after.len()>65536 || self.resource_failed {
             self.resource_failed=true;return Err(fail("ledger identity resource budget exceeded"));
+        }
+        if self.staged.is_none()
+            && (self.cycles.len() >= 65536 || self.fills.len().saturating_add(orders.len()) > 65536)
+        {
+            self.spill_or_fail("ledger identity/count resource budget exceeded")?;
         }
         self.reconcile(before_equity)?;
         if time.is_empty() || phase.is_empty() {
@@ -440,9 +448,6 @@ impl AssetTradeLedger {
         self.reconcile(after_equity)
     }
 
-    fn finish_summary(&self,equity:f64)->Result<BTreeMap<String,Value>,LedgerError> {
-        self.finish_summary_with_control(equity,&||false)
-    }
     fn finish_summary_with_control(&self, equity: f64,canceled:&dyn Fn()->bool) -> Result<BTreeMap<String,Value>, LedgerError> {
         let cycles=||self.cycles.iter().map(|cycle|if canceled() {Err(fail("canceled"))} else {cycle});
         if self.resource_failed {return Err(fail("ledger resource budget failure prevents publication"));}
@@ -505,10 +510,7 @@ impl AssetTradeLedger {
         Ok(summary)
     }
     pub fn finish(self,equity:f64)->Result<LedgerTables,LedgerError> {
-        if self.staged.is_some() {return Err(fail("staged ledger requires bounded result sources"));}
-        let summary=self.finish_summary(equity)?;
-        let cycles=self.cycles.iter().map(|c|cycle_row(c?)).collect::<Result<Rows,LedgerError>>()?;
-        Ok(LedgerTables {cycles,fills:self.fills,summary:vec![summary],pnl:self.marks.rows})
+        self.finish_output(equity, &|| false, &|_| {}).and_then(LedgerOutput::into_inline)
     }
 
 }
@@ -547,3 +549,5 @@ fn cycle_row(c:Cycle)->Result<BTreeMap<String,Value>,LedgerError> {
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod long_runs;

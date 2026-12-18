@@ -12,9 +12,11 @@ config and exported result bundles.
     Keep the returned `source_sha256()` with the manifest. On replay,
     `PitDataset::align` verifies that fingerprint and the series IDs before
     projecting each entity onto increasing UTC nanosecond decision times.
-  - Keep the three nullable clock columns. A null release uses the receipt
+  - Keep the three nullable clock columns. By default a null release uses the receipt
     time or an explicit positive lag. Later receipt and availability times
-    always apply. A physical `visible_ts` column is optional and checked.
+    apply under this policy. A physical `visible_ts` column is optional and checked.
+    For explicitly marked backfills with no release clock, `read_pit` supports
+    a [modeled lag and audit record](../../../rust/lo2cin4bt_core/src/ml_alpha/README.md#seal-a-factor).
     Only final rows qualify. Within each visible observation period the
     greatest revision wins. A null revision withdraws that period's value.
   - `ffill_limit` counts UTC calendar days since the selected update became
@@ -30,7 +32,7 @@ config and exported result bundles.
     it as close times volume. Preserve the builder across file boundaries.
     Only closed bars are eligible for event sampling.
 - [`factor-table-v1.schema.json`](factor-table-v1.schema.json)
-  - `factor_table.v1` is the P1/P2/P8/P9 research factor store. Each
+  - `factor_table.v1` is the research factor store. Each
     directory holds an atomic `factor_manifest.json` and immutable ZSTD
     Parquet partitions. The schema root describes the manifest and `#row`
     describes each decision, visibility timestamp and nullable value.
@@ -41,7 +43,9 @@ config and exported result bundles.
     use the latest selection time across the required legs, including any
     withdrawal that restored an older vintage. Formulas and frozen FFD
     transforms use the decision clock. Zero denominators yield null.
-  - `seal_factor` requires at least two increasing UTC nanosecond decisions.
+  - Run `engine_service_cli seal-factor <spec.json> <out_dir>` with the
+    [factor request](../../../rust/lo2cin4bt_core/src/ml_alpha/README.md#seal-a-factor).
+    `seal_factor` requires at least two increasing UTC nanosecond decisions.
     It perturbs future inputs independently at a midpoint cutoff and checks
     the prefix bit for bit. `append_factor` takes a complete updated snapshot
     and only new decisions. It verifies prior vintages, probes the append

@@ -1,4 +1,4 @@
-//! Wave 3. Real session grids and P1 templates, deterministic synthetic data.
+//! Real session grids and factor templates with deterministic synthetic data.
 use arrow_array::{
     ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
     TimestampNanosecondArray,

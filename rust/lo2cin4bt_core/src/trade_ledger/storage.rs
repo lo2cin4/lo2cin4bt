@@ -128,6 +128,51 @@ impl LedgerOutput {
 }
 
 impl AssetTradeLedger {
+    /// Materialized result APIs start inline. Only the working history spills,
+    /// while account state, owner indices and valuation order stay unchanged.
+    pub(crate) fn new_spillable(start: f64) -> Result<Self, LedgerError> {
+        let mut ledger = Self::new(start)?;
+        ledger.spillable = true;
+        Ok(ledger)
+    }
+
+    pub(super) fn spill_or_fail(&mut self, message: &str) -> Result<(), LedgerError> {
+        // A partial migration must never be published, even on an I/O error.
+        self.resource_failed = true;
+        if !self.spillable {
+            return Err(fail(message));
+        }
+        let mut out = StagedOutputs::new()?;
+        let mut cycles = CycleStore::disk()?;
+        let CycleStore::Inline(history) = std::mem::replace(&mut self.cycles, CycleStore::inline())
+        else {
+            return Err(fail("ledger already staged"));
+        };
+        for cycle in history {
+            cycles.push(cycle)?;
+        }
+        // Orders are registered before any of their rows are appended, so
+        // transfer the full identity set even when spilling mid-execution.
+        for id in std::mem::take(&mut self.fill_ids) {
+            if !out.ids.insert("fills", &id, 1).map_err(|e| fail(e.0))? {
+                return Err(fail("duplicate staged fill"));
+            }
+        }
+        out.fill_count = self.fills.len();
+        out.pnl_count = self.marks.rows.len();
+        for row in std::mem::take(&mut self.fills) {
+            out.fills.append(&row).map_err(|e| fail(e.0))?;
+        }
+        for row in std::mem::take(&mut self.marks.rows) {
+            out.pnl.append(&row).map_err(|e| fail(e.0))?;
+        }
+        self.cycles = cycles;
+        self.staged = Some(out);
+        self.retained_bytes = 0;
+        self.resource_failed = false;
+        Ok(())
+    }
+
     pub(crate) fn new_staged(start:f64)->Result<Self,LedgerError> {
         let mut ledger=Self::new(start)?;
         ledger.cycles=CycleStore::disk()?;ledger.staged=Some(StagedOutputs::new()?);Ok(ledger)
@@ -157,8 +202,31 @@ impl AssetTradeLedger {
         Ok(())
     }
     pub(crate) fn finish_output(mut self,equity:f64,canceled:&dyn Fn()->bool,progress:&dyn Fn(usize))->Result<LedgerOutput,LedgerError> {
-        if self.staged.is_none() {return self.finish(equity).map(LedgerOutput::Inline);}
         let summary=self.finish_summary_with_control(equity,canceled)?;
+        if self.staged.is_none() || self.spillable {
+            let cycles = self.cycles.iter().map(|cycle| {
+                if canceled() { return Err(fail("canceled")); }
+                cycle_row(cycle?)
+            }).collect::<Result<Rows, LedgerError>>()?;
+            // Only materialize at the Vec-based return boundary. Replay the
+            // sealed rows through the same byte/count/digest verifier.
+            if let Some(out) = self.staged.take() {
+                let read = |writer: JsonLinesResultWriter| -> Result<Rows, LedgerError> {
+                    let source = writer.finish().map_err(|e| fail(e.0))?;
+                    let mut rows = Vec::with_capacity(source.expected_rows);
+                    source.visit_typed_rows(canceled, &mut |row, _| {
+                        rows.push(row);
+                        Ok(())
+                    }).map_err(|e| fail(e.0))?;
+                    Ok(rows)
+                };
+                self.fills = read(out.fills)?;
+                self.marks.rows = read(out.pnl)?;
+            }
+            return Ok(LedgerOutput::Inline(LedgerTables {
+                cycles, fills: self.fills, summary: vec![summary], pnl: self.marks.rows,
+            }));
+        }
         let StagedOutputs {mut cycles,fills,pnl,directory,..}=self.staged.take().unwrap();
         let mut written=0;
         for cycle in self.cycles.iter() {

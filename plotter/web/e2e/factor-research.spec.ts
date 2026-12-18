@@ -36,7 +36,7 @@ test('factor demos follow the scheduler to the selected study and preserve the c
       presets: [{ id: 'btc', symbols: ['BTC'], calendar: 'CRYPTO_24_7' }, { id: 'etfs', symbols: ['QQQ', 'SPY', 'TLT', 'GLD'], calendar: 'XNYS' }],
       factors: [{ factor_id: 'trend', clock: 'daily', path: 'workspace/factors/trend', row_count: 32 }],
       signals: [{ ...signal, path: 'workspace/signals/demo', row_count: 8 }],
-      studies: [{ ...signal, preset: 'btc', created_at: '2026-01-01' }],
+      studies: [{ ...signal, signal_id: 'long study label '.repeat(24), preset: 'btc', created_at: '2026-01-01' }],
     } })
     if (path === '/api/factor-research/studies/one') return route.fulfill({ json: study })
     if (path === '/api/factor-research/run') {
@@ -56,9 +56,22 @@ test('factor demos follow the scheduler to the selected study and preserve the c
   await expect(page).toHaveURL(/factors\?studyId=one$/)
   await expect(spinner).toHaveCount(0)
   await expect(page.getByText('一次性留出集保管庫 · 已使用')).toBeVisible()
+  const checkLayout = async (label: string) => {
+    const cards = page.locator('.result-summary-grid').filter({ hasText: 'PSR' }).locator('.metric-card')
+    await expect(cards).toHaveCount(4)
+    const bottoms = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().bottom))
+    expect(new Set(bottoms).size).toBe(1)
+    const saved = page.getByRole('combobox', { name: label })
+    await expect(saved).toHaveValue('one')
+    await expect(saved).toHaveCSS('text-overflow', 'ellipsis')
+    expect(await saved.evaluate(el => parseFloat(getComputedStyle(el).paddingInlineEnd))).toBeGreaterThanOrEqual(24)
+    expect(await saved.evaluate(el => el.clientWidth <= el.parentElement!.clientWidth)).toBe(true)
+  }
+  await checkLayout('已儲存的研究')
   await page.getByRole('button', { name: '應用程式選單' }).click()
   await page.getByRole('button', { name: '語言 · English' }).click()
   await expect(page.getByRole('table', { name: 'Factor evaluation' })).toContainText('0.21')
+  await checkLayout('Saved studies')
   await page.getByText(/Sealed factor store/).click()
   await expect(page.getByText('workspace/factors/trend')).toBeVisible()
   await page.getByText(/Signals · alpha_signal/).click()

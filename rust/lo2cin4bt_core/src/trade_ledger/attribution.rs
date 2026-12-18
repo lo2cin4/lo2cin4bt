@@ -34,7 +34,9 @@ impl AssetTradeLedger {
             if delta.iter().all(|v| *v == 0.0) {
                 continue;
             }
-            if self.staged.is_none() && self.marks.rows.len()>=65536 {self.resource_failed=true;return Err(fail("ledger attribution count resource budget exceeded"));}
+            if self.staged.is_none() && self.marks.rows.len() >= 65536 {
+                self.spill_or_fail("ledger attribution count resource budget exceeded")?;
+            }
             let pnl_row=BTreeMap::from([
                 ("Ledger_contract".into(), json!(super::CONTRACT)),
                 ("Pnl_contract".into(), json!(CONTRACT)),

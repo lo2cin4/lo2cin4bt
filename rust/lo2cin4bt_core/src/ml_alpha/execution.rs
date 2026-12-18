@@ -191,6 +191,15 @@ pub(super) fn execute(
         return Err("inconsistent signal training or holdout boundary".into());
     }
     let mut schedule = vec![Vec::new(); clock.sessions.len()];
+    let mut flatten = vec![Vec::new(); clock.sessions.len()];
+    for (symbol, origins) in &source.missing_feature_origins {
+        for &origin in origins {
+            if origin >= clock.sessions.len().saturating_sub(policy.horizon_bars) {
+                return Err("missing feature outside prediction grid".into());
+            }
+            flatten[origin + 1].push(symbol.as_str());
+        }
+    }
     for row in &table.rows {
         let origin = clock
             .closes
@@ -204,6 +213,13 @@ pub(super) fn execute(
                 .ok_or("signal inside training warmup")?
                 / policy.fold_bars
         };
+        if source
+            .missing_feature_origins
+            .get(&row.symbol)
+            .is_some_and(|origins| origins.binary_search(&origin).is_ok())
+        {
+            return Err("signal contradicts missing feature".into());
+        }
         if row.fold_id as usize != expected_fold {
             return Err("signal assigned to incorrect prediction fold".into());
         }
@@ -223,11 +239,22 @@ pub(super) fn execute(
         }
     }
     let mut active: BTreeMap<&str, &SignalRow> = BTreeMap::new();
+    let mut canceled_through = BTreeMap::new();
     let mut checkpoints = Vec::with_capacity(2 * clock.sessions.len());
     for (i, incoming) in schedule.into_iter().enumerate() {
         let open = clock.opens[i];
         active.retain(|_, r| r.horizon_end_ts > open);
+        for &symbol in &flatten[i] {
+            active.remove(symbol);
+            canceled_through.insert(symbol, clock.closes[i - 1]);
+        }
         for row in incoming {
+            if canceled_through
+                .get(row.symbol.as_str())
+                .is_some_and(|&ts| row.decision_ts <= ts)
+            {
+                continue;
+            }
             // A delayed older publication must not displace a newer signal.
             if active
                 .get(row.symbol.as_str())

@@ -10,7 +10,7 @@ mod transforms;
 
 pub use alignment::*;
 pub use bars::*;
-pub use reader::read_pit_parquet;
+pub use reader::{read_pit, read_pit_parquet};
 pub use stationarity::*;
 pub use transforms::*;
 

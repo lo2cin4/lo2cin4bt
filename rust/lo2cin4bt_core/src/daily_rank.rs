@@ -378,7 +378,7 @@ fn run_daily_rank_with_policy(mut input: DailyRankAccountingInput, policy: &crat
     }
 
     let start_equity = input.config.starting_equity;
-    let mut trade_ledger = crate::trade_ledger::AssetTradeLedger::new(start_equity)?;
+    let mut trade_ledger = crate::trade_ledger::AssetTradeLedger::new_spillable(start_equity)?;
     let mut equity = start_equity;
     let mut previous_weights = vec![0.0; cols];
     let mut events = Vec::with_capacity(rows);

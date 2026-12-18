@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lo2cin4bt/contracts/alpha-signal-v1.schema.json",
   "title": "alpha_signal.v1 out-of-sample ZSTD Parquet signals",
-  "description": "P1/P2/P8/P9 signal_manifest.json. One immutable Parquet file beside the manifest. The #row anchor describes its logical records. Strict ascending (decision_ts, symbol) order, with one fold per decision. The Rust reader enforces physical types, inter-column comparisons, order, counts and hashes.",
+  "description": "signal_manifest.json. One immutable Parquet file beside the manifest. The #row anchor describes its logical records. Strict ascending (decision_ts, symbol) order, with one fold per decision. The Rust reader enforces physical types, inter-column comparisons, order, counts and hashes.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,6 +25,15 @@
         "type": "array",
         "minItems": 1,
         "items": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "missing_feature_origins": {
+      "description": "Increasing zero-based decision indices per symbol. Missing features cancel any remaining exposure at the following open.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "array", "minItems": 1, "uniqueItems": true,
+        "items": { "type": "integer", "minimum": 0 }
       }
     },
     "fold_policy": {

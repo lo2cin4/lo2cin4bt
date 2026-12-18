@@ -272,6 +272,8 @@ pub struct TimelineAccountingSummary {
     pub active_rebalances: usize,
     pub average_turnover: f64,
     pub average_gross_exposure: f64,
+    /// Peak-to-trough return measured on session closes.
+    pub max_drawdown: Option<f64>,
     pub intraday_max_drawdown: Option<f64>,
     pub events: Vec<TimelineCheckpointEvent>,
     pub daily_events: Vec<TimelineDailyEvent>,
@@ -375,6 +377,10 @@ pub(crate) fn run_timeline_accounting_with_control(
         active_rebalances,
         average_turnover,
         average_gross_exposure,
+        max_drawdown: (!daily_events.is_empty()).then(|| {
+            let closes: Vec<_> = daily_events.iter().map(|e| e.equity_after_trade).collect();
+            crate::metrics::calc_max_drawdown(&closes)
+        }),
         intraday_max_drawdown,
         events,
         daily_events,
@@ -1378,7 +1384,7 @@ fn cash_weight_for(weights: &BTreeMap<String, f64>) -> f64 {
 }
 
 fn gross_exposure(weights: &BTreeMap<String, f64>) -> f64 {
-    weights.values().map(|value| value.abs()).sum()
+    weights.values().fold(0.0, |gross, value| gross + value.abs())
 }
 
 fn active_positions(weights: &BTreeMap<String, f64>) -> usize {
@@ -2357,7 +2363,11 @@ fn execute_from_close(
 )->Result<TimelineKernelSummary,TimelineAccountingError> {
     let mut equity = config.starting_equity;
     let start_equity = equity;
-    let mut trade_ledger = if staged_ledger {AssetTradeLedger::new_staged(start_equity)?} else {AssetTradeLedger::new(start_equity)?};
+    let mut trade_ledger = if staged_ledger {
+        AssetTradeLedger::new_staged(start_equity)?
+    } else {
+        AssetTradeLedger::new_spillable(start_equity)?
+    };
     let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
     let mut previous_cash_weight = 1.0;
     if let Some(last) = prior {

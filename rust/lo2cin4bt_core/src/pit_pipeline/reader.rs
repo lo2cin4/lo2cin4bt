@@ -1,6 +1,6 @@
-use super::{PitDataset, PitError, PitRow, SeriesKey};
+use super::{PitDataset, PitError, PitReadOptions, PitRow, SeriesKey};
 use crate::{exchange_calendar::parse_strict_iso_date, market_data_kernel::vintage::timestamp_ns};
-use arrow_array::{cast::AsArray, types::*, Array, ArrayRef, RecordBatch};
+use arrow_array::{cast::AsArray, types::*, Array, ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, TimeUnit};
 use chrono::{Duration, NaiveDate};
 use parquet::{
@@ -18,10 +18,21 @@ use std::{
 /// .parquet files in UTF-8 filename order. Hash length-prefixed names and file
 /// digests so relocation is safe and renames, additions and removals are visible.
 pub fn read_pit_parquet(path: &Path) -> Result<PitDataset, PitError> {
-    let mut dataset = PitDataset {
-        series: Default::default(),
-        source_sha256: String::new(),
-    };
+    read_snapshot(path, PitReadOptions::default(), false)
+}
+
+/// Read a CSV file or a ZSTD Parquet snapshot with an explicit timing policy.
+pub fn read_pit(path: &Path, options: PitReadOptions) -> Result<PitDataset, PitError> {
+    read_snapshot(
+        path,
+        options,
+        path.extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("csv")),
+    )
+}
+
+fn read_snapshot(path: &Path, options: PitReadOptions, csv: bool) -> Result<PitDataset, PitError> {
+    let mut dataset = PitDataset::new(options);
     dataset.source_sha256 = if path.is_dir() {
         let mut files = Vec::new();
         for entry in fs::read_dir(path)? {
@@ -52,6 +63,10 @@ pub fn read_pit_parquet(path: &Path) -> Result<PitDataset, PitError> {
             );
         }
         format!("{:x}", digest.finalize())
+    } else if csv {
+        let bytes = fs::read(path)?;
+        decode_csv(&bytes, series_name(path)?, &mut dataset)?;
+        format!("{:x}", Sha256::digest(&bytes))
     } else {
         format!("{:x}", read_file(path, &mut dataset)?)
     };
@@ -61,14 +76,44 @@ pub fn read_pit_parquet(path: &Path) -> Result<PitDataset, PitError> {
     Ok(dataset)
 }
 
+fn series_name(path: &Path) -> Result<&str, PitError> {
+    path.file_stem()
+        .and_then(|v| v.to_str())
+        .ok_or(PitError::Invalid("missing series name"))
+}
+
+// Batch CSV cells into nullable UTF-8 columns for the same schema decoder.
+fn decode_csv(bytes: &[u8], stem: &str, dataset: &mut PitDataset) -> Result<(), PitError> {
+    let mut reader = csv::Reader::from_reader(bytes);
+    let error = |e: csv::Error| PitError::Data(e.to_string());
+    let names = reader.headers().map_err(error)?.clone();
+    if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+        return Err(PitError::Invalid("ambiguous CSV column"));
+    }
+    let mut records = reader.records();
+    loop {
+        let rows = records
+            .by_ref()
+            .take(8192)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let columns = names.iter().enumerate().map(|(j, name)| {
+            let col =
+                StringArray::from_iter(rows.iter().map(|row| row.get(j).filter(|v| !v.is_empty())));
+            (name, std::sync::Arc::new(col) as ArrayRef)
+        });
+        decode(&RecordBatch::try_from_iter(columns)?, stem, dataset)?;
+    }
+}
+
 fn read_file(
     path: &Path,
     dataset: &mut PitDataset,
 ) -> Result<sha2::digest::Output<Sha256>, PitError> {
-    let stem = path
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .ok_or(PitError::Invalid("missing series name"))?;
+    let stem = series_name(path)?;
     let file = File::open(path)?;
     let size =
         usize::try_from(file.metadata()?.len()).map_err(|_| PitError::Invalid("oversize file"))?;
@@ -106,28 +151,44 @@ fn decode(batch: &RecordBatch, stem: &str, dataset: &mut PitDataset) -> Result<(
     let required = |name: &str| {
         batch
             .column_by_name(name)
-            .ok_or_else(|| PitError::Data(format!("missing Parquet column {name}")))
+            .ok_or_else(|| PitError::Data(format!("missing PIT column {name}")))
     };
-    let series = batch.column_by_name("series_id");
+    let periods = batch.column_by_name("obs_date").is_none();
+    let series = if periods {
+        Some(required("series")?)
+    } else {
+        batch.column_by_name("series_id")
+    };
     let entity = batch.column_by_name("entity_id");
-    let obs = required("obs_date")?;
+    let obs = required(if periods { "period" } else { "obs_date" })?;
     let released = required("released_at")?;
     let seen = required("first_seen_at")?;
     let available = required("available_at")?;
     let visible = batch.column_by_name("visible_ts");
-    let finality = required("is_final")?;
-    let revision = required("revision_seq")?;
-    let value = required("value")?;
+    let mode = batch.column_by_name("ingest_mode");
+    let finality = required(if periods { "tentative" } else { "is_final" })?;
+    let revision = required(if periods { "revision" } else { "revision_seq" })?;
+    let numeric = batch.column_by_name("value_numeric").filter(|_| periods);
+    let value = batch.column_by_name("value");
+    if numeric.is_none() && value.is_none() {
+        return Err(PitError::Invalid("missing PIT value column"));
+    }
     for i in 0..batch.num_rows() {
-        let is_final = match finality.data_type() {
+        let flag = match finality.data_type() {
             DataType::Boolean if finality.is_valid(i) => finality.as_boolean().value(i),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => match text(finality, i)? {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return Err(PitError::Invalid("invalid finality flag")),
+            },
             _ => match unsigned(finality, i)? {
                 0 => false,
                 1 => true,
-                _ => return Err(PitError::Invalid("is_final must be boolean or 0/1")),
+                _ => return Err(PitError::Invalid("invalid finality flag")),
             },
         };
         // A tentative row need not have any release evidence.
+        let is_final = if periods { !flag } else { flag };
         if !is_final {
             continue;
         }
@@ -141,7 +202,6 @@ fn decode(batch: &RecordBatch, stem: &str, dataset: &mut PitDataset) -> Result<(
                 .map(|col| text(col, i).map(str::to_owned))
                 .transpose()?,
         };
-        let rows = dataset.series.entry(key).or_default();
         let obs_date = match obs.data_type() {
             DataType::Date32 if obs.is_valid(i) => NaiveDate::from_ymd_opt(1970, 1, 1)
                 .unwrap()
@@ -151,16 +211,31 @@ fn decode(batch: &RecordBatch, stem: &str, dataset: &mut PitDataset) -> Result<(
                 .ok_or(PitError::Invalid("invalid Date32"))?,
             _ => parse_strict_iso_date(text(obs, i)?).map_err(PitError::Data)?,
         };
-        rows.push(PitRow {
-            obs_date,
-            released_at: timestamp(released, i)?,
-            first_seen_at: timestamp(seen, i)?,
-            available_at: timestamp(available, i)?,
-            visible_ts: visible.map(|col| timestamp(col, i)).transpose()?.flatten(),
-            is_final,
-            revision_seq: unsigned(revision, i)?,
-            value: number(value, i)?,
-        });
+        let backfill = mode
+            .filter(|col| col.is_valid(i))
+            .map(|col| text(col, i))
+            .transpose()?
+            == Some("backfill");
+        let value = numeric
+            .filter(|col| col.is_valid(i))
+            .or(value)
+            .map(|col| number(col, i))
+            .transpose()?
+            .flatten();
+        dataset.push(
+            key,
+            PitRow {
+                obs_date,
+                released_at: timestamp(released, i)?,
+                first_seen_at: timestamp(seen, i)?,
+                available_at: timestamp(available, i)?,
+                visible_ts: visible.map(|col| timestamp(col, i)).transpose()?.flatten(),
+                is_final,
+                revision_seq: unsigned(revision, i)?,
+                value,
+            },
+            backfill,
+        )?;
     }
     Ok(())
 }
@@ -221,6 +296,9 @@ fn integer(col: &ArrayRef, i: usize) -> Result<i128, PitError> {
         DataType::UInt16 => col.as_primitive::<UInt16Type>().value(i).into(),
         DataType::UInt32 => col.as_primitive::<UInt32Type>().value(i).into(),
         DataType::UInt64 => col.as_primitive::<UInt64Type>().value(i).into(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => text(col, i)?
+            .parse()
+            .map_err(|_| PitError::Invalid("expected integer"))?,
         _ => return Err(PitError::Invalid("expected integer")),
     })
 }
@@ -236,6 +314,9 @@ fn number(col: &ArrayRef, i: usize) -> Result<Option<f64>, PitError> {
     let value = match col.data_type() {
         DataType::Float64 => col.as_primitive::<Float64Type>().value(i),
         DataType::Float32 => col.as_primitive::<Float32Type>().value(i).into(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => text(col, i)?
+            .parse()
+            .map_err(|_| PitError::Invalid("expected numeric value"))?,
         _ => {
             let v = integer(col, i)?;
             if v as f64 as i128 != v {

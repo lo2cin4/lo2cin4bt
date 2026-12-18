@@ -25,10 +25,27 @@ pub struct PitRow {
     pub value: Option<f64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PitReadOptions {
+    /// Model publication only for explicit backfills without a release clock.
+    pub backfill_lag_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackfillAudit {
+    pub backfill_lag_days: u32,
+    /// Distinct final source rows admitted by the last decision, before carry.
+    pub backfill_lag_rows: usize,
+}
+
+#[derive(Debug, Default)]
 pub struct PitDataset {
     pub(super) source_sha256: String,
     pub(super) series: BTreeMap<SeriesKey, Vec<PitRow>>,
+    options: PitReadOptions,
+    // Indexed separately to preserve raw source clocks and strict PitRow semantics.
+    modeled: BTreeMap<SeriesKey, BTreeMap<usize, i64>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +146,57 @@ impl PitRow {
 }
 
 impl PitDataset {
+    pub(super) fn new(options: PitReadOptions) -> Self {
+        Self {
+            options,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn push(
+        &mut self,
+        key: SeriesKey,
+        row: PitRow,
+        backfill: bool,
+    ) -> Result<(), PitError> {
+        if let (true, None, Some(days)) =
+            (backfill, row.released_at, self.options.backfill_lag_days)
+        {
+            let ts = row
+                .obs_date
+                .checked_add_days(Days::new(days.into()))
+                .and_then(|d| d.and_hms_nano_opt(23, 59, 59, 999_999_999))
+                .and_then(|dt| dt.and_utc().timestamp_nanos_opt())
+                .ok_or(PitError::Invalid("backfill lag outside timestamp range"))?;
+            let index = self.series.get(&key).map_or(0, Vec::len);
+            self.modeled
+                .entry(key.clone())
+                .or_default()
+                .insert(index, ts);
+        }
+        self.series.entry(key).or_default().push(row);
+        Ok(())
+    }
+
+    pub fn backfill_audit<'a>(
+        &self,
+        inputs: impl Iterator<Item = &'a SeriesKey>,
+        through: i64,
+    ) -> Option<BackfillAudit> {
+        let backfill_lag_days = self.options.backfill_lag_days?;
+        let keys: BTreeSet<_> = inputs.collect();
+        let backfill_lag_rows = keys
+            .into_iter()
+            .filter_map(|key| self.modeled.get(key))
+            .flat_map(|rows| rows.values())
+            .filter(|&&ts| ts <= through)
+            .count();
+        Some(BackfillAudit {
+            backfill_lag_days,
+            backfill_lag_rows,
+        })
+    }
+
     pub fn source_sha256(&self) -> &str {
         &self.source_sha256
     }
@@ -152,8 +220,13 @@ impl PitDataset {
         self.series
             .iter()
             .map(|(key, rows)| {
-                let points = align_pit(rows, decisions, &manifest.series[&key.series_id])
-                    .map_err(|e| PitError::Data(format!("{key:?}: {e}")))?;
+                let points = align_rows(
+                    rows,
+                    decisions,
+                    &manifest.series[&key.series_id],
+                    self.modeled.get(key),
+                )
+                .map_err(|e| PitError::Data(format!("{key:?}: {e}")))?;
                 Ok((key.clone(), points))
             })
             .collect()
@@ -171,6 +244,15 @@ pub fn align_pit(
     decisions: &[i64],
     policy: &SeriesPolicy,
 ) -> Result<Vec<AlignedPoint>, PitError> {
+    align_rows(rows, decisions, policy, None)
+}
+
+fn align_rows(
+    rows: &[PitRow],
+    decisions: &[i64],
+    policy: &SeriesPolicy,
+    modeled: Option<&BTreeMap<usize, i64>>,
+) -> Result<Vec<AlignedPoint>, PitError> {
     if decisions.windows(2).any(|w| w[0] >= w[1]) {
         return Err(PitError::Invalid("decision times must increase"));
     }
@@ -179,7 +261,7 @@ pub fn align_pit(
     }
     let mut events = Vec::new();
     let mut revisions = BTreeSet::new();
-    for row in rows.iter().filter(|r| r.is_final) {
+    for (index, row) in rows.iter().enumerate().filter(|(_, r)| r.is_final) {
         if row.value.is_some_and(|v| !v.is_finite())
             || !revisions.insert((row.obs_date, row.revision_seq))
         {
@@ -187,7 +269,17 @@ pub fn align_pit(
                 "nonfinite value or duplicate final revision",
             ));
         }
-        events.push((row.visibility(policy.lag_days)?, row));
+        let visible = match modeled.and_then(|times| times.get(&index)) {
+            Some(&ts) => {
+                // A supplied assertion still describes the original source clocks.
+                if row.visible_ts.is_some() {
+                    row.visibility(policy.lag_days)?;
+                }
+                ts
+            }
+            None => row.visibility(policy.lag_days)?,
+        };
+        events.push((visible, row));
     }
     events.sort_unstable_by_key(|&(ts, row)| (ts, row.obs_date, row.revision_seq));
     let mut events = events.into_iter().peekable();

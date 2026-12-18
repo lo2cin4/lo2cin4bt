@@ -42,6 +42,9 @@ pub struct SignalSource {
     pub dataset_sha256: String,
     /// Ordered feature columns within each symbol.
     pub factor_hashes: BTreeMap<String, Vec<String>>,
+    /// Missing decisions cancel even unexpired positions at the next open.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing_feature_origins: BTreeMap<String, Vec<usize>>,
     pub fold_policy: FoldPolicy,
     pub trial_count: usize,
     pub holdout_sealed: bool,
@@ -113,6 +116,14 @@ fn validate(source: &SignalSource, rows: &[SignalRow]) -> AlphaResult<()> {
         || p.warmup_bars == 0
         || p.fold_bars == 0
         || p.horizon_bars == 0
+        || source
+            .missing_feature_origins
+            .iter()
+            .any(|(symbol, origins)| {
+                !source.factor_hashes.contains_key(symbol)
+                    || origins.first().is_none_or(|&i| i < p.warmup_bars)
+                    || origins.windows(2).any(|w| w[0] >= w[1])
+            })
         || rows.is_empty()
     {
         return Err("invalid alpha provenance or empty signal".into());

@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     factor_store::{seal_factor, FactorSpec, FactorTemplate},
     pit_pipeline::{read_pit_parquet, PitManifest, PitVersion, SeriesKey, SeriesPolicy},
-    static_exchange_calendars::{static_sessions_in_range, StaticCalendarId},
+    static_exchange_calendars::{static_sessions_in_range, StaticCalendarId, StaticSessionWindow},
 };
 use arrow_array::{
     ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
@@ -55,6 +55,17 @@ pub fn demo_request(root: &Path, preset: &str) -> AlphaResult<ResearchRequest> {
     };
     let grid = static_sessions_in_range(calendar, "2024-02-01".parse()?, "2024-07-15".parse()?)?;
     let grid = grid.get(..96).ok_or("incomplete demo calendar")?;
+    synthetic_request(root, preset, calendar, symbols, grid, 80)
+}
+
+pub(crate) fn synthetic_request(
+    root: &Path,
+    preset: &str,
+    calendar: StaticCalendarId,
+    symbols: &[&str],
+    grid: &[StaticSessionWindow],
+    holdout: usize,
+) -> AlphaResult<ResearchRequest> {
     let times = grid
         .iter()
         .map(|s| {
@@ -187,7 +198,7 @@ pub fn demo_request(root: &Path, preset: &str) -> AlphaResult<ResearchRequest> {
             fold_bars: 12,
             horizon_bars: 1,
             embargo_bars: 2,
-            holdout_start_ts: times[80],
+            holdout_start_ts: times[holdout],
         },
         trial_count: 3,
         vault_dir: root.join("vault"),

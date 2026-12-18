@@ -154,7 +154,8 @@ export default function FactorResearchPage() {
       actions={selected?.preset && <span className="mini-badge">{t.synthetic}</span>}>
       <div className="page-stack">
         <div className="control-row-wrap">
-          <select className="text-input" style={{ maxWidth: '100%' }} aria-label={t.saved}
+          <select className="text-input" aria-label={t.saved}
+            style={{ minWidth: 0, maxWidth: '100%', paddingInlineEnd: '2rem', textOverflow: 'ellipsis' }}
             disabled={busy || !overview.data.studies.length} value={studyId} onChange={event => open(event.target.value)}>
             <option value="">{t.select}</option>
             {studyId && !selected && <option value={studyId}>{studyId}</option>}

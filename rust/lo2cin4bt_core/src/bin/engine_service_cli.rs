@@ -223,9 +223,48 @@ fn main() {
     }
 }
 
+fn seal_factor_command(
+    path: &std::path::Path,
+    output: &std::path::Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use lo2cin4bt_core::{
+        factor_store::{seal_factor, FactorSpec},
+        pit_pipeline::{read_pit, PitManifest, PitReadOptions, PitVersion, SeriesPolicy},
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        source_path: std::path::PathBuf,
+        source_sha256: Option<String>,
+        backfill_lag_days: Option<u32>,
+        pit_policy: std::collections::BTreeMap<String, SeriesPolicy>,
+        factor: FactorSpec,
+        decisions: Vec<i64>,
+    }
+    let req: Request = serde_json::from_slice(&std::fs::read(path)?)?;
+    let input = path.parent().ok_or("invalid spec path")?.join(req.source_path);
+    let source = read_pit(&input, PitReadOptions { backfill_lag_days: req.backfill_lag_days })?;
+    let policy = PitManifest {
+        schema_version: PitVersion::V1,
+        source_sha256: req.source_sha256.unwrap_or_else(|| source.source_sha256().into()),
+        series: req.pit_policy,
+    };
+    let m = seal_factor(output, &req.factor, &source, &policy, &req.decisions)?.manifest;
+    Ok(serde_json::json!({
+        "schema_version": m.schema_version, "factor_id": m.spec.factor_id,
+        "row_count": m.row_count, "content_hash": m.content_hash,
+        "parquet_relative_path": m.parquet_relative_path,
+        "future_perturbation_verified": m.future_perturbation_verified,
+        "backfill": m.backfill
+    }))
+}
+
 fn market_data_command(args: &[String]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["seal-factor", spec, output] => {
+            seal_factor_command(spec.as_ref(), output.as_ref()).map_err(|e| e.to_string())?
+        }
         ["ml-alpha", "--demo", preset, root] => {
             let study = lo2cin4bt_core::ml_alpha::run_demo(preset, std::path::Path::new(root))
                 .map_err(|e| e.to_string())?;
@@ -312,6 +351,7 @@ fn market_data_command(args: &[String]) -> Result<(), String> {
 }
 
 const MARKET_DATA_USAGE: &str = "No arguments or --server: run the engine_service.v1 JSON Lines server.\n\
+    seal-factor <spec.json> <out_dir>\n\
     ml-alpha --demo <btc|etfs> <fresh-study-directory>\n\
     ml-alpha <research.json> <signal-directory>\n\
     plan-wfa <repository-root> <wrapper.json> <evaluation-timeline.json>\n\

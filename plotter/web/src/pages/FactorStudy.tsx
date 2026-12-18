@@ -27,7 +27,7 @@ export function ResearchTable({ label, columns, rows }: {
 }
 
 function Metrics({ items }: { items: [string, ReactNode, string?][] }) {
-  return <div className="metric-grid result-summary-grid">
+  return <div className="metric-grid result-summary-grid" style={{ alignItems: 'stretch' }}>
     {items.map(([label, entry, hint]) => <div className="metric-card compact" key={label}>
       <div className="metric-label">{label}</div>
       <strong className="metric-value">{entry}</strong>

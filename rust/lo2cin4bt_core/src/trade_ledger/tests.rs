@@ -693,6 +693,42 @@ fn retained_ledger_byte_budget_blocks_finalization_without_truncating_rows() {
 }
 
 #[test]
+fn spill_preserves_inline_bytes_and_cleans_up_after_materialization() {
+    let mut inline = AssetTradeLedger::new(100.).unwrap();
+    let mut spill = AssetTradeLedger::new_spillable(100.).unwrap();
+    let flat = w(&[]);
+    let long = w(&[("A", 0.3), ("B", 0.7)]);
+    let short = w(&[("A", -0.2)]);
+    for ledger in [&mut inline, &mut spill] {
+        execute(ledger, "t1", &flat, &long, 100., 0.13);
+        ledger.checkpoint("t1", 99.87).unwrap();
+        ledger.accrue(&w(&[("A", 0.1)]), &flat, None, 99.97).unwrap();
+    }
+    // Force migration during a reversal after both order IDs are registered.
+    spill.retained_limit = spill.retained_bytes;
+    for ledger in [&mut inline, &mut spill] {
+        execute(ledger, "t2", &long, &short, 99.97, 0.23);
+        ledger.checkpoint("t2", 99.74).unwrap();
+        execute(ledger, "t3", &short, &flat, 99.74, 0.01);
+        ledger.checkpoint("t3", 99.73).unwrap();
+    }
+    let stage = spill.staged.as_ref().unwrap().directory.path().to_owned();
+    assert!(stage.is_dir());
+    assert!(spill.fills.is_empty() && spill.marks.rows.is_empty() && spill.fill_ids.is_empty());
+    let expected = inline.finish(99.73).unwrap();
+    let actual = spill.finish(99.73).unwrap();
+    assert!(!stage.exists());
+    for (a, b) in [
+        (actual.cycles, expected.cycles),
+        (actual.fills, expected.fills),
+        (actual.pnl, expected.pnl),
+        (actual.summary, expected.summary),
+    ] {
+        assert_eq!(serde_json::to_vec(&a).unwrap(), serde_json::to_vec(&b).unwrap());
+    }
+}
+
+#[test]
 fn repeatable_disk_ledger_sources_preserve_financial_checks() {
     use crate::result_validator::{JsonLinesResultWriter, SliceResultRows};
     let tables = published_fixture();

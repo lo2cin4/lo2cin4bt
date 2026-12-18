@@ -298,7 +298,7 @@ pub fn run_metrics_batch(input: MetricsBatchInput) -> Result<MetricsBatchSummary
             input.risk_free_rate,
         )?;
         let intraday_max_drawdown = if projected_indices.len() < end - start {
-            Some(nan_min(&build_drawdown(&input.equity[start..end])))
+            Some(calc_max_drawdown(&input.equity[start..end]))
         } else {
             None
         };
@@ -686,6 +686,10 @@ fn max_nonzero_run_ratio(values: &[Option<f64>]) -> f64 {
         }
     }
     max_run as f64 / values.len() as f64
+}
+
+pub(crate) fn calc_max_drawdown(values: &[f64]) -> f64 {
+    nan_min(&build_drawdown(values))
 }
 
 fn build_drawdown(values: &[f64]) -> Vec<f64> {

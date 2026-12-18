@@ -14,6 +14,51 @@ The desktop creates a new directory under `workspace/outputs/factor-research/`
 for each submission. It publishes the index only after receiving the study,
 matching the signal manifest and checking the validation report.
 
+## Seal a factor
+
+Run `engine_service_cli.exe seal-factor workspace/spec.json workspace/factors/rate`.
+The command resolves `source_path` relative to the spec and accepts a CSV file,
+a ZSTD Parquet file or a directory of ZSTD Parquet files. Supply the exact
+increasing market close grid in UTC nanoseconds. The following two decisions
+are enough to exercise the admission check.
+
+```json
+{
+  "source_path": "datasets/rates.parquet",
+  "decisions": [1735776000000000000, 1735862400000000000],
+  "pit_policy": {
+    "rate": {"ffill_limit": 1, "allow_zero_streak": true, "breakpoints": []}
+  },
+  "factor": {
+    "factor_id": "rate", "version": "1", "clock": "CRYPTO_24_7", "unit": "points",
+    "inputs": {"x": {"series_id": "rate"}},
+    "expression_or_template": {"template": "formula", "expression": "x * 100"},
+    "stationarity_params": {}
+  }
+}
+```
+
+Include every series in `pit_policy`. Optionally pin the snapshot with
+`source_sha256`. The receipt reports the same `content_hash` as
+`factor_manifest.json`. The store requires bit-identical past values when
+future inputs are perturbed.
+
+Use the [canonical columns](../../../../backtester/contracts/runtime/pit-data-v1.schema.json)
+or `series`, `period` (YYYY-MM-DD or Date32), `tentative` (0 final, 1 excluded),
+`revision`, `value_numeric` (preferred) or numeric `value`, `released_at`,
+`first_seen_at`, `available_at` and `ingest_mode`. Use offset-aware RFC 3339
+clocks in CSV and empty cells for nulls.
+
+By default the latest source clock governs visibility. An optional top-level
+`backfill_lag_days` models availability **only** for explicit `backfill` rows
+with no release time. It replaces the ingestion clocks with the last nanosecond
+of the UTC observation date plus that many calendar days. The manifest's
+`backfill` object records the lag and the number of final input rows admitted
+through the last decision, counting a carried vintage once. Use the same
+reader options for replay and append. This assumption cannot establish actual
+historical publication times or when revisions became known. Use a lag only
+when the source's vintage history supports it.
+
 ## Input
 
 Use [ResearchRequest](discovery.rs) as the wire format. The [two golden
@@ -38,6 +83,14 @@ Both save a complete `research.json`, the sealed factors, signal and vault.
 | `execution` | Positive `starting_equity`, nonnegative decimal `transaction_cost` and `slippage` per unit of turnover, and `allocation` set to `"long_bets"` or `{"top_positive": 2}` for up to two equally weighted positive scores |
 
 ## Timing and interpretation
+
+- `missing_oos_feature_bars` counts symbol and decision pairs with one or more
+  unavailable factors after warmup and before the unresolved horizon tail.
+  These pairs supply no training sample or score. The sealed signal records
+  their zero-based indices under `missing_feature_origins` and clears the
+  symbol at the next open. A study with no executable predictions fails.
+  `backtest.max_drawdown` uses session closes. `intraday_max_drawdown` is
+  separate and can be unavailable on a daily grid.
 
 - Factor diagnostics describe the initial training prefix only. For one
   symbol, IC uses blocks of up to ten decision origins. For panels, each

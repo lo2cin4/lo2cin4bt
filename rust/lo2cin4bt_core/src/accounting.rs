@@ -274,7 +274,7 @@ pub(crate) fn run_accounting_with_policy(input: AccountingInput, policy: &crate:
 
     let mut equity = input.config.starting_equity;
     let start_equity = equity;
-    let mut trade_ledger = AssetTradeLedger::new(start_equity)?;
+    let mut trade_ledger = AssetTradeLedger::new_spillable(start_equity)?;
     let mut previous_weights: BTreeMap<String, f64> = BTreeMap::new();
     let mut previous_cash_weight = 1.0;
     let mut events = Vec::with_capacity(input.checkpoints.len());

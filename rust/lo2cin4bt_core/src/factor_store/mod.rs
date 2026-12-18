@@ -7,7 +7,9 @@ mod storage;
 pub use admission::{verify_future_perturbation_invariance, FactorInputs};
 pub use storage::read_factor;
 
-use crate::pit_pipeline::{PitDataset, PitError, PitManifest, PitVersion, SeriesKey, SeriesPolicy};
+use crate::pit_pipeline::{
+    BackfillAudit, PitDataset, PitError, PitManifest, PitVersion, SeriesKey, SeriesPolicy,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -112,6 +114,8 @@ pub struct FactorManifest {
     pub spec: FactorSpec,
     pub input_fingerprints: InputFingerprints,
     pub pit_policy: BTreeMap<String, SeriesPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backfill: Option<BackfillAudit>,
     pub future_perturbation_verified: bool,
     pub parquet_relative_path: String,
     pub parquet_sha256: String,
@@ -162,6 +166,7 @@ pub fn seal_factor(
         spec: spec.clone(),
         input_fingerprints: frame.fingerprints(decisions.len()),
         pit_policy: policy.series.clone(),
+        backfill: source.backfill_audit(spec.inputs.values(), decisions[decisions.len() - 1]),
         future_perturbation_verified: true,
         parquet_relative_path: base.parquet_relative_path,
         parquet_sha256: base.parquet_sha256,
@@ -184,7 +189,12 @@ pub fn append_factor(
     let _lock = storage::lock(root)?;
     let mut table = read_factor(root)?;
     let manifest = &mut table.manifest;
-    if policy.series != manifest.pit_policy {
+    if policy.series != manifest.pit_policy
+        || source.backfill_audit(
+            manifest.spec.inputs.values(),
+            table.rows.last().unwrap().decision_ts,
+        ) != manifest.backfill
+    {
         return Err(FactorError::HistoryMismatch);
     }
     if tail.is_empty() {
@@ -204,6 +214,8 @@ pub fn append_factor(
     }
     let rows = frame.admit(&decisions, &table.rows)?;
     manifest.input_fingerprints = frame.fingerprints(decisions.len());
+    manifest.backfill =
+        source.backfill_audit(manifest.spec.inputs.values(), *decisions.last().unwrap());
     manifest
         .tail_partitions
         .push(storage::write_partition(root, &rows)?);
@@ -220,6 +232,13 @@ pub fn replay_signal(
     decision_ts: i64,
 ) -> Result<FactorRow, FactorError> {
     let FactorTable { manifest, rows } = read_factor(root)?;
+    if source.backfill_audit(
+        manifest.spec.inputs.values(),
+        rows.last().unwrap().decision_ts,
+    ) != manifest.backfill
+    {
+        return Err(FactorError::HistoryMismatch);
+    }
     let i = rows
         .binary_search_by_key(&decision_ts, |r| r.decision_ts)
         .map_err(|_| FactorError::Invalid("decision absent from factor grid"))?;

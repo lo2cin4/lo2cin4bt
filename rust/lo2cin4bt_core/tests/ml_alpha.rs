@@ -278,6 +278,130 @@ fn request(root: &Path, calendar: StaticCalendarId, symbols: &[&str]) -> Researc
     request
 }
 
+// Re-seal both features with the same gap to check counting by origin, not column.
+fn cut_features(root: &Path, req: &mut ResearchRequest, symbol: &str, first: usize, last: usize) {
+    use lo2cin4bt_core::{
+        factor_store::{read_factor, seal_factor},
+        pit_pipeline::{read_pit_parquet, BreakAction, Breakpoint, PitManifest, PitVersion},
+    };
+    let data = read_pit_parquet(&root.join("pit.parquet")).unwrap();
+    for (i, path) in req.factors.get_mut(symbol).unwrap().iter_mut().enumerate() {
+        let table = read_factor(path).unwrap();
+        let grid: Vec<_> = table.rows.iter().map(|r| r.decision_ts).collect();
+        let mut series = table.manifest.pit_policy;
+        let cut = Breakpoint {
+            start: chrono::DateTime::from_timestamp_nanos(grid[first]).date_naive(),
+            end: chrono::DateTime::from_timestamp_nanos(grid[last]).date_naive(),
+            action: BreakAction::Cut,
+        };
+        for policy in series.values_mut() {
+            policy.breakpoints.push(cut);
+        }
+        let policy = PitManifest {
+            schema_version: PitVersion::V1,
+            source_sha256: data.source_sha256().into(),
+            series,
+        };
+        *path = root.join(format!("cut-{i}"));
+        seal_factor(path, &table.manifest.spec, &data, &policy, &grid).unwrap();
+    }
+}
+
+fn missing_tail(root: &Path, first: usize) -> ResearchRequest {
+    let mut req = request(root, StaticCalendarId::Crypto247, &["BTC"]);
+    req.fold_policy.horizon_bars = 3;
+    cut_features(root, &mut req, "BTC", first, 95);
+    req
+}
+
+#[test]
+fn panel_gaps_keep_other_symbols_and_session_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path(), StaticCalendarId::Xnys, TRACKS[1].1);
+    cut_features(dir.path(), &mut req, "SPY", 44, 48);
+    let output = dir.path().join("signal");
+    let study = discover_and_backtest(&req, &output).unwrap();
+    assert_eq!(study.missing_oos_feature_bars, 5);
+    assert_eq!(study.anti_overfitting.sessions, 47);
+    assert_eq!(study.oos.development.count, 47 * 4 - 5);
+    assert_eq!(study.oos.holdout.count, 15 * 4);
+    let grid = sessions(StaticCalendarId::Xnys);
+    let table = read_signal(&output).unwrap();
+    for (i, session) in grid.iter().enumerate().take(50).skip(44) {
+        let ts = session.close_utc.timestamp_nanos_opt().unwrap();
+        let rows: Vec<_> = table
+            .rows
+            .iter()
+            .filter(|row| row.decision_ts == ts)
+            .collect();
+        assert_eq!(rows.len(), if i < 49 { 3 } else { 4 });
+        assert_eq!(rows.iter().any(|row| row.symbol == "SPY"), i == 49);
+    }
+}
+
+#[test]
+fn missing_tail_is_omitted_flat_and_replayable() {
+    let dir = tempfile::tempdir().unwrap();
+    let req = missing_tail(dir.path(), 67);
+    let output = dir.path().join("signal");
+    let study = discover_and_backtest(&req, &output).unwrap();
+    assert_eq!(study.missing_oos_feature_bars, 26);
+    assert_eq!(study.oos.holdout.count, 0);
+    assert_eq!(study.oos.holdout.mse, None);
+    assert_eq!(study.oos.development.count, 35);
+    let table = read_signal(&output).unwrap();
+    assert_eq!(
+        table.manifest.source.missing_feature_origins["BTC"],
+        (67..93).collect::<Vec<_>>()
+    );
+    let result = &study.backtest;
+    assert_eq!(result.result_validation.status, "valid");
+    assert!(result.events[2 * 68..]
+        .iter()
+        .all(|e| e.gross_exposure.to_bits() == 0));
+    let json = serde_json::to_value(&study).unwrap();
+    assert_eq!(json["missing_oos_feature_bars"], 26);
+    let summary = &json["backtest"];
+    assert!(summary.get("intraday_max_drawdown").is_some());
+    let mut peak: f64 = 0.;
+    let mut worst: f64 = 0.;
+    for close in &result.daily_events {
+        peak = peak.max(close.equity_after_trade);
+        worst = worst.min(close.equity_after_trade / peak - 1.);
+    }
+    assert_abs_diff_eq!(
+        summary["max_drawdown"].as_f64().unwrap(),
+        worst,
+        epsilon = 1e-14
+    );
+    for key in ["equity_curve", "execution_equity_curve"] {
+        let curve = &summary["result_tables"][key];
+        assert!(curve.as_array().unwrap().len() >= 96);
+        assert!(!curve.to_string().contains("\"Gross_exposure\":-0.0"));
+    }
+    // Force a positive three-bar position just before the gap, then replay.
+    let mut row = table.rows.last().unwrap().clone();
+    row.bet_size = Some(1.);
+    let replay = dir.path().join("replay");
+    seal_signal(&replay, table.manifest.source, &[row]).unwrap();
+    let bt = backtest_signal(&replay, &req.market, &req.execution).unwrap();
+    assert_eq!(bt.events[2 * 67].gross_exposure, 1.);
+    assert_eq!(bt.events[2 * 68].gross_exposure, 0.);
+}
+
+#[test]
+fn all_missing_oos_fails_without_publishing_a_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let req = missing_tail(dir.path(), 32);
+    let output = dir.path().join("signal");
+    let err = discover_and_backtest(&req, &output).unwrap_err();
+    assert!(
+        err.to_string().contains("no valid OOS predictions"),
+        "{err}"
+    );
+    assert!(!output.join("signal_manifest.json").exists());
+}
+
 #[test]
 fn vault_survives_restart_and_only_one_consumer_can_claim_the_holdout() {
     let dir = tempfile::tempdir_in(WORKSPACE).unwrap();

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lo2cin4bt/contracts/pit-data-v1.schema.json",
   "title": "pit_data.v1 point-in-time ZSTD Parquet series and panels",
-  "description": "P1/P2/P8/P9 snapshot manifest. Validate normalized Parquet records separately at #row. A single-series file may omit series_id and use its filename stem. A panel uses one nonempty entity_id per row. Each series and entity has its own revision chain and cleaning state.",
+  "description": "PIT snapshot manifest. Validate normalized Parquet records separately at #row. A single-series file may omit series_id and use its filename stem. A panel uses one nonempty entity_id per row. Each series and entity has its own revision chain and cleaning state.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "source_sha256", "series"],
