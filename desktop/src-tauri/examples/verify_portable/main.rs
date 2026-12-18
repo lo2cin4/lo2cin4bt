@@ -1,4 +1,4 @@
-//! Run via scripts/verify_windows_portable.ps1 against a freshly extracted ZIP.
+//! Run via the Windows or macOS portable verification script against a freshly extracted ZIP.
 mod fixture;
 #[cfg(windows)]
 mod process_tree;
@@ -418,21 +418,32 @@ impl Api {
         }
         assert_eq!(files.len(), 10);
         println!(
-            "Edge CDP: {} PNGs, {size} bytes in {}",
+            "Browser CDP: {} PNGs, {size} bytes in {}",
             files.len(),
             capture["output_dir"]
         );
     }
 }
 
-async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) {
+fn executable(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
+fn system_path() -> PathBuf {
+    #[cfg(windows)]
+    return Path::new(&env::var_os("SystemRoot").unwrap()).join("System32");
+    #[cfg(unix)]
+    PathBuf::from("/usr/bin:/bin")
+}
+
+async fn verify(root: &Path, browser: Option<&Path>, cwd: &Path, origin: &str, end: Value) {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let inputs = fixture::configs(root, end);
-    let mut desktop = Command::new(root.join("lo2cin4bt.exe"));
+    let mut desktop = Command::new(executable(root, "lo2cin4bt"));
     desktop.current_dir(cwd).arg("--headless");
     for (name, _) in env::vars_os() {
         if name.to_string_lossy().starts_with("LO2CIN4BT_") {
@@ -441,15 +452,14 @@ async fn verify(root: &Path, edge: &Path, cwd: &Path, origin: &str, end: Value) 
     }
     desktop
         .env_remove("CARGO_TARGET_DIR")
-        .env(
-            "PATH",
-            Path::new(&env::var_os("SystemRoot").unwrap()).join("System32"),
-        )
+        .env("PATH", system_path())
         .env("LO2CIN4BT_COPILOT_CONFIG_DIR", cwd.join("copilot"))
         .env("LO2CIN4BT_PORT", port.to_string())
-        .env("LO2CIN4BT_BROWSER_EXE", edge)
         .env("LO2CIN4BT_VERIFICATION_INPUTS", verification_inputs(root, &inputs))
         .env("LO2CIN4BT_YAHOO_BASE_URL", origin);
+    if let Some(path) = browser {
+        desktop.env("LO2CIN4BT_BROWSER_EXE", path);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -576,19 +586,26 @@ fn main() {
     assert!(root.is_absolute() && !root.join("outputs").exists());
     let cwd = root.parent().unwrap().join("launch");
     fs::create_dir(&cwd).unwrap();
+    #[cfg(windows)]
     let edge = ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
         .into_iter()
         .filter_map(env::var_os)
         .map(|dir| PathBuf::from(dir).join("Microsoft/Edge/Application/msedge.exe"))
         .find(|path| path.is_file())
         .expect("Microsoft Edge required");
+    #[cfg(windows)]
+    let browser = Some(edge.as_path());
+    #[cfg(unix)]
+    let override_path = env::var_os("LO2CIN4BT_BROWSER_EXE").map(PathBuf::from);
+    #[cfg(unix)]
+    let browser = override_path.as_deref();
     rustls::crypto::ring::default_provider()
         .install_default()
         .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let run = || {
-        let (origin, end) = fixture::providers(&root.join("engine_service_cli.exe"), &cwd);
-        runtime.block_on(verify(&root, &edge, &cwd, &origin, end));
+        let (origin, end) = fixture::providers(&executable(&root, "engine_service_cli"), &cwd);
+        runtime.block_on(verify(&root, browser, &cwd, &origin, end));
         research::verify(&root, &cwd, &origin);
         let bytes = verified_output_bytes(&root.join("outputs"));
         println!("Verified outputs: {bytes} bytes, zero .in_progress.sqlite3 files");

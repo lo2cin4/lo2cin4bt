@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 lo2cin4bt runs backtests locally with a Rust engine. Describe a trading strategy to AI, compare parameters on your desktop, test the strategy on later data and combine strategies into a portfolio.
 
-**The v3.0.0 research engine and desktop gateway are 100% pure Rust.** The portable Windows x64 ZIP includes the compiled React interface. Extract it and run the app without Python or Node.js.
+**The v3.0.0 research engine and desktop gateway are 100% pure Rust.** The Windows x64 and macOS ZIPs include the compiled React interface. Neither Python nor Node.js is required.
 
 ## Factor & ML Research
 
@@ -43,7 +43,7 @@ See [strategy settings and compatibility](docs/backtest-config-and-contracts.md)
 
 If your IDE's AI assistant can read and edit project files, you can use your existing subscription to develop strategies without setting up an API key in lo2cin4bt.
 
-Extract the Windows portable ZIP. In your IDE, choose **Open Folder** and select the folder containing both `lo2cin4bt.exe` and `AGENTS.md`.
+Extract the entire ZIP. In your IDE, choose **Open Folder** and select the folder containing `AGENTS.md` and `lo2cin4bt` (`lo2cin4bt.exe` on Windows).
 
 Ask your assistant to read `AGENTS.md` and the AI manual at `docs/ai/AI_MANUAL_SKILL.md`, check the extracted files and launch the app. Four bundled skills guide it through the research workflow, strategy design, backtesting and performance analysis.
 
@@ -119,11 +119,16 @@ With [`data.sealed_bundle_reuse`](docs/backtest-config-and-contracts.md#reuse-se
 
 ## Quick start
 
-**Windows 10 or 11 on x64** · No installation required · No macOS build yet
+**macOS** · Download the [arm64 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-macos-arm64.zip) for Apple Silicon (M1, M2, M3, M4 and later) or the [x64 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-macos-x64.zip) for Intel. [Check SHA-256](docs/INSTALL.md#macos-portable-zip-path-a), extract the entire ZIP into a new folder and double-click **`Start lo2cin4bt.command`**.
+
+If Gatekeeper blocks the first launch, confirm you trust the download. Right-click the launcher and choose **Open**, or select **Open Anyway** in **System Settings → Privacy & Security**. You can also run `xattr -cr .` inside the newly extracted app folder only. This clears all extended attributes recursively.
+
+**Windows 10 or 11 on x64** · No installation required
 
 1. [Download the Windows ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-windows-x64.zip), right-click it and choose **Extract All**.
 2. Open the extracted folder and double-click **`lo2cin4bt.exe`** at the top level. Keep the other files in place.
-3. In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**. When it finishes, click **Open Metrics**.
+
+**First backtest** · In **Run Center → Built-in**, select **QQQ | Daily SMA Cross | yfinance** and click **Run Backtest Batch**. When it finishes, click **Open Metrics**.
 
 The app includes 11 backtest examples and 11 walk-forward examples. The QQQ example needs internet access to Yahoo Finance. You can run it without a brokerage account or an AI key.
 

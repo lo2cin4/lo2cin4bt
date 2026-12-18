@@ -32,6 +32,16 @@ pub(super) struct Release {
     pub sha256_asset_url: Option<String>,
 }
 
+pub(super) fn archive_name(version: &str, os: &str, arch: &str) -> io::Result<String> {
+    let platform = match (os, arch) {
+        ("windows", "x86_64") => "windows-x64",
+        ("macos", "aarch64") => "macos-arm64",
+        ("macos", "x86_64") => "macos-x64",
+        _ => return Err(invalid("Unsupported portable platform")),
+    };
+    Ok(format!("lo2cin4bt-v{version}-{platform}.zip"))
+}
+
 fn newer(tag: &str, current: &str) -> io::Result<bool> {
     let parse = |v: &str| Version::parse(v).map_err(|_| invalid("Invalid release version"));
     Ok(parse(tag)?.cmp_precedence(&parse(current)?).is_gt())
@@ -42,7 +52,15 @@ fn allowed(url: &Url, loopback: bool) -> bool {
         return false;
     }
     match (url.scheme(), url.host_str(), url.port()) {
-        ("https", Some("github.com" | "objects.githubusercontent.com"), None) => true,
+        (
+            "https",
+            Some(
+                "github.com"
+                | "objects.githubusercontent.com"
+                | "release-assets.githubusercontent.com",
+            ),
+            None,
+        ) => true,
         ("http", Some("127.0.0.1"), Some(1..)) => loopback,
         _ => false,
     }
@@ -109,12 +127,16 @@ impl Source {
     pub async fn latest(&self) -> io::Result<Release> {
         let raw = self.download(&self.api, 2 * 1024 * 1024, 10).await?;
         let release: GithubRelease = serde_json::from_slice(&raw)?;
+        self.select(release, std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn select(&self, release: GithubRelease, os: &str, arch: &str) -> io::Result<Release> {
         let tag = release
             .tag_name
             .strip_prefix('v')
             .unwrap_or(&release.tag_name);
         let update_available = newer(tag, VERSION)?;
-        let zip = format!("lo2cin4bt-v{tag}-windows-x64.zip");
+        let zip = archive_name(tag, os, arch)?;
         let trusted = |s: &str| {
             if !Url::parse(s).is_ok_and(|u| allowed(&u, self.loopback)) {
                 return Err(invalid("Untrusted release URL"));
@@ -148,6 +170,39 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_only_the_matching_zip_and_checksum() {
+        let platforms = [
+            ("windows", "x86_64", "windows-x64"),
+            ("macos", "aarch64", "macos-arm64"),
+            ("macos", "x86_64", "macos-x64"),
+        ];
+        let source = Source::new(None).unwrap();
+        for (os, arch, expected) in platforms {
+            let mut assets = Vec::new();
+            for (_, _, platform) in platforms {
+                for suffix in ["", ".sha256"] {
+                    let name = format!("lo2cin4bt-v3.1.0-{platform}.zip{suffix}");
+                    assets.push(Asset {
+                        browser_download_url: format!("https://github.com/{name}"),
+                        name,
+                    });
+                }
+            }
+            let release = GithubRelease {
+                tag_name: "v3.1.0".into(),
+                html_url: "https://github.com/release".into(),
+                body: None,
+                assets,
+            };
+            let selected = source.select(release, os, arch).unwrap();
+            let url = format!("https://github.com/lo2cin4bt-v3.1.0-{expected}.zip");
+            assert_eq!(selected.sha256_asset_url, Some(format!("{url}.sha256")));
+            assert_eq!(selected.zip_asset_url, Some(url));
+        }
+        assert!(archive_name("3.1.0", "windows", "aarch64").is_err());
+    }
 
     #[test]
     fn versions_follow_semver_precedence() {

@@ -14,6 +14,13 @@ pub(super) fn find() -> Option<PathBuf> {
     resolve(|name| env::var_os(name), cfg!(windows))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_browsers(applications: PathBuf) -> impl Iterator<Item = PathBuf> {
+    ["Microsoft Edge", "Google Chrome", "Chromium"]
+        .into_iter()
+        .map(move |name| applications.join(format!("{name}.app/Contents/MacOS/{name}")))
+}
+
 fn resolve(get: impl Fn(&str) -> Option<OsString>, windows: bool) -> Option<PathBuf> {
     let override_path = get("LO2CIN4BT_BROWSER_EXE").map(PathBuf::from);
     let installs = [
@@ -30,8 +37,20 @@ fn resolve(get: impl Fn(&str) -> Option<OsString>, windows: bool) -> Option<Path
     } else {
         ["msedge", "chrome", "chromium"]
     };
-    override_path
-        .into_iter()
+    let candidates = override_path.into_iter();
+    #[cfg(target_os = "macos")]
+    let candidates = candidates.chain(
+        std::iter::once(PathBuf::from("/Applications"))
+            .chain(
+                get("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|home| home.join("Applications")),
+            )
+            .filter(|_| !windows)
+            .flat_map(macos_browsers),
+    );
+    candidates
         .chain(installs.into_iter().filter_map(|(variable, name)| {
             get(variable)
                 .filter(|_| windows)
@@ -213,6 +232,22 @@ mod tests {
         drop(profile);
         release.join().unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn discovers_macos_bundle_executables() {
+        for dir in ["/Applications", "/Users/test/Applications"] {
+            let paths: Vec<_> = macos_browsers(PathBuf::from(dir)).collect();
+            assert_eq!(
+                paths,
+                [
+                    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                    "Google Chrome.app/Contents/MacOS/Google Chrome",
+                    "Chromium.app/Contents/MacOS/Chromium",
+                ]
+                .map(|name| Path::new(dir).join(name))
+            );
+        }
     }
 
     #[test]

@@ -106,7 +106,7 @@ fn unchanged(root: &Path, names: &[&str]) {
 async fn mock(zip: Vec<u8>, tamper: bool) -> String {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", server.local_addr().unwrap());
-    let name = "lo2cin4bt-v3.1.0-windows-x64.zip";
+    let name = release::archive_name("3.1.0", env::consts::OS, env::consts::ARCH).unwrap();
     let metadata = json!({"tag_name":"v3.1.0", "html_url":format!("{url}/release"),"body":"Notes",
         "assets":[{"name":name, "browser_download_url":format!("{url}/zip")},
                   {"name":format!("{name}.sha256"),"browser_download_url":format!("{url}/checksum")}]
@@ -187,7 +187,7 @@ async fn loopback_check_and_in_place_update_preserve_user_bytes() {
         .as_str()
         .unwrap()
         .contains("Release changed"));
-    unchanged(path, REQUIRED);
+    unchanged(path, &REQUIRED);
     let result = call(
         &app,
         "apply",
@@ -206,9 +206,17 @@ async fn loopback_check_and_in_place_update_preserve_user_bytes() {
     }
     assert!(!path.join("plotter/web/dist/old.js").exists());
     unchanged(path, USER);
-    unchanged(path, &["lo2cin4bt.exe.old"]);
+    #[cfg(unix)]
+    for name in EXECUTABLES.iter() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    unchanged(path, &[OLD.as_str()]);
     install::cleanup(path).unwrap();
-    assert!(!path.join("lo2cin4bt.exe.old").exists());
+    assert!(!path.join(OLD.as_str()).exists());
     assert!(!path.join("_update_staging").exists());
     unchanged(path, USER);
 }
@@ -227,8 +235,8 @@ async fn checksum_failure_removes_stage_before_swap() {
     .await;
     assert!(result["detail"].as_str().unwrap().contains("SHA-256"));
     assert!(!root.path().join("_update_staging").exists());
-    assert!(!root.path().join("lo2cin4bt.exe.old").exists());
-    unchanged(root.path(), REQUIRED);
+    assert!(!root.path().join(OLD.as_str()).exists());
+    unchanged(root.path(), &REQUIRED);
     unchanged(root.path(), USER);
 }
 
@@ -247,7 +255,7 @@ async fn offline_and_untrusted_input_are_non_mutating() {
         StatusCode::BAD_REQUEST,
     )
     .await;
-    unchanged(root.path(), REQUIRED);
+    unchanged(root.path(), &REQUIRED);
 }
 
 #[test]
@@ -258,11 +266,11 @@ fn rollback_restores_all_replacements_on_launch_failure() {
         .install(&zip(&files()), || Err(io::Error::other("launch failed")))
         .unwrap_err();
     assert_eq!(error.to_string(), "launch failed");
-    unchanged(root.path(), REQUIRED);
+    unchanged(root.path(), &REQUIRED);
     unchanged(root.path(), USER);
     unchanged(root.path(), &["plotter/web/dist/old.js"]);
     for name in [
-        "lo2cin4bt.exe.old",
+        OLD.as_str(),
         "_update_staging",
         "docs",
         "plotter/web/dist/new.js",
@@ -283,12 +291,12 @@ async fn running_portable_image_can_be_renamed_and_replaced() {
         assert!(path.starts_with(env::temp_dir()));
         let app = Gateway::new(path.into(), path.into());
         call(&app, "apply", r#"{"no_restart":true}"#, StatusCode::OK).await;
-        assert!(path.join("lo2cin4bt.exe.old").is_file());
+        assert!(path.join(OLD.as_str()).is_file());
         return;
     }
     let root = fixture();
     let path = root.path();
-    let copy = path.join(APP);
+    let copy = path.join(&*APP);
     fs::copy(&exe, &copy).unwrap();
     let status = std::process::Command::new(&copy)
         .args([
@@ -303,7 +311,7 @@ async fn running_portable_image_can_be_renamed_and_replaced() {
     assert!(status.success());
     assert_eq!(fs::read(copy).unwrap(), AFTER);
     assert_eq!(
-        fs::metadata(path.join("lo2cin4bt.exe.old")).unwrap().len(),
+        fs::metadata(path.join(OLD.as_str())).unwrap().len(),
         fs::metadata(exe).unwrap().len()
     );
     install::cleanup(path).unwrap();
@@ -319,14 +327,14 @@ fn locked_engine_rolls_back_the_executable_swap() {
     let lock = fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(path.join(ENGINE))
+        .open(path.join(&*ENGINE))
         .unwrap();
     let stage = install::Stage::create(path).unwrap();
     assert!(stage.install(&zip(&files()), || Ok(())).is_err());
     drop(lock);
-    unchanged(path, REQUIRED);
+    unchanged(path, &REQUIRED);
     unchanged(path, USER);
-    assert!(!path.join("lo2cin4bt.exe.old").exists());
+    assert!(!path.join(OLD.as_str()).exists());
     assert!(!path.join("_update_staging").exists());
 }
 
@@ -349,10 +357,10 @@ fn reject_unsafe_entries_and_incomplete_archives() {
         let root = fixture();
         let stage = install::Stage::create(root.path()).unwrap();
         assert!(stage.install(&zip(&entries), || Ok(())).is_err(), "{bad:?}");
-        unchanged(root.path(), REQUIRED);
+        unchanged(root.path(), &REQUIRED);
         unchanged(root.path(), USER);
     }
-    for bytes in [zip(&[(APP, 0)]), vec![], vec![0xff; 128]] {
+    for bytes in [zip(&[(APP.as_str(), 0)]), vec![], vec![0xff; 128]] {
         let root = fixture();
         assert!(archive::extract(&bytes, &root.path().join("test")).is_err());
     }

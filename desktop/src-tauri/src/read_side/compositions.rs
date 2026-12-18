@@ -387,11 +387,15 @@ pub(super) fn download(root: &Path, run: &str, role: &str) -> Option<GatewayResp
     let path = root.join(record["relative_path"].as_str()?);
     let stamp = files.last()?.1?;
     let bytes = read(root, &path, stamp)?;
-    if record["content_hash"].as_str()?.strip_prefix("sha256:")? != digest(&bytes) {
+    let hash = digest(&bytes);
+    if record["content_hash"].as_str()?.strip_prefix("sha256:")? != hash {
         return None;
     }
     let modified: DateTime<Utc> = path.metadata().ok()?.modified().ok()?.into();
+    #[cfg(windows)]
     let etag = file_etag(modified, stamp.size)?;
+    #[cfg(not(windows))]
+    let etag = format!(r#""{hash}""#);
     if !unchanged(root, &files) {
         return None;
     }
@@ -430,77 +434,6 @@ fn file_etag(modified: DateTime<Utc>, size: u64) -> Option<String> {
     }
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     Some(format!("\"{hex}\""))
-}
-
-#[cfg(not(windows))]
-fn file_etag(_modified: DateTime<Utc>, _size: u64) -> Option<String> {
-    None
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use http_body_util::BodyExt;
-    use std::fs;
-
-    #[tokio::test]
-    async fn download_authenticates_the_bytes_it_serves() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap().join("outputs/app");
-        let run = "committed";
-        let role = "composition_equity";
-        let path = format!("run_snapshots/{run}/{role}.parquet");
-        let manifest_path = format!("run_snapshots/{run}/composition.json");
-        fs::create_dir_all(root.join("result_packages")).unwrap();
-        fs::create_dir_all(root.join("run_snapshots").join(run)).unwrap();
-        let contents = b"fixture parquet";
-        let hash = format!("sha256:{}", digest(contents));
-        fs::write(root.join(&path), contents).unwrap();
-        let mut roles = serde_json::Map::new();
-        for name in ROLES {
-            roles.insert((*name).into(), json!({}));
-        }
-        roles.insert(role.into(), json!({
-            "file": format!("{role}.parquet"), "size_bytes": contents.len(),
-            "row_count":1,"content_hash": hash,
-        }));
-        let manifest = serde_json::to_vec(&json!({
-            "schema_version": COMPOSITION,"run_id":run,"validation":{"status":"valid"},
-            "artifacts":roles,
-        })).unwrap();
-        fs::write(root.join(&manifest_path), &manifest).unwrap();
-        let package = json!({
-            "schema_version":"result_package_manifest.v1","contract_id":"lo2cin4bt.result_package.v1",
-            "run_id":run,"status":"committed","workflow":"strategy_composition",
-            "candidates":[{"candidate_id":"composition","artifact_refs":[path,manifest_path]}],
-            "artifacts":[
-                {"relative_path":manifest_path,"artifact_type":"composition_manifest","candidate_id":"composition",
-                 "schema_version":COMPOSITION,"size_bytes":manifest.len(),"row_count":1,
-                 "content_hash":format!("sha256:{}",digest(&manifest))},
-                {"relative_path":path,"artifact_type":role,"candidate_id":"composition",
-                 "schema_version":"fixture.v1","size_bytes":contents.len(),"row_count":1,"content_hash":hash}
-            ],
-        });
-        let commit = root.join("result_packages").join(format!("{run}.json"));
-        fs::write(commit, serde_json::to_vec(&package).unwrap()).unwrap();
-        let response = download(&root, run, role).unwrap();
-        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"composition_equity.parquet\"");
-        assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
-        let moved = tempfile::tempdir().unwrap();
-        fs::rename(temp.path().join("outputs"), moved.path().join("outputs")).unwrap();
-        let root = moved.path().canonicalize().unwrap().join("outputs/app");
-        let response = crate::read_side::ReadSide::default().get(
-            &hyper::Method::GET,
-            &format!("/api/app/compositions/{run}/tables/{role}/download").parse().unwrap(),
-            &hyper::HeaderMap::new(),
-            moved.path(),
-        ).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
-        assert!(download(&root, run, "../composition_equity").is_none());
-        fs::write(root.join(path), b"fixture corru!t").unwrap();
-        assert!(download(&root, run, role).is_none());
-    }
 }
 
 fn artifact_path(root: &Path, run: &str, record: &Value) -> Option<std::path::PathBuf> {
@@ -713,5 +646,71 @@ impl Projector<'_> {
             }
         }
         (result["trade_count"].as_u64()? == summary["included_count"].as_u64()?).then_some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    use std::fs;
+
+    #[tokio::test]
+    async fn download_authenticates_the_bytes_it_serves() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("outputs/app");
+        let run = "committed";
+        let role = "composition_equity";
+        let path = format!("run_snapshots/{run}/{role}.parquet");
+        let manifest_path = format!("run_snapshots/{run}/composition.json");
+        fs::create_dir_all(root.join("result_packages")).unwrap();
+        fs::create_dir_all(root.join("run_snapshots").join(run)).unwrap();
+        let contents = b"fixture parquet";
+        let hash = format!("sha256:{}", digest(contents));
+        fs::write(root.join(&path), contents).unwrap();
+        let mut roles = serde_json::Map::new();
+        for name in ROLES {
+            roles.insert((*name).into(), json!({}));
+        }
+        roles.insert(role.into(), json!({
+            "file": format!("{role}.parquet"), "size_bytes": contents.len(),
+            "row_count":1,"content_hash": hash,
+        }));
+        let manifest = serde_json::to_vec(&json!({
+            "schema_version": COMPOSITION,"run_id":run,"validation":{"status":"valid"},
+            "artifacts":roles,
+        })).unwrap();
+        fs::write(root.join(&manifest_path), &manifest).unwrap();
+        let package = json!({
+            "schema_version":"result_package_manifest.v1","contract_id":"lo2cin4bt.result_package.v1",
+            "run_id":run,"status":"committed","workflow":"strategy_composition",
+            "candidates":[{"candidate_id":"composition","artifact_refs":[path,manifest_path]}],
+            "artifacts":[
+                {"relative_path":manifest_path,"artifact_type":"composition_manifest","candidate_id":"composition",
+                 "schema_version":COMPOSITION,"size_bytes":manifest.len(),"row_count":1,
+                 "content_hash":format!("sha256:{}",digest(&manifest))},
+                {"relative_path":path,"artifact_type":role,"candidate_id":"composition",
+                 "schema_version":"fixture.v1","size_bytes":contents.len(),"row_count":1,"content_hash":hash}
+            ],
+        });
+        let commit = root.join("result_packages").join(format!("{run}.json"));
+        fs::write(commit, serde_json::to_vec(&package).unwrap()).unwrap();
+        let response = download(&root, run, role).unwrap();
+        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"composition_equity.parquet\"");
+        assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
+        let moved = tempfile::tempdir().unwrap();
+        fs::rename(temp.path().join("outputs"), moved.path().join("outputs")).unwrap();
+        let root = moved.path().canonicalize().unwrap().join("outputs/app");
+        let response = crate::read_side::ReadSide::default().get(
+            &hyper::Method::GET,
+            &format!("/api/app/compositions/{run}/tables/{role}/download").parse().unwrap(),
+            &hyper::HeaderMap::new(),
+            moved.path(),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], contents);
+        assert!(download(&root, run, "../composition_equity").is_none());
+        fs::write(root.join(path), b"fixture corru!t").unwrap();
+        assert!(download(&root, run, role).is_none());
     }
 }

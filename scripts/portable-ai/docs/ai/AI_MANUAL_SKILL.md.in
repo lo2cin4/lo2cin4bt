@@ -2,7 +2,7 @@
 
 ## 第一次使用
 
-1. 完整解壓縮 Windows ZIP。用 IDE 的「開啟資料夾」選擇同時有 `lo2cin4bt.exe` 和 [AGENTS.md](../../AGENTS.md) 的那一層。
+1. 完整解壓縮 ZIP。用 IDE 的「開啟資料夾」選擇同時有 [AGENTS.md](../../AGENTS.md) 和 `lo2cin4bt.exe`（Windows）或 `lo2cin4bt`（macOS）的那一層。
 2. 用已訂閱的 IDE 助手開啟對話，讓它讀寫這個資料夾。用 IDE 編寫策略毋須另設 lo2cin4bt API 金鑰。應用程式內的 Copilot 另行設定。
 3. 可直接貼上以下要求。想先看設定，就保留最後一句。
 
@@ -63,7 +63,7 @@
 
 ## 執行及比較
 
-請 IDE 助手在解壓根目錄執行命令。免安裝版可直接在前景工作，毋須預先開啟視窗。手動操作則雙擊 `lo2cin4bt.exe`，在「執行中心」選取工作區設定。
+請 IDE 助手在解壓根目錄執行命令。免安裝版可直接在前景工作，毋須預先開啟視窗。手動操作則雙擊 `lo2cin4bt.exe`（Windows）或 `Start lo2cin4bt.command`（macOS），在「執行中心」選取工作區設定。
 
 > 執行剛才的設定，逐組比較回報、最大回撤及買入持有基準。核對日期後，用同一策略建立五個滾動視窗的 WFA，以訓練期 Sharpe 選參，列出各窗選擇、樣本外表現及結果檔位置。
 
@@ -74,6 +74,18 @@
 讀取[策略編寫](../../skills/lo2cin4bt-strategy-builder/SKILL.md)。每個設定使用獨立檔名。Yahoo 日線的 `data.end_date` 不包含當日。例子要求 2010 至 2025 年，使用 `start_date` 為 `2010-01-01`、`end_date` 為 `2026-01-01`。兩個指令均傳入 `--through 2025-12-31`。程式若發現不一致會在提交前停止。其他來源請依資料規格處理，省略 Yahoo 專用參數。
 
 將 WFA 設定存入 `workspace/wfa/qqq-study.json`，`strategy_run_path` 設為 `workspace/runs/qqq-study.json`。保留相同訊號、行情及交易成本。檢查訓練和測試安排、候選組數、`optimizer.primary_objective` 及 `optimizer.objectives`。
+
+### macOS 終端機
+
+下方 PowerShell 範例適用於 Windows。macOS 在解壓根目錄逐一執行以下兩個指令。先核對第一個指令的結束狀態為零、JSON 的 `status` 為 `committed`、有 `run_id` 且 `rows` 日期與設定相符，才執行第二個指令。只讀取標準輸出的 JSON，另行保留標準錯誤。其他指令同樣使用 `./lo2cin4bt` 或 `./engine_service_cli`。
+
+```bash
+./lo2cin4bt --research workspace/runs/qqq-study.json --through 2025-12-31
+```
+
+```bash
+./lo2cin4bt --research workspace/wfa/qqq-study.json --through 2025-12-31
+```
 
 ### 先跑回測
 

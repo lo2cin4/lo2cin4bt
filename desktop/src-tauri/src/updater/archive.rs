@@ -121,7 +121,7 @@ pub(super) fn extract(zip: &[u8], destination: &Path) -> io::Result<()> {
         remaining = remaining
             .checked_sub(size)
             .ok_or_else(|| invalid("Update too large"))?;
-        let path = destination.join(name);
+        let path = destination.join(&name);
         fs::create_dir_all(path.parent().unwrap())?;
         let mut output = File::create_new(path)?;
         let reader: Box<dyn Read> = match method {
@@ -143,6 +143,11 @@ pub(super) fn extract(zip: &[u8], destination: &Path) -> io::Result<()> {
         }
         if written != size || crc.finalize() as usize != dword(entry, 16) {
             return Err(invalid("Corrupt ZIP entry"));
+        }
+        #[cfg(unix)]
+        if super::EXECUTABLES.contains(&name.as_str()) {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(fs::Permissions::from_mode(0o755))?;
         }
     }
     if !directory.is_empty()

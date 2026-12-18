@@ -1,10 +1,9 @@
-use super::{archive, invalid, APP, DIRECTORIES, FILES};
+use super::{archive, invalid, APP, DIRECTORIES, FILES, OLD};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const STAGE: &str = "_update_staging";
-const OLD: &str = "lo2cin4bt.exe.old";
 
 // Never follow a junction, even on an intermediate component such as plotter/web.
 fn exists(path: &Path) -> io::Result<bool> {
@@ -38,7 +37,7 @@ fn validate_target(root: &Path, name: &str) -> io::Result<()> {
 
 pub(super) fn cleanup(root: &Path) -> io::Result<()> {
     let stage = root.join(STAGE);
-    let old = root.join(OLD);
+    let old = root.join(&*OLD);
     if exists(&stage)? {
         if stage.join("pending").try_exists()? {
             return Err(invalid(
@@ -47,7 +46,7 @@ pub(super) fn cleanup(root: &Path) -> io::Result<()> {
         }
         fs::remove_dir_all(stage)?;
     }
-    if exists(&old)? && root.join(APP).is_file() {
+    if exists(&old)? && root.join(&*APP).is_file() {
         fs::remove_file(old)?;
     }
     Ok(())
@@ -68,7 +67,7 @@ impl Drop for Stage {
 
 impl Stage {
     pub fn create(root: &Path) -> io::Result<Self> {
-        if exists(&root.join(OLD))? {
+        if exists(&root.join(&*OLD))? {
             return Err(invalid("Restart the application before updating again"));
         }
         let path = root.join(STAGE);
@@ -110,8 +109,8 @@ impl Stage {
                 validate_target(root, name)?;
                 let live = root.join(name);
                 if exists(&live)? {
-                    let backup = if name == APP {
-                        root.join(OLD)
+                    let backup = if name == APP.as_str() {
+                        root.join(&*OLD)
                     } else {
                         previous.join(name)
                     };
@@ -130,7 +129,7 @@ impl Stage {
             if failed {
                 let _ = fs::write(pending, b"Rollback failed");
                 return Err(invalid(
-                    "Rollback incomplete. Preserve _update_staging and lo2cin4bt.exe.old.",
+                    "Rollback incomplete. Preserve _update_staging and the .old executable.",
                 ));
             }
             self.discard = true;

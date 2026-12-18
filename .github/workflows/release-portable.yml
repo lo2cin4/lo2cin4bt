@@ -1,0 +1,134 @@
+name: Portable release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  macos-arm64:
+    # GitHub retired macos-14 on 2026-11-02. Both builds use Apple Silicon.
+    runs-on: macos-15
+    steps:
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: plotter/web/package-lock.json
+      - &prepare
+        name: Prepare locked dependencies and isolated build directories
+        shell: bash
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --component clippy
+          npm --prefix plotter/web ci
+          # Only the initial fetch needs registry access on a fresh runner.
+          cargo +1.96.0 fetch --manifest-path rust/lo2cin4bt_core/Cargo.toml --locked
+          cargo +1.96.0 fetch --manifest-path desktop/src-tauri/Cargo.toml --locked
+          {
+            echo "LO2CIN4BT_RUST_TARGET_DIR=$RUNNER_TEMP/rust-target-v3"
+            echo "LO2CIN4BT_TAURI_TARGET_DIR=$RUNNER_TEMP/tauri-target-v3"
+            echo "LO2CIN4BT_RELEASE_DIR=$RUNNER_TEMP/release"
+            echo "VERSION=$(node -p 'require("./desktop/src-tauri/tauri.conf.json").version')"
+          } >> "$GITHUB_ENV"
+      - name: Build frontend, engine and desktop
+        run: scripts/build_macos_portable.sh --arch arm64
+      - name: Lint both crates and test desktop with the packaged engine
+        run: |
+          export CARGO_TARGET_DIR="$LO2CIN4BT_RUST_TARGET_DIR"
+          cargo +1.96.0 clippy --manifest-path rust/lo2cin4bt_core/Cargo.toml --all-targets --offline --locked -- -D warnings
+          export LO2CIN4BT_RUST_ENGINE_BIN="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/engine_service_cli"
+          export CARGO_TARGET_DIR="$LO2CIN4BT_TAURI_TARGET_DIR"
+          cargo +1.96.0 clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --offline --locked -- -D warnings
+          tmp=$(mktemp -d "$RUNNER_TEMP/tmp-macos.XXXXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          tmp=$(cd "$tmp" && pwd -P)
+          TEMP="$tmp" TMP="$tmp" TMPDIR="$tmp" cargo +1.96.0 test --manifest-path desktop/src-tauri/Cargo.toml --offline --locked
+      - name: Verify native portable runtime
+        run: scripts/verify_macos_portable.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lo2cin4bt-v${{ env.VERSION }}-macos-arm64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/lo2cin4bt-v${{ env.VERSION }}-macos-arm64.zip
+            ${{ runner.temp }}/release/lo2cin4bt-v${{ env.VERSION }}-macos-arm64.zip.sha256
+
+  macos-x64:
+    runs-on: macos-15
+    steps:
+      - *checkout
+      - *node
+      - *prepare
+      - name: Cross-compile Intel binaries and verify archive
+        run: |
+          rustup target add x86_64-apple-darwin --toolchain 1.96.0
+          scripts/build_macos_portable.sh --arch x64 --target x86_64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lo2cin4bt-v${{ env.VERSION }}-macos-x64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/lo2cin4bt-v${{ env.VERSION }}-macos-x64.zip
+            ${{ runner.temp }}/release/lo2cin4bt-v${{ env.VERSION }}-macos-x64.zip.sha256
+
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - *checkout
+      - *node
+      - *prepare
+      - name: Build and verify Windows portable runtime
+        shell: pwsh
+        run: |
+          ./scripts/build_windows_portable.ps1 -ReleaseDirectory $env:LO2CIN4BT_RELEASE_DIR
+          $zip = Join-Path $env:LO2CIN4BT_RELEASE_DIR "lo2cin4bt-v$env:VERSION-windows-x64.zip"
+          ./scripts/verify_windows_portable.ps1 -Archive $zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lo2cin4bt-v${{ env.VERSION }}-windows-x64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/lo2cin4bt-v${{ env.VERSION }}-windows-x64.zip
+            ${{ runner.temp }}/release/lo2cin4bt-v${{ env.VERSION }}-windows-x64.zip.sha256
+
+  publish-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [macos-arm64, macos-x64, windows-x64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lo2cin4bt-v*
+          merge-multiple: true
+          path: release
+      - name: Check tag and digests, then upload all six files
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          files=()
+          for platform in windows-x64 macos-arm64 macos-x64; do
+            zip="lo2cin4bt-$tag-$platform.zip"
+            [[ -s "$zip" && -s "$zip.sha256" ]]
+            [[ "$(tr -d '\r' < "$zip.sha256")" == "$(sha256sum "$zip")" ]]
+            files+=("$zip" "$zip.sha256")
+          done
+          gh release view "$tag" >/dev/null || gh release create "$tag" --verify-tag --generate-notes
+          gh release upload "$tag" "${files[@]}" --clobber

@@ -1,4 +1,4 @@
-//! Windows portable updates. Only the configured release endpoint supplies URLs.
+//! Portable updates. Only the configured release endpoint supplies URLs.
 //! Never use the workspace root as an installation destination.
 mod archive;
 mod install;
@@ -12,13 +12,38 @@ use hyper::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{env, fs, io, path::Path, sync::OnceLock, time::Duration};
+use std::{
+    env, fs, io,
+    path::Path,
+    sync::{LazyLock, OnceLock},
+    time::Duration,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const APP: &str = "lo2cin4bt.exe";
-const ENGINE: &str = "engine_service_cli.exe";
-const REQUIRED: &[&str] = &[APP, ENGINE, "plotter/web/dist/index.html"];
-const FILES: &[&str] = &[APP, ENGINE, "AGENTS.md", "LICENSE", "README.txt"];
+static APP: LazyLock<String> = LazyLock::new(|| format!("lo2cin4bt{}", env::consts::EXE_SUFFIX));
+static ENGINE: LazyLock<String> =
+    LazyLock::new(|| format!("engine_service_cli{}", env::consts::EXE_SUFFIX));
+static OLD: LazyLock<String> = LazyLock::new(|| format!("{}.old", *APP));
+#[cfg(target_os = "macos")]
+const LAUNCHER: &str = "Start lo2cin4bt.command";
+static EXECUTABLES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    vec![
+        APP.as_str(),
+        ENGINE.as_str(),
+        #[cfg(target_os = "macos")]
+        LAUNCHER,
+    ]
+});
+static REQUIRED: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    let mut paths = EXECUTABLES.clone();
+    paths.push("plotter/web/dist/index.html");
+    paths
+});
+static FILES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    let mut paths = EXECUTABLES.clone();
+    paths.extend(["AGENTS.md", "LICENSE", "README.txt"]);
+    paths
+});
 const DIRECTORIES: &[&str] = &[
     "plotter/web/dist",
     "app/contracts",
@@ -35,7 +60,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 fn portable(root: &Path) -> bool {
-    env::current_exe().is_ok_and(|exe| exe == root.join(APP))
+    env::current_exe().is_ok_and(|exe| exe == root.join(&*APP))
 }
 
 pub(crate) fn startup(root: &Path) {
@@ -66,8 +91,24 @@ pub(crate) fn wait_for_parent() {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn wait_for_parent() {
+    // The replacement must bind its own gateway after the old GUI shuts down.
+    if let Some(pid) = env::var("LO2CIN4BT_UPDATE_PARENT")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+    {
+        for _ in 0..300 {
+            if std::os::unix::process::parent_id() != pid {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 fn relaunch(root: &Path) -> io::Result<()> {
-    std::process::Command::new(root.join(APP))
+    std::process::Command::new(root.join(&*APP))
         .current_dir(root)
         .env("LO2CIN4BT_UPDATE_PARENT", std::process::id().to_string())
         .spawn()?;
@@ -93,7 +134,7 @@ fn verify(checksum: &[u8], version: &str, zip: &[u8]) -> io::Result<()> {
     let text = std::str::from_utf8(checksum).map_err(|_| invalid("Invalid SHA-256 file"))?;
     let mut parts = text.split_ascii_whitespace();
     let hash = parts.next().unwrap_or_default();
-    let name = format!("lo2cin4bt-v{version}-windows-x64.zip");
+    let name = release::archive_name(version, env::consts::OS, env::consts::ARCH)?;
     if parts
         .next()
         .is_some_and(|v| v.trim_start_matches('*') != name)
@@ -153,7 +194,7 @@ impl Updater {
         if !cfg!(test) && !portable(&root) {
             return error(
                 StatusCode::CONFLICT,
-                "Update the portable Windows installation only",
+                "Update the portable installation only",
             );
         }
         let restart = !options.no_restart && !cfg!(test) && GUI.get().is_some();
@@ -168,7 +209,7 @@ impl Updater {
             }
             let (Some(zip_url), Some(sha_url)) = (release.zip_asset_url, release.sha256_asset_url)
             else {
-                return Err(invalid("Missing Windows archive or SHA-256 file"));
+                return Err(invalid("Missing platform archive or SHA-256 file"));
             };
             let stage = install::Stage::create(&root)?;
             let checksum = source.download(&sha_url, 4096, 15).await?;

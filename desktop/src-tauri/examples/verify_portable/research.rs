@@ -84,7 +84,7 @@ pub(super) fn verify(root: &Path, cwd: &Path, origin: &str) {
     let matrix = fs::read_to_string(root.join(fixture::MATRIX)).unwrap();
     let verification = verification_inputs(root, &[(fixture::MATRIX, matrix)]);
     let invoke = |base: &str, pins: &str, args: &[&str]| {
-        let mut cmd = Command::new(root.join("lo2cin4bt.exe"));
+        let mut cmd = Command::new(super::executable(root, "lo2cin4bt"));
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("LO2CIN4BT_") {
                 cmd.env_remove(key);
@@ -92,10 +92,7 @@ pub(super) fn verify(root: &Path, cwd: &Path, origin: &str) {
         }
         cmd.current_dir(cwd)
             .env_remove("CARGO_TARGET_DIR")
-            .env(
-                "PATH",
-                Path::new(&env::var_os("SystemRoot").unwrap()).join("System32"),
-            )
+            .env("PATH", super::system_path())
             .env("LO2CIN4BT_YAHOO_BASE_URL", base)
             .env("LO2CIN4BT_VERIFICATION_INPUTS", pins)
             .env("LO2CIN4BT_COPILOT_CONFIG_DIR", cwd.join("copilot"))

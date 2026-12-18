@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 用自然語言描述交易策略，讓 AI 協助建立回測設定。lo2cin4bt 的 Rust 引擎在本機執行回測，你可以在桌面上比較參數、檢驗策略在不同時期的表現，並分析多個策略組合後的回報與風險。
 
-**v3.0.0 的研究引擎與桌面閘道採用 100% 純 Rust。** Windows x64 免安裝版已包含編譯好的 React 介面，解壓縮後即可使用，毋須安裝 Python 或 Node.js。
+**v3.0.0 的研究引擎與桌面閘道採用 100% 純 Rust。** Windows x64 與 macOS 免安裝版均包含編譯好的 React 介面，毋須安裝 Python 或 Node.js。
 
 ## 因子與 ML 研究
 
@@ -43,7 +43,7 @@ https://github.com/user-attachments/assets/c11c05e6-5cdc-4204-9908-48a0e44e5689
 
 只要 IDE 內的 AI 助手支援讀寫專案檔案，就可以沿用現有訂閱來編寫策略，毋須在 lo2cin4bt 另設 API 金鑰。
 
-完整解壓縮 Windows 免安裝版，在 IDE 選擇 **開啟資料夾**，開啟有 `lo2cin4bt.exe` 和 `AGENTS.md` 的那一層。
+完整解壓縮免安裝版，在 IDE 選擇 **開啟資料夾**，開啟有 `AGENTS.md` 和 `lo2cin4bt`（Windows 為 `lo2cin4bt.exe`）的那一層。
 
 請 AI 先讀取 `AGENTS.md` 和 AI 操作手冊 `docs/ai/AI_MANUAL_SKILL.md`，協助檢查檔案並啟動程式。隨附的四份研究指引會引導 AI 編寫策略、執行回測及分析結果。
 
@@ -119,11 +119,16 @@ Yahoo 股票日線可用 [`historical_cutoff`](docs/backtest-config-and-contract
 
 ## 快速開始
 
-**Windows 10／11 x64** · 免安裝 · 暫未提供 macOS 版
+**macOS 免安裝版**　Apple Silicon（M1、M2、M3、M4 等）請下載 [arm64 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-macos-arm64.zip)，Intel 請下載 [x64 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-macos-x64.zip)。[核對 SHA-256](docs/INSTALL.md#macos-portable-zip-path-a) 後完整解壓縮至新資料夾，雙擊 **`Start lo2cin4bt.command`**。
+
+若 Gatekeeper 阻擋首次啟動，請先確認下載來源可信，再按右鍵選「打開」，或到「系統設定 → 隱私權與安全性」選「強制打開」。亦可只在剛解壓縮的程式資料夾內執行 `xattr -cr .`，這會清除該目錄及所有子項目的延伸屬性。
+
+**Windows 10／11 x64 免安裝版**
 
 1. [下載 Windows 版 ZIP](https://github.com/lo2cin4/lo2cin4bt/releases/download/v3.0.0/lo2cin4bt-v3.0.0-windows-x64.zip)，按右鍵選擇「全部解壓縮」。
 2. 開啟解壓後的資料夾，雙擊第一層的 **`lo2cin4bt.exe`**，保留同一資料夾的其他檔案。
-3. 在「執行中心 → 內置」勾選 **QQQ | Daily SMA Cross | yfinance**，按「執行回測批次」。完成後按「開啟策略表現」。
+
+**首次回測**　在「執行中心 → 內置」勾選 **QQQ | Daily SMA Cross | yfinance**，按「執行回測批次」。完成後按「開啟策略表現」。
 
 內置 11 個回測範例和 11 個前向分析範例。QQQ 範例會連線至 Yahoo Finance 取得數據，毋須券商帳戶或 AI 金鑰。
 
