@@ -2,6 +2,7 @@ name: Portable release
 
 on:
   push:
+    branches: ['feat/v3.0.0']
     tags: ['v*']
   workflow_dispatch:
 

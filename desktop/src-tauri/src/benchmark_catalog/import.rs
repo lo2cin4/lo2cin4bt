@@ -789,15 +789,17 @@ mod tests {
             expected["benchmark"]["attestation_content_hash"],
             hash(&attestation)
         );
-        let dedup = || {
+        // Exercise a noncanonical repo even when TEMP has no Windows short names.
+        let retry_repo = repo.join("outputs/..");
+        let retry = |upload: &Value| {
             import_package(
-                repo,
-                &package,
-                || panic!("dedup must precede engine lookup"),
-                |_| panic!("dedup must not rewrite existing bytes"),
+                &retry_repo,
+                upload,
+                || panic!("retry must not look up the engine"),
+                |_| panic!("retry must not rewrite existing bytes"),
             )
         };
-        assert_eq!(dedup().unwrap(), expected);
+        assert_eq!(retry(&package).unwrap(), expected);
         let body = catalog(repo)
             .into_body()
             .collect()
@@ -810,13 +812,13 @@ mod tests {
         );
         fs::write(package_dir.join("canonical.parquet"), b"tampered!").unwrap();
         assert_eq!(
-            dedup().unwrap_err(),
+            retry(&package).unwrap_err(),
             changed("Retained benchmark artifact changed")
         );
         let mut tampered = package;
         tampered["source_csv_utf8"] = json!("other");
         assert_eq!(
-            validate(&repo.join("outputs/app"), &tampered).unwrap_err(),
+            retry(&tampered).unwrap_err(),
             changed("Certified benchmark source hash does not match upload")
         );
     }
